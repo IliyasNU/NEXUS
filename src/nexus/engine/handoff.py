@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -347,6 +349,24 @@ def write_private_files(workspace: Path, packet: dict[str, Any], brief: str) -> 
             shutil.rmtree(target)
         target.unlink(missing_ok=True)
         target.write_text(content, encoding="utf-8")
+
+
+def read_private(workspace: Path, name: str, limit: int = 200_000) -> str | None:
+    """A file from `.nexus`, if it is one. Its agent may have left a link or a pipe there instead,
+    and whoever reads it is not in that agent's sandbox."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        directory = os.open(workspace / ".nexus", flags | os.O_DIRECTORY)
+        try:
+            handle = os.open(name, flags, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with open(handle, "rb") as file:
+            return (
+                file.read(limit).decode("utf-8", errors="replace") if stat.S_ISREG(os.fstat(handle).st_mode) else None
+            )
+    except OSError:
+        return None
 
 
 class ChecksTampered(NexusError):

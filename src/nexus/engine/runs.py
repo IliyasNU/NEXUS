@@ -385,11 +385,8 @@ class Runs:
             tx.event("checkpoint.created", **run_refs(run), seq=seq, commit=commit, reason=reason, **stats)
 
     def read_progress(self, run: Row) -> dict[str, list[str]]:
-        try:
-            text = (Path(run["workspace"]) / ".nexus" / "PROGRESS.md").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return {}
-        return handoff.parse_progress(clip(text, 60_000))
+        text = handoff.read_private(Path(run["workspace"]), "PROGRESS.md")
+        return {} if text is None else handoff.parse_progress(clip(text, 60_000))
 
     # -- how it ended ------------------------------------------------------------------------
 
