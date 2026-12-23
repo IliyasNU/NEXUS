@@ -98,6 +98,8 @@ class Codex(Adapter):
         probe = self.installed_version()
         if probe.status != "ready":
             return probe
+        if self.config.get("skip_login_check"):  # for a model provider of its own, as in the tests
+            return Probe("ready", probe.version, "sign-in not checked")
         status = self._login_status()
         if SUBSCRIPTION in status:
             return Probe("ready", probe.version, "signed in with ChatGPT")

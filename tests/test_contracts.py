@@ -15,7 +15,6 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 
 import pytest
@@ -53,17 +52,8 @@ def shell(files: dict[str, str], after: str = "") -> str:
 
 
 @pytest.fixture
-def lab(tmp_path, database_url, monkeypatch, request):
-    """A home directory of its own: neither the real sign-ins nor the real settings are used."""
-    home = Path.home() / ".cache" / "nexus-tests" / uuid.uuid4().hex
-    (home / ".codex").mkdir(parents=True)
-    (home / ".claude").mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
-    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
-        monkeypatch.delenv(name, raising=False)
-    yield Lab(tmp_path / "home", database_url, isolation=getattr(request, "param", "auto"))
-    shutil.rmtree(home)
+def lab(tmp_path, database_url, own_home, request):
+    return Lab(tmp_path / "home", database_url, isolation=getattr(request, "param", "auto"))
 
 
 def codex(lab: Lab, fake: FakeModels, **more) -> None:

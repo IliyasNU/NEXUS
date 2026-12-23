@@ -173,8 +173,8 @@ def demo(
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "nexus"
     cache.mkdir(parents=True, exist_ok=True)
     root = directory or Path(tempfile.mkdtemp(prefix=f"demo-{datetime.now():%m%d-%H%M}-", dir=cache))
-    models = dict(item.split("=", 1) for item in model or [] if "=" in item)
-    ok = Scenario(console, root.resolve(), chosen, models).run(timeout=1800 if chosen else 120)
+    settings = {name: {"model": value} for name, _, value in (item.partition("=") for item in model or []) if value}
+    ok = Scenario(console, root.resolve(), chosen, settings).run(timeout=1800 if chosen else 120)
     raise typer.Exit(0 if ok else 1)
 
 

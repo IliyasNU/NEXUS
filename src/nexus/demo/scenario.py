@@ -29,11 +29,11 @@ START = "# Todo\n\nУчебный проект: список дел в терм�
 
 
 class Scenario:
-    def __init__(self, console: Console, root: Path, agents: list[str], models: dict[str, str]) -> None:
+    def __init__(self, console: Console, root: Path, agents: list[str], settings: dict[str, dict[str, Any]]) -> None:
         self.console = console
         self.root = root
         self.agents = agents
-        self.models = models
+        self.settings = settings
         self.daemon: subprocess.Popen[bytes] | None = None
         self.cursor = 0
         self.simulated = not agents
@@ -87,7 +87,7 @@ class Scenario:
                 raise NexusError("Unknown adapter {name}. Known: {known}", name=name, known=", ".join(SUBSCRIPTIONS))
             pool_id, label = SUBSCRIPTIONS[name]
             self.nexus.add_pool(pool_id, ADAPTERS[name].provider, label)
-            settings = {"model": self.models[name]} if name in self.models else {}
+            settings = self.settings.get(name, {})
             self.nexus.add_agent(name, name, pool_id, config=settings, priority=len(self.agents) - number)
             probe = self.nexus.probe_agent(name)
             if probe["health"] != "ready":

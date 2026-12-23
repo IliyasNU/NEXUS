@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import uuid
 from pathlib import Path
@@ -34,6 +35,20 @@ def store(database_url: str):
     store = Store(database_url)
     yield store
     store.close()
+
+
+@pytest.fixture
+def own_home(monkeypatch: pytest.MonkeyPatch):
+    """An empty home directory for real CLIs: neither the real sign-ins nor the real settings are used."""
+    home = Path.home() / ".cache" / "nexus-tests" / uuid.uuid4().hex
+    (home / ".codex").mkdir(parents=True)
+    (home / ".claude").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    yield home
+    shutil.rmtree(home)
 
 
 def run_git(cwd: Path, *args: str) -> str:
