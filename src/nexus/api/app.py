@@ -7,13 +7,13 @@ import base64
 import contextlib
 import json
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
@@ -301,13 +301,18 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
         path = nexus.config.runs / run_id / f"{stream}.log"
         if not path.exists():
             return PlainTextResponse("", headers={"X-Full-Size": "0"})
-        if whole:
-            return FileResponse(path, media_type="text/plain; charset=utf-8")
-        with open(path, "rb") as handle:
-            size = path.stat().st_size
-            handle.seek(max(0, size - tail))
-            text = handle.read().decode("utf-8", errors="replace")
-        return PlainTextResponse(text, headers={"X-Full-Size": str(size)})
+        size = path.stat().st_size
+        start = 0 if whole else max(0, size - tail)
+
+        def content() -> Iterator[bytes]:
+            """Exactly as much as was announced: the program may still be printing."""
+            with open(path, "rb") as handle:
+                handle.seek(start)
+                while (left := size - handle.tell()) and (part := handle.read(min(left, 1 << 20))):
+                    yield part
+
+        headers = {"X-Full-Size": str(size), "Content-Length": str(size - start)}
+        return StreamingResponse(content(), media_type="text/plain; charset=utf-8", headers=headers)
 
     @api.get("/runs/{run_id}/bundle")
     def run_bundle(run_id: str) -> Response:

@@ -10,6 +10,7 @@ import re
 import threading
 import time
 import zipfile
+from pathlib import Path
 
 import httpx
 import pytest
@@ -276,7 +277,7 @@ def test_a_draft_that_no_check_covers_any_more_gets_a_review(api, lab, user_repo
     assert not api.patch(f"/api/tasks/{task['id']}", json={"review": False}).json()["review"]  # the user decides
 
 
-def test_the_output_of_a_run(api, lab, user_repo):
+def test_the_output_of_a_run(api, lab, user_repo, monkeypatch):
     lab.agent("solo", recipe="files", files={"one": {"a.txt": "a"}})
     project = lab.nexus.add_project(user_repo, settings={"setup": ["echo " + "x" * 50 + "; exit 1"]})
     lab.nexus.create_objective(project["id"], {"title": "One", "tasks": [{"key": "one", "title": "One"}]})
@@ -287,6 +288,20 @@ def test_the_output_of_a_run(api, lab, user_repo):
     assert api.get(f"{log}setup&tail=11").text == "x" * 10 + "\n"
     assert api.get(f"{log}setup&tail=11&whole=true").text == whole.text
     assert api.get(f"{log}stdout").headers["x-full-size"] == "0"
+
+    measure = Path.stat
+
+    def print_more(self, **options):
+        found = measure(self, **options)
+        if self.name == "setup.log":
+            with open(self, "a") as file:
+                file.write("more")
+        return found
+
+    monkeypatch.setattr(Path, "stat", print_more)
+    for part in ("whole=true", "tail=11"):
+        answer = api.get(f"{log}setup&{part}")
+        assert len(answer.content) == int(answer.headers["content-length"])
 
 
 def test_tasks_can_be_taken_out_of_a_plan(api, lab, user_repo):
