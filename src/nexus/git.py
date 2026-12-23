@@ -303,7 +303,9 @@ class Hub:
         if present:
             raise BranchTaken("Branch {branch} already exists in {repo} with other content", branch=branch, repo=repo)
         self.set_ref("refs/nexus/publish", commit)
-        git("fetch", "-q", "--no-tags", "--no-write-fetch-head", str(self.path), f"refs/nexus/publish:{ref}", cwd=repo)
+        # Only the branch: maintenance afterwards would repack and prune, without the settings of the user.
+        quiet = ["--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"]
+        git("fetch", "-q", *quiet, str(self.path), f"refs/nexus/publish:{ref}", cwd=repo)
 
 
 def inspect_repository(path: Path) -> tuple[Path, str]:

@@ -133,3 +133,22 @@ def test_merging_keeps_files_that_the_merged_work_added_even_if_they_are_ignored
         assert "local.env" in hub.files(head), lab.describe()
     finally:
         lab.store.close()
+
+
+def test_publishing_does_not_start_maintenance_in_the_users_repository(hub, tmp_path, user_repo):
+    """`git fetch` may repack and prune afterwards. NEXUS hides the user's global settings from git,
+    so this could remove things that the user's configuration keeps."""
+    run_git(user_repo, "config", "gc.auto", "1")  # as if the repository had collected enough loose objects
+    run_git(user_repo, "config", "gc.autoDetach", "false")
+    files = tmp_path / "blobs"
+    files.mkdir()
+    for number in range(2000):
+        (files / str(number)).write_text(f"{number}\n")
+    run_git(user_repo, "hash-object", "-w", *(str(f) for f in files.iterdir()))
+    workspace = tmp_path / "ws"
+    hub.create_workspace(base_of(hub), workspace)
+    (workspace / "new.py").write_text("x = 1\n")
+    commit = hub.commit(hub.snapshot(workspace, tmp_path / "i", base_of(hub)), [base_of(hub)], "new")
+    hub.publish(user_repo, commit, "nexus/result")
+    assert run_git(user_repo, "rev-parse", "nexus/result").strip() == commit
+    assert not list((user_repo / ".git" / "objects" / "pack").iterdir())  # nothing was repacked or pruned
