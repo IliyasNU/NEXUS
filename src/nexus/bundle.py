@@ -14,6 +14,7 @@ import stat
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from .engine.handoff import read_brief
 from .git import Hub
 from .util import NexusError
 
@@ -36,7 +37,7 @@ Do not include files you did not change.
 
 def export(workspace: Path) -> bytes:
     """The brief and the files of a workspace as a zip file."""
-    brief = (workspace / ".nexus" / "BRIEF.md").read_text(encoding="utf-8")
+    brief = read_brief(workspace)
     brief = re.sub(r"2\. Keep `\.nexus/PROGRESS\.md`.*?\n(?=3\.)", "", brief, flags=re.S)  # nobody could read it
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:

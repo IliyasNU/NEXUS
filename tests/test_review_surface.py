@@ -2,16 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import io
 import os
 import threading
+import zipfile
+from pathlib import Path
 
 import pytest
+from mcp import Client
 
 from lab import Lab
+from nexus import bundle
 from nexus.engine import handoff
 from nexus.git import Hub
+from nexus.mcp_server import create
+from nexus.util import NexusError
 
 PACKET = {"kind": "work", "criteria": []}
+TASK = {
+    "key": "hi", "title": "Say hi", "description": "Create hi.txt",
+    "checks": [{"id": "hi", "run": "grep -q hi hi.txt"}],
+    "criteria": [{"id": "hi", "text": "hi.txt says hi", "check": "hi"}],
+}  # fmt: skip
 
 
 def test_private_files_are_not_written_through_links_from_earlier_work(tmp_path, user_repo):
@@ -80,3 +94,65 @@ def test_progress_is_only_read_from_a_real_file_in_the_workspace(tmp_path, datab
         os.close(os.open(workspace / ".nexus" / "PROGRESS.md", os.O_WRONLY))  # let it go
         pytest.fail("reading the progress file blocks")
     assert not any(found[0].values())
+
+
+def test_a_returned_patch_cannot_put_other_files_into_the_next_bundle(tmp_path, user_repo):
+    """A bundle goes to somebody outside. What comes back is untrusted and may replace the brief by a link."""
+    hub = Hub(tmp_path / "hub.git")
+    hub.create()
+    workspace = tmp_path / "workspace"
+    hub.create_workspace(hub.import_source(user_repo, "main"), workspace)
+    handoff.write_private_files(workspace, PACKET, "the brief")
+    secret = tmp_path / "secret"
+    secret.write_text("private key")
+    patch = (
+        "diff --git a/.nexus/BRIEF.md b/.nexus/BRIEF.md\n"
+        "deleted file mode 100644\n"
+        "--- a/.nexus/BRIEF.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-the brief\n\\ No newline at end of file\n"
+        "diff --git a/.nexus/BRIEF.md b/.nexus/BRIEF.md\n"
+        "new file mode 120000\n"
+        f"--- /dev/null\n+++ b/.nexus/BRIEF.md\n@@ -0,0 +1 @@\n+{secret}\n\\ No newline at end of file\n"
+    )
+    with contextlib.suppress(NexusError):
+        bundle.apply_patch(hub, workspace, patch)
+
+    try:
+        sent = zipfile.ZipFile(io.BytesIO(bundle.export(workspace)))
+    except NexusError:
+        return  # refusing to build the bundle is as good
+    assert not any(b"private key" in sent.read(name) for name in sent.namelist())
+
+
+def mcp_lab(tmp_path, database_url, user_repo) -> tuple[Lab, str, dict]:
+    """A project with one task, and an MCP client that has claimed it."""
+    lab = Lab(tmp_path / "home", database_url)
+    lab.nexus.add_pool("cursor", "cursor", "Cursor plan")
+    lab.nexus.add_agent("cursor", "mcp", "cursor", capabilities=["work"])
+    project = lab.nexus.add_project(user_repo)
+    lab.nexus.create_objective(project["id"], {"title": "Greeting", "tasks": [TASK]})
+    lab.run_until(lambda: lab.task("hi")["state"] == "ready")
+    run = lab.nexus.claim_task("cursor", lab.task("hi")["id"])
+    lab.run_until(lambda: lab.runs()[0]["state"] == "running")
+    return lab, project["id"], lab.runs()[0] | {"id": run["id"]}
+
+
+def call(lab: Lab, tool: str, **arguments) -> tuple[bool, str]:
+    async def once():
+        async with Client(create(lab.nexus, "cursor")) as client:
+            result = await client.call_tool(tool, arguments)
+            return bool(result.is_error), result.content[0].text
+
+    return asyncio.run(once())
+
+
+def test_the_mcp_server_does_not_read_through_a_link_for_its_client(tmp_path, database_url, user_repo):
+    lab, _, run = mcp_lab(tmp_path, database_url, user_repo)
+    brief = Path(run["workspace"], ".nexus", "BRIEF.md")
+    assert "hi.txt says hi" in call(lab, "get_brief", run_id=run["id"])[1]
+    brief.unlink()
+    brief.symlink_to(lab.config.token_file)
+    lab.config.token()
+
+    failed, answer = call(lab, "get_brief", run_id=run["id"])
+
+    assert failed and lab.config.token() not in answer

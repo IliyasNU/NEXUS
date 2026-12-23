@@ -19,6 +19,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from . import db, queries
 from .engine.engine import daemon_running
+from .engine.handoff import read_brief
 from .service import Nexus
 from .util import NexusError, clip
 
@@ -153,7 +154,7 @@ def create(nexus: Nexus, agent_id: str) -> MCPServer[Any]:
 
 
 def _assignment(run: dict[str, Any]) -> dict[str, Any]:
-    brief = Path(run["workspace"], ".nexus", "BRIEF.md").read_text(encoding="utf-8")
+    brief = read_brief(Path(run["workspace"]))
     return {"run_id": run["id"], "workspace": run["workspace"], "brief": brief}
 
 

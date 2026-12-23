@@ -369,6 +369,13 @@ def read_private(workspace: Path, name: str, limit: int = 200_000) -> str | None
         return None
 
 
+def read_brief(workspace: Path) -> str:
+    text = read_private(workspace, "BRIEF.md", 4_000_000)
+    if text is None:
+        raise NexusError("The brief is missing from the workspace {path}", path=workspace)
+    return text
+
+
 class ChecksTampered(NexusError):
     """The originals no longer match what the user submitted."""
 
