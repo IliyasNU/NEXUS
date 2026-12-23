@@ -18,7 +18,7 @@ from ..agents.registry import ADAPTERS, adapter_for
 from ..db import Row, Tx
 from ..faults import fault
 from ..runner.rundir import RunDir, Spec
-from ..service import EXTERNAL_LEASE, Nexus, record_quota, run_refs
+from ..service import EXTERNAL_LEASE, Nexus, record_quota, run_refs, stop_runs
 from ..util import NexusError, age_seconds, clip, from_epoch, in_seconds, new_id, now, write_json
 from . import handoff, prompts, verify_worker
 
@@ -458,8 +458,12 @@ class Runs:
             tx.event("agent.health", agent_id=run["agent_id"], health="unavailable", detail=clip(error, 500))
         elif outcome == "billing_blocked":
             # Trying again would start spending again, so this stays off until the user has looked at it.
-            tx.update(db.agents, run["agent_id"], enabled=False, health_detail=clip(error, 500))
-            tx.event("agent.disabled", agent_id=run["agent_id"], why="paid API usage on a subscription pool")
+            # The account is what gets billed, so this goes for every agent that draws on it.
+            a = db.agents.c
+            for other in tx.find(db.agents, a.pool_id == pool["id"], a.enabled):
+                tx.update(db.agents, other["id"], enabled=False, health_detail=clip(error, 500))
+                tx.event("agent.disabled", agent_id=other["id"], why="paid API usage on a subscription pool")
+            stop_runs(tx, "billing", db.runs.c.pool_id == pool["id"])
         elif outcome == "completed" and pool["state"] != "available":
             tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
         return True

@@ -23,6 +23,7 @@ def lab(tmp_path, database_url):
 def one_task(lab, user_repo, key="one", **task):
     spec = {"key": key, "title": "Write a file", "review": False, **task}
     spec.setdefault("checks", [{"id": "there", "run": "test -f out.txt"}])
+    spec.setdefault("criteria", [{"id": "there", "text": "out.txt exists", "check": "there"}])
     project = lab.nexus.add_project(user_repo)
     return lab.nexus.create_objective(project["id"], {"title": "Small thing", "tasks": [spec]})
 
@@ -66,3 +67,16 @@ def test_nothing_next_to_a_check_file_can_stand_in_for_it(tmp_path, shadow):
     done = subprocess.run([sys.executable, "checks/test.py"], cwd=tree, capture_output=True, check=False)
     assert done.returncode == 1, done.stderr.decode()
     assert b"Error" not in done.stderr
+
+
+def test_paid_overage_stops_every_agent_of_the_same_subscription(lab, user_repo):
+    """The overage belongs to the account, so another agent on the same pool would be billed just the same."""
+    lab.agent("alpha", billing="subscription", stop={"after": 0, "how": "billing"}, priority=1, **FILES)
+    behaviour = {"behaviour": FILES}
+    lab.nexus.add_agent("alpha-2", "mock", "pool-alpha", config=behaviour)
+    lab.agent("beta", **FILES)
+    one_task(lab, user_repo)
+    lab.run_until(lambda: lab.task("one")["state"] == "done")
+    assert [r["agent_id"] for r in lab.runs()] == ["alpha", "beta"]
+    assert not agent_row(lab, "alpha")["enabled"] and not agent_row(lab, "alpha-2")["enabled"]
+    assert agent_row(lab, "beta")["enabled"]
