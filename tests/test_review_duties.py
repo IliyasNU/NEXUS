@@ -101,3 +101,15 @@ def test_a_pause_does_not_hide_that_a_run_started_to_bill(lab, user_repo):
     lab.run_until(lambda: lab.runs()[0]["state"] == "finished")
     assert lab.runs()[0]["outcome"] == "billing_blocked"
     assert not agent_row(lab, "alpha")["enabled"]
+
+
+@pytest.mark.parametrize("how", ["crash", "quota"])
+def test_a_paid_run_that_never_says_what_it_cost_ends_the_authorisation(lab, user_repo, how):
+    """It may have spent everything it was given. Booking nothing would hand the same amount out again."""
+    lab.agent("paid", billing="api", stop={"after": 0, "how": how}, resets_in=0.1, **FILES)
+    lab.nexus.authorize_spending("pool-paid", 5.0)
+    one_task(lab, user_repo)
+    lab.run_until(lambda: lab.approval("spend"))
+    assert len(lab.runs()) == 1
+    assert pool(lab, "pool-paid")["authorized_usd"] == 0
+    assert pool(lab, "pool-paid")["spent_usd"] == 0  # nothing was reported, so nothing is claimed

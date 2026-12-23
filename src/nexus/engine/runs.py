@@ -448,8 +448,8 @@ class Runs:
         if not run["agent_id"]:
             return True
         pool = tx.get(db.pools, run["pool_id"])
-        if pool["billing"] == "api" and usage.get("cost_usd"):
-            tx.update(db.pools, pool["id"], spent_usd=pool["spent_usd"] + usage["cost_usd"])
+        if pool["billing"] == "api":
+            self._book_cost(tx, run, pool, usage.get("cost_usd"))
         if outcome == "quota_exhausted":
             self._exhaust(tx, run, pool, error)
         elif outcome == "provider_error":
@@ -468,6 +468,16 @@ class Runs:
         elif outcome == "completed" and pool["state"] != "available":
             tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
         return True
+
+    def _book_cost(self, tx: Tx, run: Row, pool: Row, cost: float | None) -> None:
+        if cost is not None:
+            tx.update(db.pools, pool["id"], spent_usd=pool["spent_usd"] + cost)
+        elif run["event_seq"] and not run["signals"].get("final"):
+            # It worked and was cut off before saying what that cost: possibly everything it was given.
+            # Inventing a figure would be a false record, so the rest of the authorisation ends instead.
+            left = min(pool["authorized_usd"], pool["spent_usd"])
+            tx.update(db.pools, pool["id"], authorized_usd=left)
+            tx.event("pool.authorized", pool_id=pool["id"], usd=left, why="a paid run ended without reporting its cost")
 
     def _exhaust(self, tx: Tx, run: Row, pool: Row, message: str) -> None:
         if run["stop_intent"] == "simulated_quota":
