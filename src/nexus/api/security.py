@@ -1,31 +1,27 @@
 """Who may talk to the API: the user, from this machine.
 
-There is one secret, the token in the NEXUS home. Scripts send it as a bearer token. The browser
-exchanges it once for a cookie that JavaScript cannot read. A web page the user happens to visit
-can reach localhost too, so three more things are checked: the Host header (against DNS
-rebinding), the Origin of every change, and that changes come as JSON.
+There is one secret, the token in the NEXUS home, and every request has to carry it in a header.
+It is never a cookie: browsers send those to every port of a machine, so an application written by
+an agent would receive it as soon as the user opens that application on localhost.
+
+A web page the user happens to visit can reach localhost too, so three more things are checked: the
+Host header (against DNS rebinding), the Origin of every change, and that changes come as JSON.
 """
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 from urllib.parse import urlsplit
 
 from starlette.requests import HTTPConnection
 
-COOKIE = "nexus_session"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
 class Gate:
     def __init__(self, token: str, hosts: set[str]) -> None:
         self.token = token
-        self.session = hmac.new(token.encode(), b"dashboard session", hashlib.sha256).hexdigest()
         self.hosts = {"localhost", "127.0.0.1", "[::1]", *hosts}
-
-    def valid_token(self, given: str) -> bool:
-        return hmac.compare_digest(given.encode(), self.token.encode())
 
     def refusal(self, request: HTTPConnection) -> tuple[int, str] | None:
         """Status and reason if the request has to be refused, whoever sent it."""
@@ -41,10 +37,12 @@ class Gate:
         return None
 
     def knows(self, request: HTTPConnection) -> bool:
-        scheme, _, given = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() == "bearer":
-            return self.valid_token(given.strip())
-        return hmac.compare_digest(request.cookies.get(COOKIE, "").encode(), self.session.encode())
+        return hmac.compare_digest(given_token(request).encode(), self.token.encode())
+
+
+def given_token(request: HTTPConnection) -> str:
+    scheme, _, given = request.headers.get("authorization", "").partition(" ")
+    return given.strip() if scheme.lower() == "bearer" else ""
 
 
 def _hostname(host: str) -> str:

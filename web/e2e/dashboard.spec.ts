@@ -1,5 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
@@ -53,6 +56,22 @@ test("strangers have to sign in", async ({ page }) => {
   await page.getByLabel("Ключ доступа").fill(link()); // the whole link is fine as well
   await page.getByRole("button", { name: "Войти" }).click();
   await expect(page.getByRole("heading", { name: "Обзор" })).toBeVisible();
+});
+
+test("other programs on this computer do not get the key", async ({ page, context }) => {
+  // For example a web application that an agent has written, when the user opens it to have a look.
+  const received: string[] = [];
+  const other = createServer((request, response) => {
+    received.push(JSON.stringify(request.headers));
+    response.end("<title>other</title>");
+  }).listen(0, "127.0.0.1");
+  await once(other, "listening");
+  await page.goto(`http://127.0.0.1:${(other.address() as AddressInfo).port}/`);
+  await expect(page).toHaveTitle("other");
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+  other.close();
+  expect(received.join().toLowerCase()).not.toMatch(/cookie|authorization/);
+  expect(await context.cookies()).toEqual([]);
 });
 
 test("the overview shows what waits, who works and what is left", async ({ page }) => {
@@ -132,7 +151,7 @@ test("somebody outside of NEXUS gets the files and brings back a patch", async (
   await page.getByRole("listitem").filter({ hasText: "Ждёт исполнителя вне NEXUS" }).getByRole("link").click();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    page.getByRole("link", { name: "Скачать пакет" }).click(),
+    page.getByRole("button", { name: "Скачать пакет" }).click(),
   ]);
   const zip = stage("bundle.zip");
   await download.saveAs(zip);

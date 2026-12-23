@@ -45,8 +45,7 @@ function address(server: ChildProcess): Promise<string> {
 /** Agents outlive the server on purpose, so they have to be stopped before it. */
 async function endAgents(link: string): Promise<void> {
   const [baseURL = "", token] = link.split("/#token=");
-  const api = await request.newContext({ baseURL });
-  await api.post("/api/session", { data: { token } });
+  const api = await request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
   const state = async () => (await api.get("/api/state")).json();
   for (const objective of (await state()).objectives) {
     if (!["accepted", "cancelled"].includes(objective.state)) {

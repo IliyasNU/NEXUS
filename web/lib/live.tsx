@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
-import { refresh } from "./api";
+import { follow, refresh } from "./api";
 
 export type Connection = "connecting" | "online" | "offline";
 type Activity = Record<string, number>;
@@ -37,34 +37,40 @@ export function Live({ children }: { children: ReactNode }) {
   useEffect(() => {
     const everything = throttle(refresh, 250);
     const overview = throttle(() => refresh((path) => path === "/api/state"), 1000);
-    let source: EventSource | undefined;
+    let abort = new AbortController();
 
-    const connect = () => {
-      source = new EventSource("/api/stream");
-      source.addEventListener("hello", () => {
+    const receive = (event: string, data: string) => {
+      if (event === "hello") {
         setConnection("online");
         everything.call(); // whatever happened while nobody was listening
-      });
-      source.onmessage = (message) => {
-        const { events, activity } = JSON.parse(message.data) as { events: unknown[]; activity: Activity };
-        if (events.length) everything.call();
-        if (Object.keys(activity).length) {
-          overview.call();
-          for (const listener of listeners) listener(activity);
-        }
-      };
-      source.onerror = () => setConnection("offline"); // the browser reconnects by itself
+        return;
+      }
+      const { events, activity } = JSON.parse(data) as { events: unknown[]; activity: Activity };
+      if (events.length) everything.call();
+      if (Object.keys(activity).length) {
+        overview.call();
+        for (const listener of listeners) listener(activity);
+      }
+    };
+    const connect = async ({ signal }: AbortController) => {
+      while (!signal.aborted) {
+        await follow("/api/stream", signal, receive).catch(() => undefined);
+        if (signal.aborted) return;
+        setConnection("offline");
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
     };
     // A browser allows six connections per server, and every open tab would hold one.
     const visibility = () => {
-      source?.close();
-      if (!document.hidden) connect();
+      abort.abort();
+      abort = new AbortController();
+      if (!document.hidden) void connect(abort);
     };
     visibility();
     document.addEventListener("visibilitychange", visibility);
     return () => {
       document.removeEventListener("visibilitychange", visibility);
-      source?.close();
+      abort.abort();
       everything.stop();
       overview.stop();
     };

@@ -11,7 +11,7 @@ Status: accepted
 - One event stream says *that* something changed. The pages then read again what they show, so a
   missed message can never leave a wrong picture for longer than until the next one.
 - Signing in: the link from `nexus serve` carries the key behind the `#`, which browsers do not send
-  anywhere. The page exchanges it for a cookie that scripts cannot read, and removes it from the address.
+  anywhere. The page removes it from the address, keeps it in its own storage and sends it in a header.
 - NEXUS runs directly on the host (WSL2), not in Docker. Agent CLIs need the user's logins and
   toolchains, and mounting those into a container gives up the isolation that would justify it.
   Docker is offered for PostgreSQL only.

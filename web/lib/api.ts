@@ -14,10 +14,15 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** Belongs to this address and port alone. A cookie would also go to every other program on this computer. */
+const KEY = "nexus-key";
+export const signIn = (key: string) => localStorage.setItem(KEY, key);
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(path, init);
+    const headers = { ...init?.headers, Authorization: `Bearer ${localStorage.getItem(KEY) ?? ""}` };
+    response = await fetch(path, { ...init, headers });
   } catch {
     throw new ApiError(0, t.errors.unreachable);
   }
@@ -25,13 +30,42 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const body = await response.json().catch(() => null);
     throw new ApiError(response.status, body?.error?.message ?? t.errors.status(response.status), body?.error?.detail);
   }
-  return response.json();
+  return response;
 }
 
-export const get = <T>(path: string) => request<T>(path);
+export const get = async <T>(path: string): Promise<T> => (await request(path)).json();
+export const getText = async (path: string) => (await request(path)).text();
 
-export function send<T = unknown>(path: string, body: unknown = {}, method: "POST" | "PATCH" = "POST"): Promise<T> {
-  return request<T>(path, { method, body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
+export async function send<T = unknown>(path: string, body: unknown = {}, method: "POST" | "PATCH" = "POST"): Promise<T> {
+  const headers = { "Content-Type": "application/json" };
+  return (await request(path, { method, body: JSON.stringify(body), headers })).json();
+}
+
+/** Save a file. A plain link would not carry the key. */
+export async function download(path: string): Promise<void> {
+  const response = await request(path);
+  const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? "nexus";
+  const href = URL.createObjectURL(await response.blob());
+  Object.assign(document.createElement("a"), { href, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+}
+
+/** Server-sent events, until the connection ends. The browser's own EventSource cannot send the key. */
+export async function follow(path: string, signal: AbortSignal, each: (event: string, data: string) => void) {
+  const { body } = await request(path, { signal });
+  if (!body) return;
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  for (let rest = ""; ; ) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    const blocks = (rest + value).split("\n\n");
+    rest = blocks.pop() ?? "";
+    for (const block of blocks) {
+      const field = (name: string) => new RegExp(`^${name}: (.*)$`, "m").exec(block)?.[1];
+      const data = field("data"); // a block without any only keeps the connection open
+      if (data) each(field("event") ?? "message", data);
+    }
+  }
 }
 
 /** Read something and keep it fresh: live.tsx refreshes whatever is on screen when something changes. */

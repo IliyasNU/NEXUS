@@ -10,7 +10,7 @@ import { RelayTimeline, RunTable } from "@/components/Relay";
 import { useOverview } from "@/components/Shell";
 import { TaskPanel } from "@/components/TaskPanel";
 import { ActionButton, Empty, Pending, Section, StateBadge, StateIcon, Switch, Time } from "@/components/ui";
-import { send, useApi } from "@/lib/api";
+import { download, send, useApi } from "@/lib/api";
 import { label } from "@/lib/text";
 import type { Objective } from "@/lib/types";
 import { t } from "@/strings/ru";
@@ -49,9 +49,9 @@ export default function ObjectivePage() {
         <StateBadge section="objective_state" code={data.state} held={data.held} />
         <div className="row wrap" style={{ marginLeft: "auto" }}>
           {data.runs.length > 0 && (
-            <a className="btn quiet" href={`/api/objectives/${data.id}/report`} download>
+            <ActionButton className="btn quiet" action={() => download(`/api/objectives/${data.id}/report`)}>
               {t.objective.report}
-            </a>
+            </ActionButton>
           )}
           {data.head_commit !== data.base_commit && (
             <button type="button" className="btn" onClick={() => setShowDiff(true)}>

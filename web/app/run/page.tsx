@@ -35,7 +35,7 @@ import {
   Switch,
   Time,
 } from "@/components/ui";
-import { ApiError, get, send, useAction, useApi } from "@/lib/api";
+import { ApiError, download, get, getText, send, useAction, useApi } from "@/lib/api";
 import { commit, count, money, percent, upper } from "@/lib/format";
 import { onActivity } from "@/lib/live";
 import { label } from "@/lib/text";
@@ -263,8 +263,8 @@ function Log({ run }: { run: RunDetail }) {
   useEffect(() => {
     let current = true;
     const load = async () => {
-      const response = await fetch(`/api/runs/${run.id}/log?stream=${stream}`);
-      if (current) setText(response.ok ? await response.text() : "");
+      const log = await getText(`/api/runs/${run.id}/log?stream=${stream}`).catch(() => "");
+      if (current) setText(log);
     };
     void load();
     const timer = seen ? undefined : setInterval(load, 2000);
@@ -461,9 +461,9 @@ function Manual({ run }: { run: RunDetail }) {
       <h2>{words.title}</h2>
       <p className="muted prose">{words.text}</p>
       <div className="row wrap">
-        <a className="btn primary" href={`/api/runs/${run.id}/bundle`} download>
+        <ActionButton className="btn primary" action={() => download(`/api/runs/${run.id}/bundle`)}>
           {words.download}
-        </a>
+        </ActionButton>
         {handoff && <CopyButton text={handoff.brief}>{words.copyBrief}</CopyButton>}
       </div>
       <form onSubmit={submit}>

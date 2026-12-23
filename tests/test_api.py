@@ -39,16 +39,18 @@ def test_nothing_without_the_token(lab):
     client = TestClient(create_app(lab.nexus), base_url="http://localhost:8787")
     assert client.get("/api/state").status_code == 401
     assert client.get("/api/openapi.json").status_code == 401
-    assert client.get("/api/state", headers={"Authorization": "Bearer wrong"}).status_code == 401
-    assert client.post("/api/session", json={"token": "wrong"}).status_code == 401
+    wrong = client.get("/api/state", headers={"Authorization": "Bearer wrong"})
+    assert wrong.status_code == 401 and wrong.json()["error"]["message"] == "Неверный ключ доступа"
 
 
-def test_browser_login_uses_a_cookie_that_is_not_the_token(lab):
+def test_the_key_counts_in_a_header_only(lab):
+    """Browsers send cookies to every port of this machine, so to the programs of agents as well."""
     client = TestClient(create_app(lab.nexus), base_url="http://localhost:8787")
-    response = client.post("/api/session", json={"token": lab.config.token()})
-    cookie = response.headers["set-cookie"]
-    assert "HttpOnly" in cookie and "SameSite=strict" in cookie and lab.config.token() not in cookie
-    assert client.get("/api/state").status_code == 200
+    key = lab.config.token()
+    right = client.get("/api/state", headers={"Authorization": f"Bearer {key}"})
+    assert right.status_code == 200 and "set-cookie" not in right.headers
+    client.cookies.update({"nexus_session": key, "token": key, "Authorization": f"Bearer {key}"})
+    assert client.get("/api/state").status_code == client.get(f"/api/state?token={key}").status_code == 401
 
 
 @pytest.mark.parametrize(

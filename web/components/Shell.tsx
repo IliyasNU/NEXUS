@@ -4,7 +4,7 @@ import { Bot, FolderGit2, History, LayoutDashboard, Moon, Plus, Stamp, Sun, Tria
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { type FormEvent, type ReactNode, Suspense, useEffect, useState } from "react";
-import { refresh, send, useAction, useApi } from "@/lib/api";
+import { get, refresh, signIn, useAction, useApi } from "@/lib/api";
 import { Live, useConnection } from "@/lib/live";
 import type { State } from "@/lib/types";
 import { t } from "@/strings/ru";
@@ -22,17 +22,18 @@ const PAGES = [
 export const useOverview = () => useApi<State>("/api/state");
 
 /** Signs in with the key from the link, which `nexus serve` prints. The part after # never leaves the browser. */
-async function signInFromLink(): Promise<void> {
-  const token = new URLSearchParams(location.hash.slice(1)).get("token");
-  if (!token) return;
+function signInFromLink(): void {
+  const key = new URLSearchParams(location.hash.slice(1)).get("token");
+  if (!key) return;
   history.replaceState(null, "", location.pathname + location.search);
-  await send("/api/session", { token }).catch(() => undefined);
+  signIn(key);
 }
 
 export function Shell({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
-    void signInFromLink().then(() => setReady(true));
+    signInFromLink();
+    setReady(true);
   }, []);
   return ready ? (
     <Suspense>
@@ -174,7 +175,8 @@ function Login() {
     event.preventDefault();
     const key = token.split("token=").pop() ?? ""; // the whole link works too
     void run(async () => {
-      await send("/api/session", { token: key });
+      signIn(key);
+      await get("/api/state"); // refuses a wrong key
       refresh();
     });
   };

@@ -26,7 +26,7 @@ from ..plan import parse_yaml
 from ..report import objective_report
 from ..service import Forbidden, Nexus
 from ..util import Conflict, NexusError, NotFound, in_seconds
-from .security import COOKIE, Gate
+from .security import Gate, given_token
 
 STREAM_INTERVAL = 0.4
 HEARTBEAT = 15.0
@@ -41,10 +41,6 @@ CONTENT_POLICY = (
 
 class Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-class Login(Body):
-    token: str
 
 
 class NewProject(Body):
@@ -124,17 +120,6 @@ def create_app(nexus: Nexus, hosts: set[str] | None = None, static: Path | None 
         first = error.errors()[0]
         return _problem(422, f"{'.'.join(map(str, first['loc']))}: {first['msg']}")
 
-    @app.post("/api/session")
-    def login(body: Login, request: Request) -> Response:
-        if not gate.valid_token(body.token.strip()):
-            return _problem(401, "wrong token", "Неверный ключ доступа")
-        response = JSONResponse({"ok": True})
-        secure = request.url.scheme == "https"
-        response.set_cookie(
-            COOKIE, gate.session, httponly=True, samesite="strict", secure=secure, max_age=90 * 86400, path="/"
-        )
-        return response
-
     app.include_router(_reading(nexus))
     app.include_router(_commands(nexus))
     if static and static.is_dir():
@@ -165,7 +150,7 @@ class Guard:
             return  # there are no web sockets
         connection = HTTPConnection(scope)
         path = scope["path"]
-        private = path.startswith("/api/") and path != "/api/session"
+        private = path.startswith("/api/")
 
         async def with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -182,7 +167,8 @@ class Guard:
         if refused := self.gate.refusal(connection):
             app = _problem(*refused)
         elif private and not self.gate.knows(connection):
-            app = _problem(401, "sign in first", "Сначала войдите: ссылку покажет команда nexus link")
+            known = "Неверный ключ доступа" if given_token(connection) else "Сначала войдите: ссылку покажет nexus link"
+            app = _problem(401, "sign in first", known)
         await app(scope, receive, with_headers)
 
 
