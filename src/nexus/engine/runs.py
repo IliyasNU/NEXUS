@@ -424,7 +424,9 @@ class Runs:
         if reason == "expired":
             return "expired", "the external agent stopped reporting"
         if reason == "setup_failed":
-            return "setup_failed", detail
+            log = self.directory(run).path / "setup.log"
+            said = log.read_text(encoding="utf-8", errors="replace").strip() if log.exists() else ""
+            return "setup_failed", clip(said, 2000, tail=True) or detail
         if reason == "spawn_failed":
             return "agent_unavailable", detail
         if limit := signals.get("limit"):

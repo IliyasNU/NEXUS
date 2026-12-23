@@ -15,7 +15,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .util import Conflict, NexusError
+from .util import Conflict, NexusError, clip
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 PRIVATE_DIR = ".nexus"
@@ -355,8 +355,13 @@ def _reachable(workspace: Path, path: str) -> str:
 
 def inspect_repository(path: Path) -> tuple[Path, str]:
     """Return the top level and current branch of a user's repository."""
-    if not path.is_dir():
-        raise NexusError("{path} is not a directory", path=path)
+    try:
+        path = path.expanduser().resolve()
+        found = path.is_dir()
+    except (OSError, RuntimeError):  # a name that is too long, or the home directory of nobody
+        found = False
+    if not found:
+        raise NexusError("{path} is not a directory", path=clip(str(path), 300))
     try:
         top = Path(git("rev-parse", "--show-toplevel", cwd=path).strip())
         branch = git("symbolic-ref", "--short", "-q", "HEAD", cwd=path, ok=(0, 1)).strip()

@@ -50,7 +50,7 @@ export default function ProjectsPage() {
             ))}
           </nav>
           <div className="stack" style={{ gap: 32 }}>
-            <Settings key={project.id} project={project} />
+            <Settings key={JSON.stringify([project.id, project.default_branch, project.settings])} project={project} />
             <Memory project={project} />
             <Section title={t.projects.objectives}>
               <Rows>
@@ -129,63 +129,53 @@ function AddProject({ onClose }: { onClose: () => void }) {
 
 function Settings({ project }: { project: Project }) {
   const { run, busy, error } = useAction();
-  const saved = {
-    setup: (project.settings.setup ?? []).join("\n"),
-    commands: (project.settings.commands ?? []).join("\n"),
+  const { setup = [], commands = [] } = project.settings;
+  const [value, setValue] = useState({
+    branch: project.default_branch,
+    setup: setup.join("\n"),
+    commands: commands.join("\n"),
+  });
+  const input = (key: keyof typeof value) => ({
+    value: value[key],
+    onChange: (e: { target: { value: string } }) => setValue({ ...value, [key]: e.target.value }),
+  });
+  const saved = { branch: project.default_branch, settings: { setup, commands } };
+  const wanted = {
+    branch: value.branch.trim(),
+    settings: { setup: lines(value.setup), commands: lines(value.commands) },
   };
-  const [value, setValue] = useState(saved);
-  const changed = value.setup !== saved.setup || value.commands !== saved.commands;
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    void run(() => send(`/api/projects/${project.id}`, wanted, "PATCH"));
+  };
   return (
     <Section title={t.projects.settings}>
-      <dl className={css.facts}>
-        <dt>{t.projects.path}</dt>
-        <dd>
-          <code>{project.repo_path}</code>
-        </dd>
-        <dt>{t.projects.branch}</dt>
-        <dd>
-          <code>{project.default_branch}</code>
-        </dd>
-      </dl>
-      <div className={css.two}>
-        <Field name={t.projects.setup} hint={t.projects.setupHelp}>
-          <textarea
-            className="input mono"
-            spellCheck={false}
-            value={value.setup}
-            onChange={(e) => setValue({ ...value, setup: e.target.value })}
-          />
-        </Field>
-        <Field name={t.projects.commands} hint={t.projects.commandsHelp}>
-          <textarea
-            className="input mono"
-            spellCheck={false}
-            value={value.commands}
-            onChange={(e) => setValue({ ...value, commands: e.target.value })}
-          />
-        </Field>
-      </div>
-      <ErrorNote>{error}</ErrorNote>
-      {changed && (
-        <div>
-          <button
-            type="button"
-            className="btn primary"
-            disabled={busy}
-            onClick={() =>
-              run(() =>
-                send(
-                  `/api/projects/${project.id}`,
-                  { setup: lines(value.setup), commands: lines(value.commands) },
-                  "PATCH",
-                ),
-              )
-            }
-          >
-            {t.common.save}
-          </button>
+      <code className="faint" style={{ overflowWrap: "anywhere" }}>
+        {project.repo_path}
+      </code>
+      <form className="stack" style={{ gap: 16 }} onSubmit={save}>
+        <div className={css.two}>
+          <Field name={t.projects.branch} hint={t.projects.branchChange}>
+            <input className="input mono" required {...input("branch")} />
+          </Field>
         </div>
-      )}
+        <div className={css.two}>
+          <Field name={t.projects.setup} hint={t.projects.setupHelp}>
+            <textarea className="input mono" spellCheck={false} {...input("setup")} />
+          </Field>
+          <Field name={t.projects.commands} hint={t.projects.commandsHelp}>
+            <textarea className="input mono" spellCheck={false} {...input("commands")} />
+          </Field>
+        </div>
+        <ErrorNote>{error}</ErrorNote>
+        {JSON.stringify(wanted) !== JSON.stringify(saved) && (
+          <div>
+            <button type="submit" className="btn primary" disabled={busy}>
+              {t.common.save}
+            </button>
+          </div>
+        )}
+      </form>
     </Section>
   );
 }

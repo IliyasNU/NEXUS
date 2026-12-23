@@ -26,10 +26,11 @@ export interface Agent {
   priority: number;
   health: "unknown" | "ready" | "unavailable";
   health_detail: string | null;
+  /** Why it cannot work, and the command that helps. Both may be empty. */
+  problem: string;
+  remedy: string;
   version: string | null;
   probed_at: string | null;
-  login_hint: string;
-  install_hint: string;
 }
 
 export interface QuotaWindow {
@@ -66,6 +67,8 @@ export interface ObjectiveSummary {
   updated_at: string;
   published_branch: string | null;
   tasks: Record<string, number>;
+  /** What it waits for, if nothing happens. */
+  why: string;
 }
 
 export interface Run {

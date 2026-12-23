@@ -158,6 +158,11 @@ def test_silent_agent_loses_the_task_but_not_its_work(lab, user_repo):
     Path(run["workspace"], "half.txt").write_text("half")
     with lab.store.write() as tx:
         tx.update(db.runs, run["id"], lease_until="2020-01-01T00:00:00.000000Z")
+    lab.engine._clock -= 7200  # as if the computer had slept for two hours, in which nobody could report
+    lab.engine.tick()
+    assert lab.runs()[0]["state"] == "running"
+    with lab.store.write() as tx:
+        tx.update(db.runs, run["id"], lease_until="2020-01-01T00:00:00.000000Z")
     lab.run_until(lambda: lab.task("hi")["state"] == "ready")
     assert lab.runs()[0]["outcome"] == "expired"
     lab.agent("beta", capabilities=["work"], recipe="files", files={"hi": {"hi.txt": "hi"}})

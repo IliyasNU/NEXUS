@@ -147,19 +147,11 @@ function PoolActions({ pool }: { pool: Pool }) {
   );
 }
 
-/** What the last probe said. It is stored as "code: detail". */
-function health(agent: Agent): string {
-  const [, code = "", detail = ""] = /^(\w+)(?:: (.*))?$/s.exec(agent.health_detail ?? "") ?? [];
-  if (!code) return label("health", agent.health);
-  return [label("probe", code), code === "ready" ? "" : detail].filter(Boolean).join(": ");
-}
-
 function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
   const change = (part: object) => send(`/api/agents/${agent.id}`, part, "PATCH");
   const roles = (role: string, on: boolean) => ({
     capabilities: ROLES.filter((r) => (r === role ? on : agent.capabilities.includes(r))),
   });
-  const missing = agent.health === "unavailable";
   return (
     <li className={`${css.agent} ${agent.enabled ? "" : css.off}`} data-agent={agent.id}>
       <div style={{ minWidth: 0 }}>
@@ -169,7 +161,7 @@ function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
           {agent.name !== agent.id && <span className="muted">{agent.name}</span>}
         </div>
         <p className="hint">
-          {health(agent)}
+          {agent.problem || label("health", agent.health)}
           {agent.version && `, ${agent.version}`}
           {agent.probed_at && (
             <>
@@ -177,9 +169,9 @@ function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
             </>
           )}
         </p>
-        {missing && agent.health_detail?.startsWith("not_") && (
+        {agent.remedy && (
           <p className="hint">
-            <code>{agent.health_detail.startsWith("not_installed") ? agent.install_hint : agent.login_hint}</code>
+            <code>{agent.remedy}</code>
           </p>
         )}
       </div>

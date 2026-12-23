@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
+import contextlib
 import json
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, FastAPI, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.requests import HTTPConnection
@@ -31,12 +33,18 @@ from .security import Gate, given_token
 STREAM_INTERVAL = 0.4
 HEARTBEAT = 15.0
 UPLOAD_LIMIT = 40 * 1024 * 1024
+BIG = 2**63  # the first number that fits no column
+Position = Annotated[int, Query(ge=0, lt=BIG)]
 # Everything the dashboard needs comes from NEXUS itself. Next.js puts its start data into inline scripts.
 CONTENT_POLICY = (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
     "frame-ancestors 'none'"
 )
+
+
+Parallel = Annotated[int, Field(ge=1, le=32)]
+Priority = Annotated[int, Field(ge=-1000, le=1000)]
 
 
 class Body(BaseModel):
@@ -48,6 +56,11 @@ class NewProject(Body):
     name: str | None = None
     branch: str | None = None
     settings: dict[str, Any] = {}
+
+
+class ProjectChange(Body):
+    branch: str | None = None
+    settings: dict[str, Any] | None = None
 
 
 class NewObjective(Body):
@@ -69,8 +82,8 @@ class NewAgent(Body):
     name: str | None = None
     capabilities: list[str] | None = None
     config: dict[str, Any] = {}
-    max_parallel: int = 1
-    priority: int = 0
+    max_parallel: Parallel = 1
+    priority: Priority = 0
 
 
 class AgentChange(Body):
@@ -78,8 +91,20 @@ class AgentChange(Body):
     capabilities: list[str] | None = None
     config: dict[str, Any] | None = None
     enabled: bool | None = None
-    max_parallel: int | None = None
-    priority: int | None = None
+    max_parallel: Parallel | None = None
+    priority: Priority | None = None
+
+
+class Amount(Body):
+    usd: float
+
+
+class Assignment(Body):
+    agent_id: str | None
+
+
+class Instruction(Body):
+    instruction: str = ""
 
 
 class Decision(Body):
@@ -104,7 +129,10 @@ class Submission(Body):
     archive_base64: str = ""
 
 
-def create_app(nexus: Nexus, hosts: set[str] | None = None, static: Path | None = None) -> FastAPI:
+def create_app(
+    nexus: Nexus, hosts: set[str] | None = None, static: Path | None = None, stopping: threading.Event | None = None
+) -> FastAPI:
+    """`stopping` ends the event streams, which would otherwise keep the server from closing."""
     gate = Gate(nexus.config.token(), hosts or set())
     app = FastAPI(title="NEXUS", version=__version__, docs_url=None, redoc_url=None, openapi_url="/api/openapi.json")
 
@@ -118,9 +146,19 @@ def create_app(nexus: Nexus, hosts: set[str] | None = None, static: Path | None 
     @app.exception_handler(RequestValidationError)
     async def malformed(_: Request, error: RequestValidationError) -> JSONResponse:
         first = error.errors()[0]
-        return _problem(422, f"{'.'.join(map(str, first['loc']))}: {first['msg']}")
+        where = ".".join(map(str, first["loc"]))
+        words = messages.issue(where, first["type"], first["msg"], first.get("ctx") or {})
+        return _problem(422, f"{where}: {first['msg']}", words)
 
-    app.include_router(_reading(nexus))
+    @app.exception_handler(Exception)
+    async def broken(_: Request, error: Exception) -> JSONResponse:
+        """The traceback is in the terminal of `nexus serve`."""
+        words = "Внутренняя ошибка NEXUS. Подробности в терминале, где работает nexus serve"
+        if isinstance(error, OSError | SQLAlchemyError):
+            words = messages.system_error(error)
+        return _problem(500, type(error).__name__, words)
+
+    app.include_router(_reading(nexus, stopping or threading.Event()))
     app.include_router(_commands(nexus))
     if static and static.is_dir():
         app.mount("/", StaticFiles(directory=static, html=True))
@@ -159,8 +197,9 @@ class Guard:
                 headers.setdefault("Referrer-Policy", "no-referrer")
                 headers.setdefault("X-Frame-Options", "DENY")
                 headers.setdefault("Content-Security-Policy", CONTENT_POLICY)
-                if path.startswith("/api/"):
-                    headers.setdefault("Cache-Control", "no-store")
+                # The names of Next.js files change with their contents, those of the pages do not.
+                lasting = "public, max-age=31536000, immutable" if path.startswith("/_next/static/") else "no-cache"
+                headers.setdefault("Cache-Control", "no-store" if private else lasting)
             await send(message)
 
         app = self.app
@@ -176,11 +215,29 @@ def _problem(status: int, detail: str, message: str | None = None) -> JSONRespon
     return JSONResponse({"error": {"message": message or detail, "detail": detail}}, status)
 
 
+async def usable(request: Request) -> None:
+    """Refuse what fits neither a column nor a path: NUL bytes, half characters, numbers beyond 64 bits."""
+
+    def fits(value: Any) -> bool:
+        if isinstance(value, dict):
+            return all(fits(k) and fits(v) for k, v in value.items())
+        if isinstance(value, list):
+            return all(map(fits, value))
+        return value == db.storable(value) if isinstance(value, str) else not isinstance(value, int) or abs(value) < BIG
+
+    given: list[Any] = [*request.path_params.values(), *request.query_params.values()]
+    if request.method != "GET":
+        with contextlib.suppress(ValueError, RecursionError):  # no body, or none that a command could read
+            given.append(await request.json())
+    if not fits(given):
+        raise NexusError("The request contains text or numbers that cannot be stored")
+
+
 # -- reading -----------------------------------------------------------------------------------------
 
 
-def _reading(nexus: Nexus) -> APIRouter:
-    api = APIRouter(prefix="/api")
+def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
+    api = APIRouter(prefix="/api", dependencies=[Depends(usable)])
     store = nexus.store
 
     @api.get("/state")
@@ -191,7 +248,7 @@ def _reading(nexus: Nexus) -> APIRouter:
         found["system"] = {
             "version": __version__,
             "running": daemon_running(nexus.config.home),
-            "isolation": {"mode": nexus.config.isolation, "works": works, "detail": why},
+            "isolation": {"mode": nexus.config.isolation, "works": works, "detail": messages.detail(why)},
             "max_parallel_runs": nexus.config.max_parallel_runs,
             "quota_soft_limit": nexus.config.quota_soft_limit,
         }
@@ -221,20 +278,27 @@ def _reading(nexus: Nexus) -> APIRouter:
             return queries.run(tx, run_id)
 
     @api.get("/runs/{run_id}/events")
-    def run_events(run_id: str, after: int = 0, limit: int = Query(500, le=2000)) -> list[dict[str, Any]]:
+    def run_events(run_id: str, after: Position = 0, limit: int = Query(500, ge=1, le=2000)) -> list[dict[str, Any]]:
         with store.read() as tx:
             return queries.run_events(tx, run_id, after, limit)
 
     @api.get("/runs/{run_id}/log")
-    def run_log(run_id: str, stream: Literal["stdout", "stderr"] = "stdout", tail: int = 100_000) -> PlainTextResponse:
+    def run_log(
+        run_id: str,
+        stream: Literal["stdout", "stderr", "setup"] = "stdout",
+        tail: int = Query(100_000, ge=1, le=5_000_000),
+    ) -> PlainTextResponse:
+        """The end of what the program has printed. `X-Full-Size` tells how much there is altogether."""
         with store.read() as tx:
             tx.get(db.runs, run_id)
         path = nexus.config.runs / run_id / f"{stream}.log"
         if not path.exists():
-            return PlainTextResponse("")
+            return PlainTextResponse("", headers={"X-Full-Size": "0"})
         with open(path, "rb") as handle:
-            handle.seek(max(0, path.stat().st_size - max(0, min(tail, 5_000_000))))
-            return PlainTextResponse(handle.read().decode("utf-8", errors="replace"))
+            size = path.stat().st_size
+            handle.seek(max(0, size - tail))
+            text = handle.read().decode("utf-8", errors="replace")
+        return PlainTextResponse(text, headers={"X-Full-Size": str(size)})
 
     @api.get("/runs/{run_id}/bundle")
     def run_bundle(run_id: str) -> Response:
@@ -270,9 +334,9 @@ def _reading(nexus: Nexus) -> APIRouter:
 
     @api.get("/events")
     def events(
-        before: int | None = None,
-        after: int | None = None,
-        limit: int = Query(100, le=1000),
+        before: Position | None = None,
+        after: Position | None = None,
+        limit: int = Query(100, ge=1, le=1000),
         project_id: str | None = None,
         objective_id: str | None = None,
         task_id: str | None = None,
@@ -292,18 +356,20 @@ def _reading(nexus: Nexus) -> APIRouter:
         return queries.adapters()
 
     @api.get("/stream")
-    async def stream(request: Request, after: int | None = None) -> StreamingResponse:
+    async def stream(request: Request, after: Position | None = None) -> StreamingResponse:
         """Server-sent events: which objects changed. The client then reads what it currently shows."""
         resume = request.headers.get("last-event-id")
         start = int(resume) if resume and resume.isdigit() else after
         return StreamingResponse(
-            _changes(nexus, request, start), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
+            _changes(nexus, request, start, stopping),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
         )
 
     return api
 
 
-async def _changes(nexus: Nexus, request: Request, cursor: int | None) -> AsyncIterator[str]:
+async def _changes(nexus: Nexus, request: Request, cursor: int | None, stopping: threading.Event) -> AsyncIterator[str]:
     def look(since: int) -> tuple[list[dict[str, Any]], dict[str, int]]:
         # Polling, because the CLI and MCP servers write from processes of their own.
         with nexus.store.read() as tx:
@@ -317,11 +383,12 @@ async def _changes(nexus: Nexus, request: Request, cursor: int | None) -> AsyncI
         with nexus.store.read() as tx:
             return queries.last_event(tx)
 
-    position = await run_in_threadpool(newest) if cursor is None else cursor
+    last = await run_in_threadpool(newest)
+    position = last if cursor is None else min(cursor, last)  # another database may stand behind the same address
     seen: dict[str, int] = {}
     silent = 0.0
     yield f"retry: 2000\nid: {position}\nevent: hello\ndata: {{}}\n\n"
-    while not await request.is_disconnected():
+    while not (stopping.is_set() or await request.is_disconnected()):
         events, activity = await run_in_threadpool(look, position)
         fresh = {run: seq for run, seq in activity.items() if seen.get(run) != seq}
         seen = activity
@@ -340,7 +407,7 @@ async def _changes(nexus: Nexus, request: Request, cursor: int | None) -> AsyncI
 
 
 def _commands(nexus: Nexus) -> APIRouter:
-    api = APIRouter(prefix="/api")
+    api = APIRouter(prefix="/api", dependencies=[Depends(usable)])
     done = {"ok": True}
 
     @api.post("/projects")
@@ -348,8 +415,8 @@ def _commands(nexus: Nexus) -> APIRouter:
         return nexus.add_project(body.path, body.name, body.branch, body.settings)
 
     @api.patch("/projects/{project_id}")
-    def change_project(project_id: str, settings: dict[str, Any]) -> dict[str, Any]:
-        return nexus.update_project(project_id, settings)
+    def change_project(project_id: str, body: ProjectChange) -> dict[str, Any]:
+        return nexus.update_project(project_id, body.settings, body.branch)
 
     @api.post("/projects/{project_id}/objectives")
     def submit(project_id: str, body: NewObjective) -> dict[str, Any]:
@@ -378,13 +445,13 @@ def _commands(nexus: Nexus) -> APIRouter:
         return nexus.update_draft(task_id, changes)
 
     @api.post("/tasks/{task_id}/reassign")
-    def reassign(task_id: str, body: dict[str, str | None]) -> dict[str, Any]:
-        nexus.reassign_task(task_id, body.get("agent_id"))
+    def reassign(task_id: str, body: Assignment) -> dict[str, Any]:
+        nexus.reassign_task(task_id, body.agent_id)
         return done
 
     @api.post("/tasks/{task_id}/retry")
-    def retry(task_id: str, body: dict[str, str]) -> dict[str, Any]:
-        nexus.retry_task(task_id, body.get("instruction", ""))
+    def retry(task_id: str, body: Instruction) -> dict[str, Any]:
+        nexus.retry_task(task_id, body.instruction)
         return done
 
     @api.post("/tasks/{task_id}/{action}")
@@ -409,7 +476,7 @@ def _commands(nexus: Nexus) -> APIRouter:
         if body.patch.strip() or body.archive_base64:
             try:
                 archive = base64.b64decode(body.archive_base64, validate=True)
-            except binascii.Error as error:
+            except ValueError as error:
                 raise NexusError("This is not a zip file") from error
             changed = nexus.deliver(run_id, body.patch, archive)
         with nexus.store.read() as tx:
@@ -427,8 +494,8 @@ def _commands(nexus: Nexus) -> APIRouter:
         return nexus.add_pool(body.id, body.provider, body.label, body.billing)
 
     @api.post("/pools/{pool_id}/authorize")
-    def authorize(pool_id: str, body: dict[str, float]) -> dict[str, Any]:
-        nexus.authorize_spending(pool_id, body["usd"])
+    def authorize(pool_id: str, body: Amount) -> dict[str, Any]:
+        nexus.authorize_spending(pool_id, body.usd)
         return done
 
     @api.post("/pools/{pool_id}/available")

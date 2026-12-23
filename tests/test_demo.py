@@ -29,7 +29,7 @@ def test_demo_tells_the_whole_story(tmp_path):
     command = [sys.executable, "-m", "nexus", "demo", "--dir", str(root)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=100, env={**os.environ, "COLUMNS": "160"})
     assert result.returncode == 0, result.stdout + result.stderr
-    for part in ("SIGKILL", "alpha → beta. исчерпан лимит", "done: не выполнен", "Состояние цели: принята"):
+    for part in ("SIGKILL", "alpha → beta — исчерпан лимит", "done: не выполнен", "Состояние цели: принята"):
         assert part in result.stdout, result.stdout
     assert "Запуски агентов" in result.stdout and "Traceback" not in result.stderr
     report = (root / "report.md").read_text()
@@ -39,6 +39,23 @@ def test_demo_tells_the_whole_story(tmp_path):
     repo = root / "todo-project"
     assert run_git(repo, "status", "--porcelain") == "" and run_git(repo, "branch", "--show-current") == "main\n"
     assert "todo/store.py" in run_git(repo, "ls-tree", "-r", "--name-only", "nexus/command-line-todo-list")
+
+
+def test_demo_stops_when_it_needs_help(tmp_path, monkeypatch):
+    """Nobody is there to answer. Waiting until the time is over would look like a hang."""
+    out = io.StringIO()
+    scenario = Scenario(Console(file=out, width=160), tmp_path / "demo", [], {})
+    monkeypatch.setattr(scenario, "_interrupt_and_restart", lambda deadline: None)
+    add_agents = scenario._add_agents
+
+    def idle_agents() -> None:
+        add_agents()
+        for name in ("alpha", "beta"):
+            scenario.nexus.update_agent(name, config={"behaviour": {"recipe": "files", "files": {}}})
+
+    monkeypatch.setattr(scenario, "_add_agents", idle_agents)
+    assert not scenario.run(timeout=60)
+    assert "Состояние цели: в работе" in out.getvalue() and "ничего не изменили" in out.getvalue()
 
 
 @pytest.mark.real_cli

@@ -26,8 +26,17 @@ from ..git import Hub, identity_of
 from ..messages import label
 from ..plan import slug
 from ..runner.rundir import reap_children
-from ..service import Nexus, add_followup, add_memory, as_suggested, install_plan, record_work_run, run_refs
-from ..util import NexusError, clip, new_id, now, read_json
+from ..service import (
+    EXTERNAL_LEASE,
+    Nexus,
+    add_followup,
+    add_memory,
+    as_suggested,
+    install_plan,
+    record_work_run,
+    run_refs,
+)
+from ..util import NexusError, clip, in_seconds, new_id, now, read_json
 from . import handoff, prompts
 from .runs import FAILURES, Runs, checks_for
 from .selection import Decision, authors, choose, overlaps
@@ -39,6 +48,7 @@ MAX_REPAIRS = 2
 MAX_REVIEW_ROUNDS = 3
 MAX_WORKER_CRASHES = 3
 SWEEP_INTERVAL = 30.0
+SLEEP = 60.0
 LOCK_AGE = 60.0
 """Git holds a lock in the hub for a fraction of a second. After this many seconds its process is dead."""
 
@@ -56,6 +66,7 @@ class Engine:
         self.wake = threading.Event()
         self._errors: dict[str, str] = {}
         self._swept = 0.0
+        self._clock = time.time() - time.monotonic()
 
     # -- loop ------------------------------------------------------------------------------
 
@@ -83,7 +94,17 @@ class Engine:
             finally:
                 unsubscribe()
 
+    def _notice_sleep(self) -> None:
+        """The time of day jumps ahead when the computer has slept. Agents outside of NEXUS could not report then."""
+        clock = time.time() - time.monotonic()
+        slept, self._clock = clock - self._clock, clock
+        if slept > SLEEP:
+            with self.store.write() as tx:
+                for run in tx.find(db.runs, db.runs.c.state != "finished", db.runs.c.lease_until.is_not(None)):
+                    tx.update(db.runs, run["id"], lease_until=in_seconds(EXTERNAL_LEASE))
+
     def tick(self) -> None:
+        self._notice_sleep()
         reap_children()
         with self.store.read() as tx:
             runs = tx.find(db.runs, db.runs.c.state != "finished", order=db.runs.c.created_at)
@@ -213,7 +234,9 @@ class Engine:
         # Being interrupted is not the task's fault, so only runs that had their chance count.
         idle = [x for x in recent if x["start_commit"] == x["end_commit"] and x["outcome"] in ("completed", *FAILURES)]
         why = None
-        if task["failures"] >= self.config.max_failures:
+        if [x["outcome"] for x in recent[:2]] == ["setup_failed"] * 2:
+            why = "setup_broken"  # another agent would fail in the same way
+        elif task["failures"] >= self.config.max_failures:
             why = "too_many_failures"
         elif task["continuations"] >= self.config.max_continuations:
             why = "too_many_continuations"
@@ -261,7 +284,7 @@ class Engine:
                 outcome, error = self.runs.outcome(run, result)
                 stderr = self.runs.directory(run).stderr
                 error = clip(stderr.read_text(errors="replace"), 1000, tail=True) if stderr.exists() else error
-                if self.runs.close(tx, run, outcome, error or "the verification process ended without a verdict"):
+                if self.runs.close(tx, run, outcome, error or "the check ended without a result"):
                     self._verify_without_verdict(tx, run, task, objective)
                 return
             if not self.runs.close(tx, run, "completed", ""):

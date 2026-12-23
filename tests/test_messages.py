@@ -82,6 +82,19 @@ def test_templates_refer_to_existing_sections():
                 assert section != "error" or "{" + name + "}" in code, (code, name)
 
 
+def test_texts_that_are_stored_in_english():
+    """Reasons that are kept with a run or an agent are translated when they are shown."""
+    source = "".join(path.read_text() for path in SOURCES)
+    for english in TEXTS["detail"]:
+        assert any(part in source for part in re.split(r"\{\w+\}", english) if len(part) > 6), english
+    assert messages.detail("no output for 900 s") == "ничего не выводил 900 с"
+    assert messages.detail("ended with exit code 1 and without a result").endswith("с кодом 1 и не дала результата")
+    assert messages.detail("/x is not a directory") == "/x: такого каталога нет"  # a refusal, kept as text
+    assert messages.detail("npm: command not found") == "npm: command not found"
+    event = {"type": "run.finished", "data": {"kind": "work", "outcome": "timeout", "error": "no output for 900 s"}}
+    assert messages.event(event) == "Окончено: работа — истекло время: ничего не выводил 900 с"
+
+
 def test_filling():
     assert messages.fill("a[ b {x}]", {"x": None}) == "a"
     assert messages.fill("a[ b {x}]", {"x": 1}) == "a b 1"

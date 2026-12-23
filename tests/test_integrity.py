@@ -13,6 +13,7 @@ from nexus import db, demo
 from nexus.engine import prompts, selection
 from nexus.engine.handoff import place_check_files
 from nexus.plan import load_file, slug, validate
+from nexus.report import objective_report
 from nexus.service import Forbidden
 from nexus.util import NexusError
 
@@ -130,6 +131,20 @@ def test_rejected_work_goes_back_with_the_findings(lab, user_repo):
     second = lab.rows(db.handoffs)[1]["packet"]
     assert second["review_findings"][0]["text"] == "simulated finding"
     assert lab.task("one")["feedback"] == {}
+
+
+def test_a_setup_that_fails_is_shown_to_the_user_instead_of_every_agent(lab, user_repo):
+    """No agent can repair a command from the project settings, so trying them one after the other is of no use."""
+    lab.agent("one", **FILES)
+    lab.agent("two", **FILES)
+    project = lab.nexus.add_project(user_repo, settings={"setup": ["echo no package.json here; exit 3"]})
+    lab.nexus.create_objective(project["id"], plan())
+    lab.run_until(lambda: lab.approval("blocked"))
+    assert [r["outcome"] for r in lab.runs()] == ["setup_failed"] * 2
+    assert all(r["error"] == "no package.json here" for r in lab.runs())
+    assert lab.approval("blocked")["detail"] == {"code": "setup_broken"}
+    with lab.store.read() as tx:
+        assert "no package.json here" in objective_report(tx, lab.rows(db.objectives)[0]["id"])
 
 
 def test_check_files_in_a_directory_further_down_are_protected_too(lab, user_repo, tmp_path):

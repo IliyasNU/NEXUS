@@ -19,6 +19,12 @@ RUN_SUMMARY = [
 ]  # fmt: skip
 
 
+def _runs(tx: Tx, *conditions: Any) -> list[Row]:
+    r = db.runs.c
+    rows = tx.all(select(*RUN_SUMMARY).where(*conditions).order_by(r.created_at, r.id))
+    return [{**row, "error": messages.detail(row["error"] or "")} for row in rows]
+
+
 def overview(tx: Tx, finished_limit: int = 40) -> dict[str, Any]:
     """Everything the main screen shows."""
     o = db.objectives.c
@@ -52,12 +58,24 @@ def agent(row: Row) -> Row:
         **row,
         # Settings may contain values the user considers private, such as tokens for a proxy.
         "config": {**row["config"], **({"env": sorted(row["config"]["env"])} if "env" in row["config"] else {})},
+        "problem": problem(row),
+        "remedy": {
+            "not_installed": adapter.install_hint,
+            "not_signed_in": adapter.login_hint,
+            "auth_error": adapter.login_hint,
+        }.get((row["health_detail"] or "").partition(":")[0], ""),
         "adapter_title": adapter.title,
         "automated": c.automated,
         "integration": c.status,
-        "login_hint": adapter.login_hint,
-        "install_hint": adapter.install_hint,
     }
+
+
+def problem(agent: Row) -> str:
+    """Why an agent cannot work, from the last check, which is stored as "code: detail"."""
+    code, _, detail = (agent["health_detail"] or "").partition(": ")
+    if code in ("", "ready"):
+        return ""
+    return f"{messages.label('probe', code)}: {messages.detail(detail)}".removesuffix(": ")
 
 
 def pool(row: Row) -> Row:
@@ -100,7 +118,7 @@ def objective(tx: Tx, objective_id: str) -> dict[str, Any]:
     needs: dict[str, list[str]] = {}
     for edge in tx.all(select(d.task_id, d.depends_on).where(d.task_id.in_(ids))):
         needs.setdefault(edge["task_id"], []).append(edge["depends_on"])
-    runs = tx.all(select(*RUN_SUMMARY).where(r.objective_id == objective_id).order_by(r.created_at, r.id))
+    runs = _runs(tx, r.objective_id == objective_id)
     checks = tx.find(db.verifications, v.objective_id == objective_id, order=v.created_at)
     latest = {x["task_id"]: x for x in checks if x["purpose"] == "task"}
     for task in tasks:
@@ -166,7 +184,7 @@ def task(tx: Tx, task_id: str) -> dict[str, Any]:
     handoffs = tx.find(db.handoffs, h.task_id == task_id, order=h.created_at)
     return {
         **row,
-        "runs": tx.all(select(*RUN_SUMMARY).where(r.task_id == task_id).order_by(r.created_at, r.id)),
+        "runs": _runs(tx, r.task_id == task_id),
         "checkpoints": tx.find(db.checkpoints, c.task_id == task_id, order=(c.created_at, c.seq)),
         "handoffs": [{k: x[k] for k in x if k != "packet"} for x in handoffs],
         "verifications": tx.find(db.verifications, v.task_id == task_id, order=v.created_at),
@@ -178,6 +196,7 @@ def run(tx: Tx, run_id: str) -> dict[str, Any]:
     row = tx.get(db.runs, run_id)
     created = tx.find(db.events, db.events.c.run_id == run_id, db.events.c.type == "run.created", limit=1)
     row = {k: v for k, v in row.items() if k not in ("signals", "out_offset", "err_offset")}
+    row["error"] = messages.detail(row["error"] or "")
     row["candidates"] = created[0]["data"].get("candidates", []) if created else []
     for candidate in row["candidates"]:
         candidate["why"] = messages.fill(messages.TEXTS["candidate"].get(candidate["reason"], ""), candidate)

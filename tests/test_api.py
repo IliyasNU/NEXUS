@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import errno
 import io
 import json
+import re
 import threading
 import time
 import zipfile
@@ -14,6 +16,7 @@ import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
+from conftest import run_git
 from lab import Lab
 from nexus import db, demo
 from nexus.api import app as app_module
@@ -206,6 +209,93 @@ def test_private_agent_settings_are_not_shown(api, lab):
     assert refused.status_code == 400 and "платный API" in refused.json()["error"]["message"]
 
 
+BAD = [
+    ("patch", "/api/projects/{project}", {"settings": {"setup": ["\ud800"]}}),
+    ("patch", "/api/projects/{project}", {"settings": {"setup": "make"}}),
+    ("patch", "/api/projects/{project}", {"setup": ["make"]}),
+    ("post", "/api/projects", {"path": "a\0b"}),
+    ("post", "/api/projects", {"path": "x" * 5000}),
+    ("post", "/api/projects", {"path": "~nobody-with-this-name/x"}),
+    ("post", "/api/projects/{project}/objectives", {"spec": {"title": "x" * 300}}),
+    ("post", "/api/projects/{project}/objectives", {"plan_yaml": "tasks: {"}),
+    ("post", "/api/agents", {"id": "new", "adapter": "mock", "pool_id": "pool-solo", "config": {"env": 5}}),
+    ("post", "/api/agents", {"id": "new", "adapter": "mock", "pool_id": "pool-solo", "config": {"env": {"A": 1}}}),
+    ("post", "/api/agents", {"id": "new", "adapter": "mock", "pool_id": "pool-solo", "config": {"speed": 1}}),
+    ("post", "/api/agents", {"id": "new", "adapter": "mock", "pool_id": "pool-solo", "max_parallel": 0}),
+    ("patch", "/api/agents/solo", {"priority": 10**30}),
+    ("patch", "/api/agents/solo", {"config": {"arguments": "-x"}}),
+    ("post", "/api/pools/pool-solo/authorize", {}),
+    ("post", "/api/pools/pool-solo/authorize", {"usd": "nan"}),
+    ("post", "/api/runs/run_x/submit", {"summary": "x", "archive_base64": "привет"}),
+    ("get", "/api/events?limit=0", None),
+    ("get", "/api/events?after=99999999999999999999", None),
+    ("get", "/api/events?objective_id=%00", None),
+    ("get", "/api/runs/run_x/log?tail=-1", None),
+    ("get", "/api/objectives/a%00b", None),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "body"), BAD)
+def test_nonsense_is_refused_and_leaves_no_trace(api, lab, user_repo, method, path, body):
+    lab.agent("solo")
+    project = lab.nexus.add_project(user_repo)["id"]
+    before = [lab.rows(table) for table in (db.projects, db.agents, db.pools, db.objectives)]
+    content = {} if body is None else {"content": json.dumps(body), "headers": {"content-type": "application/json"}}
+    response = api.request(method, path.format(project=project), **content)
+    assert 400 <= response.status_code < 500, response.text
+    assert re.search("[а-я]", response.json()["error"]["message"]), response.text
+    assert [lab.rows(table) for table in (db.projects, db.agents, db.pools, db.objectives)] == before
+    assert api.get("/api/state").status_code == 200
+
+
+def test_a_failure_inside_nexus_is_told_in_words(lab, monkeypatch):
+    client = TestClient(create_app(lab.nexus), base_url="http://localhost:8787", raise_server_exceptions=False)
+    client.headers["Authorization"] = f"Bearer {lab.config.token()}"
+
+    def full_disk():
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(lab.store, "read", full_disk)
+    failed = client.get("/api/state")
+    assert failed.status_code == 500 and failed.json()["error"]["message"] == "на диске нет места"
+
+
+def test_a_draft_that_no_check_covers_any_more_gets_a_review(api, lab, user_repo):
+    lab.agent("solo")
+    checked = {"key": "one", "title": "One", "checks": [{"id": "c", "run": "true"}]}
+    spec = {
+        "title": "One",
+        "autonomy": "manual",
+        "tasks": [{**checked, "criteria": [{"id": "c", "text": "x", "check": "c"}]}],
+    }
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], spec)
+    task = lab.task("one")
+    assert not task["review"]
+    more = [*task["criteria"], {"id": "nice", "text": "It looks good"}]
+    assert api.patch(f"/api/tasks/{task['id']}", json={"criteria": more}).json()["review"]
+    assert not api.patch(f"/api/tasks/{task['id']}", json={"review": False}).json()["review"]  # the user decides
+
+
+def test_the_output_of_a_run(api, lab, user_repo):
+    lab.agent("solo", recipe="files", files={"one": {"a.txt": "a"}})
+    project = lab.nexus.add_project(user_repo, settings={"setup": ["echo " + "x" * 50 + "; exit 1"]})
+    lab.nexus.create_objective(project["id"], {"title": "One", "tasks": [{"key": "one", "title": "One"}]})
+    lab.run_until(lambda: lab.approval("blocked"))
+    log = f"/api/runs/{lab.runs()[0]['id']}/log?stream="
+    whole = api.get(f"{log}setup")
+    assert (whole.text, whole.headers["x-full-size"]) == ("x" * 50 + "\n", "51")
+    assert api.get(f"{log}setup&tail=11").text == "x" * 10 + "\n"
+    assert api.get(f"{log}stdout").headers["x-full-size"] == "0"
+
+
+def test_the_branch_of_a_project(api, lab, user_repo):
+    project = lab.nexus.add_project(user_repo)["id"]
+    assert "нет ветки gone" in api.patch(f"/api/projects/{project}", json={"branch": "gone"}).json()["error"]["message"]
+    run_git(user_repo, "branch", "next")
+    changed = api.patch(f"/api/projects/{project}", json={"branch": "next", "settings": {"setup": ["make"]}}).json()
+    assert (changed["default_branch"], changed["settings"]["setup"]) == ("next", ["make"])
+
+
 # -- live updates -----------------------------------------------------------------------------------
 
 
@@ -278,6 +368,16 @@ def test_stream_reports_changes_and_resumes(live, engine, lab, user_repo):
     assert [e["id"] for e in first] == missed and first[-1]["type"] == "memory.added"
 
 
+def test_stream_after_the_database_was_replaced(live, lab, user_repo):
+    """The browser remembers a number from the earlier one. It would otherwise wait until that is reached again."""
+    with live.stream("GET", "/api/stream", headers={"Last-Event-ID": "123456"}) as response:
+        lines = response.iter_lines()
+        assert next(lines) == "retry: 2000"
+        lab.nexus.add_project(user_repo)
+        told = next(json.loads(line[6:]) for line in lines if line.startswith("data: ") and len(line) > 8)
+    assert [e["type"] for e in told["events"]] == ["project.added"]
+
+
 def test_stream_ends_when_the_browser_leaves(live, lab, monkeypatch):
     """A closed tab must not leave a loop behind that reads the database forever."""
     reads: list[int] = []
@@ -303,3 +403,12 @@ def test_responses_forbid_what_the_dashboard_does_not_need(api):
         assert headers["x-frame-options"] == "DENY" and headers["x-content-type-options"] == "nosniff"
         assert "frame-ancestors 'none'" in headers["content-security-policy"]
     assert api.get("/api/state").headers["cache-control"] == "no-store"
+
+
+def test_the_browser_asks_for_the_pages_again_after_an_update(lab, tmp_path):
+    for name in ("index.html", "_next/static/abc.js"):
+        (tmp_path / "web" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "web" / name).write_text("x")
+    client = TestClient(create_app(lab.nexus, static=tmp_path / "web"), base_url="http://localhost:8787")
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert "immutable" in client.get("/_next/static/abc.js").headers["cache-control"]

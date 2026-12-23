@@ -83,16 +83,18 @@ def load(home: Path | str | None = None, **overrides: Any) -> Config:
     if file.exists():
         try:
             values.update(tomllib.loads(file.read_text(encoding="utf-8")))
-        except tomllib.TOMLDecodeError as error:
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
             raise NexusError("{file} is not valid TOML: {error}", file=file, error=error) from error
-    types = {f.name: f.type for f in fields(Config) if f.name != "home"}
+    types = {f.name: "port" if f.name == "port" else str(f.type) for f in fields(Config) if f.name != "home"}
     if unknown := set(values) - set(types):
         raise NexusError("Unknown settings in {file}: {names}", file=file, names=", ".join(sorted(unknown)))
     for name, kind in types.items():
-        raw = os.environ.get(f"NEXUS_{name.upper()}")
-        if raw is not None:
-            values[name] = _convert(raw, str(kind))
+        if raw := os.environ.get(f"NEXUS_{name.upper()}"):
+            values[name] = _convert(raw, kind)
     values.update({k: v for k, v in overrides.items() if v is not None})
+    for name, value in values.items():
+        if not _fits(value, types[name]):
+            raise NexusError("Setting {name} must be {kind}, not {value}", name=name, kind=types[name], value=value)
     config = Config(home=root, **values)
     if config.isolation not in ("auto", "bwrap", "none"):
         raise NexusError("isolation must be auto, bwrap or none")
@@ -102,6 +104,17 @@ def load(home: Path | str | None = None, **overrides: Any) -> Config:
 
 
 def _convert(raw: str, kind: str) -> Any:
+    """What a variable stands for, or the text as it is, which the check of the kinds then refuses."""
     if kind == "bool":
-        return raw.lower() in ("1", "true", "yes")
-    return {"int": int, "float": float}.get(kind, str)(raw)
+        return {"1": True, "true": True, "yes": True, "0": False, "false": False, "no": False}.get(raw.lower(), raw)
+    try:
+        return {"port": int, "int": int, "float": float}.get(kind, str)(raw)
+    except ValueError:
+        return raw
+
+
+def _fits(value: Any, kind: str) -> bool:
+    if kind in ("bool", "str"):
+        return isinstance(value, {"bool": bool, "str": str}[kind])
+    number = isinstance(value, int | float if kind == "float" else int) and not isinstance(value, bool)
+    return number and 0 < value < (65536 if kind == "port" else float("inf"))

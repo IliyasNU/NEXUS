@@ -91,7 +91,7 @@ class Scenario:
             self.nexus.add_agent(name, name, pool_id, config=settings, priority=len(self.agents) - number)
             probe = self.nexus.probe_agent(name)
             if probe["health"] != "ready":
-                raise NexusError("Agent {id} is not ready: {detail}", id=name, detail=probe["health_detail"])
+                raise NexusError("Agent {id} is not ready: {detail}", id=name, detail=queries.problem(probe))
 
     def _start_daemon(self) -> None:
         with open(self.root / "daemon.log", "ab") as log:
@@ -134,8 +134,11 @@ class Scenario:
             self.nexus.simulate_quota(run["id"])
 
     def _state(self) -> str:
+        """The state of the objective, or "blocked" if a part of it needs the user's help."""
+        a = db.approvals.c
         with self.nexus.store.read() as tx:
-            return str(tx.get(db.objectives, self.objective["id"])["state"])
+            stuck = tx.find(db.approvals, a.state == "pending", a.kind != "accept", limit=1)
+            return "blocked" if stuck else str(tx.get(db.objectives, self.objective["id"])["state"])
 
     def _follow(self, deadline: float, until: tuple[str, ...] = ("acceptance", "blocked")) -> str:
         while (state := self._state()) not in until:
@@ -165,6 +168,7 @@ class Scenario:
     def _summary(self, repo: Path) -> None:
         with self.nexus.store.read() as tx:
             data = queries.objective(tx, self.objective["id"])
+            questions = queries.approvals(tx)
             document = report.objective_report(tx, self.objective["id"])
             handoffs = tx.find(db.handoffs, db.handoffs.c.from_run_id.is_not(None), order=db.handoffs.c.created_at)
             first = queries.brief(tx, handoffs[0]["id"]) if handoffs else None
@@ -184,6 +188,8 @@ class Scenario:
             self.say(f"Что узнал {first['to_agent']} из пакета, не видя переписки: " + ", ".join(status))
             (self.root / "brief.md").write_text(first["brief"], encoding="utf-8")
         self.console.print(f"Состояние цели: [bold]{messages.label('objective_state', data['state'])}[/bold]")
+        for q in questions:
+            self.console.print(f"{messages.label('approval', q['kind'])}: {q['task_key'] or 'вся цель'}. {q['why']}")
         self.console.print(f"Полная история: {self.root / 'report.md'}")
         self.console.print(f"Что получил второй агент: {self.root / 'brief.md'}")
         if data["published_branch"]:

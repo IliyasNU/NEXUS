@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from conftest import run_git
 from lab import Lab
-from nexus import cli, db
+from nexus import cli, config, db
 
 PLAN = """
 title: Приветствие в терминале
@@ -100,6 +100,116 @@ def test_steering_the_work(nexus, lab, user_repo):
     assert "Ошибка" in nexus("submit", "nobody", "--title", "x", code=1)
 
 
+def test_options_count_more_than_the_plan(nexus, lab, user_repo, tmp_path):
+    plan = tmp_path / "plan.yaml"
+    plan.write_text(PLAN)
+    nexus("project", "add", user_repo, "--name", "hello")
+    options = ("--autonomy", "manual", "--title", "Иначе", "--check", "test -f hi.txt", "--check", "true")
+    created = nexus("submit", "hello", plan, *options)
+    objective = lab.objective(number("obj", created))
+    assert (objective["title"], objective["autonomy"], objective["state"]) == ("Иначе", "manual", "plan_review")
+    assert [c["run"] for c in objective["checks"]] == ["grep -q hi hi.txt", "test -f hi.txt", "true"]
+    assert lab.task("hello")["state"] == "draft"
+    assert "Цель отменена" in nexus("reject", number("apr", nexus("approvals")))
+
+
+def test_what_was_asked_for_waits_until_nexus_runs(nexus, lab, user_repo):
+    """Commands only write to the database. Saying "done" while an agent goes on working would mislead."""
+    lab.agent("slow", delay=30)
+    lab.agent("other")
+    nexus("project", "add", user_repo, "--name", "hello")
+    spec = {"title": "One", "tasks": [{"key": "one", "title": "One"}]}
+    objective = lab.nexus.create_objective(lab.rows(db.projects)[0]["id"], spec)
+    [run] = lab.run_until(lambda: [r for r in lab.runs() if r["state"] == "running"])
+    task = run["task_id"]
+    for command in (("drill", run["id"]), ("reassign", task, "other"), ("pause", task), ("resume", task)):
+        assert "До тех пор работающие агенты продолжают" in nexus(*command)
+    assert "До тех пор" in nexus("cancel", objective["id"])
+    assert "NEXUS не запущен" in nexus("pool", "available", "pool-slow")
+    lab.run_until(lambda: lab.runs()[0]["state"] == "finished")
+
+
+def test_mistakes_are_explained_in_one_line(nexus, lab, user_repo, tmp_path, monkeypatch):
+    (tmp_path / "picture.png").write_bytes(b"\x89PNG\xff\xfe")
+    nexus("project", "add", user_repo, "--name", "[/x]")  # nothing in a name is taken for markup
+    assert "[/x]" in nexus("project", "list")
+    lab.nexus.add_pool("chat", "openai", "Chat")
+    lab.nexus.add_agent("dots", "manual", "chat", capabilities=["work"])
+    spec = {"title": "One", "tasks": [{"key": "one", "title": "One", "agent": "dots"}]}
+    objective = lab.nexus.create_objective(lab.rows(db.projects)[0]["id"], spec)
+    [run] = lab.run_until(lambda: [r for r in lab.runs() if r["state"] == "running"])
+    project = lab.rows(db.projects)[0]["id"]
+    for command, said in (
+        (("manual", "export", objective["id"]), "вы передавали вручную"),
+        (("manual", "submit", project, "-m", "x"), "вы передавали вручную"),
+        (("manual", "submit", run["id"], "-m", "x", "--zip", tmp_path / "no.zip"), "no.zip: нет такого файла"),
+        (("manual", "submit", run["id"], "-m", "x", "--patch", tmp_path / "picture.png"), "не похож на текст"),
+        (("submit", "[/x]", tmp_path / "picture.png"), "Не удалось прочитать"),
+        (("report", objective["id"], "-o", tmp_path / "no" / "report.md"), "report.md: нет такого файла или каталога"),
+        (("pool", "authorize", "chat", "nan"), "обычным числом"),
+        (("demo", "--dir", tmp_path / "picture.png"), "это не каталог"),
+    ):
+        output = nexus(*command, code=1)
+        assert said in output and output.count("\n") == 1, output
+    # The number of the task leads to the same package as the number of the run.
+    nexus("manual", "export", run["task_id"], "-o", tmp_path / "task.zip")
+    assert zipfile.is_zipfile(tmp_path / "task.zip")
+
+    monkeypatch.setenv("NEXUS_DATABASE_URL", "postgresql://nobody@127.0.0.1:1/nothing")
+    assert "База данных недоступна" in nexus("status", code=1)
+
+
+@pytest.mark.parametrize(
+    ("line", "variables", "said"),
+    [
+        ("", {"NEXUS_PORT": "abc"}, "port: нужно номер порта от 1 до 65535, а указано abc"),
+        ("port = 70000", {}, "port: нужно номер порта"),
+        ("max_parallel_runs = 0", {}, "max_parallel_runs: нужно целое число больше нуля"),
+        ("max_parallel_runs = true", {}, "нужно целое число больше нуля, а указано True"),
+        ('idle_timeout = "900"', {}, "idle_timeout: нужно число больше нуля"),
+        ("keep_workspaces = 1", {}, "keep_workspaces: нужно true или false"),
+        ("", {"NEXUS_KEEP_WORKSPACES": "maybe"}, "keep_workspaces: нужно true или false"),
+        ('isolation = "docker"', {}, "isolation: auto, bwrap или none"),
+        ("speed = 1", {}, "Неизвестные настройки"),
+        ("port = ", {}, "ошибка в формате TOML"),
+        ("# \xff", {}, "ошибка в формате TOML"),
+    ],
+)
+def test_settings_are_checked(nexus, lab, monkeypatch, line, variables, said):
+    (lab.config.home / "nexus.toml").write_text(line, encoding="latin-1")
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    assert said in nexus("link", code=1)
+
+
+def test_settings_from_every_place(lab, monkeypatch):
+    (lab.config.home / "nexus.toml").write_text("port = 9000\nrun_timeout = 60\nkeep_workspaces = true\n")
+    monkeypatch.setenv("NEXUS_PORT", "9001")
+    monkeypatch.setenv("NEXUS_KEEP_WORKSPACES", "no")
+    monkeypatch.setenv("NEXUS_HOST", "")  # as good as not set
+    found = config.load(lab.config.home, tick_interval=1)
+    assert (found.port, found.run_timeout, found.keep_workspaces, found.host) == (9001, 60, False, "127.0.0.1")
+
+
+def test_the_settings_of_a_project(nexus, user_repo):
+    nexus("project", "add", user_repo, "--name", "hello", "--setup", "npm ci")
+    run_git(user_repo, "branch", "next")
+    assert "Подготовка: npm ci" in nexus("project", "set", "hello")
+    changed = nexus("project", "set", "hello", "--branch", "next", "--setup", "make", "--setup", "make data")
+    assert "ветка next" in changed and "Подготовка: make; make data" in changed
+    assert "Подготовка" not in nexus("project", "set", "hello", "--setup", "")
+    assert "нет ветки gone" in nexus("project", "set", "hello", "--branch", "gone", code=1)
+
+
+def test_doctor_tells_what_is_missing(nexus, monkeypatch, tmp_path):
+    monkeypatch.setenv("NEXUS_ISOLATION", "none")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    output = " ".join(nexus("doctor", code=1).split())
+    assert "✗ git 2.38 или новее не найден" in output
+    assert "! Изоляция агентов выключена в настройках" in output and "! NEXUS не запущен nexus serve" in output
+    assert "! Claude Code не установлен" in output
+
+
 def test_agents_resources_and_work_done_by_hand(nexus, lab, user_repo, tmp_path):
     nexus("pool", "add", "chat", "openai", "--title", "ChatGPT")
     nexus("agent", "add", "dots", "manual", "chat", "--role", "work")
@@ -111,7 +221,7 @@ def test_agents_resources_and_work_done_by_hand(nexus, lab, user_repo, tmp_path)
         tx.update(
             db.agents, "missing", health="unavailable", health_detail="not_installed: codex was not found in PATH"
         )
-    assert "не установлен: codex" in nexus("agent", "list")
+    assert "не установлен: программа codex" in " ".join(nexus("agent", "list").split())
     nexus("pool", "add", "paid", "openai", "--billing", "api")
     nexus("pool", "authorize", "paid", "2.5")
     nexus("pool", "available", "chat")

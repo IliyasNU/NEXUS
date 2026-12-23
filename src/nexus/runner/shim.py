@@ -97,6 +97,7 @@ class Supervisor:
         self.spec: dict[str, Any] = {}
         self.terminated = False
         self.started = time.time()
+        self.begun = time.monotonic()  # for limits: the time of day jumps ahead when the computer has slept
 
     def acquire(self) -> bool:
         """Become the only supervisor this run directory will ever have."""
@@ -182,24 +183,26 @@ class Supervisor:
         limit = self.spec.get("timeout") or float("inf")
         idle_limit = self.spec.get("idle_timeout") or float("inf")
         size_limit = self.spec.get("max_output_bytes") or float("inf")
+        size, last_output = 0, time.monotonic()
         while True:
             try:
                 child.wait(POLL)
                 return "exited", ""
             except subprocess.TimeoutExpired:
                 pass
-            now = time.time()
-            stats = [log.stat() for log in logs]
+            now = time.monotonic()
+            if (written := sum(log.stat().st_size for log in logs)) != size:
+                size, last_output = written, now
             cancel = self.dir / "cancel.json"
             if cancel.exists():
                 stop = "cancelled", json.loads(cancel.read_text()).get("reason", "")
             elif self.terminated:
                 stop = "supervisor_terminated", "the supervisor received a termination signal"
-            elif now - self.started > limit:
+            elif now - self.begun > limit:
                 stop = "timeout", f"no result within {limit:.0f} s"
-            elif now - max(self.started, *(s.st_mtime for s in stats)) > idle_limit:
+            elif now - last_output > idle_limit:
                 stop = "idle_timeout", f"no output for {idle_limit:.0f} s"
-            elif sum(s.st_size for s in stats) > size_limit:
+            elif size > size_limit:
                 stop = "output_limit", f"more than {size_limit} bytes of output"
             else:
                 continue

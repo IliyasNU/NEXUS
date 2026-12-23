@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy import delete, select
 
 from . import bundle, db
+from .agents.base import check_config
 from .agents.registry import ADAPTERS, adapter_for
 from .config import Config
 from .db import Row, Store, Tx
@@ -86,7 +87,7 @@ class Nexus:
         branch: str | None = None,
         settings: dict[str, Any] | None = None,
     ) -> Row:
-        repo, current = inspect_repository(Path(path).expanduser().resolve())
+        repo, current = inspect_repository(Path(path))
         if repo.is_relative_to(self.config.home):
             raise NexusError("Repositories inside the NEXUS home cannot be registered")
         settings = _project_settings(settings or {})
@@ -162,6 +163,7 @@ class Nexus:
             raise NexusError("Agent ids consist of lower case letters, digits, '.', '_' and '-'")
         if agent_id in (HUMAN, "nexus"):  # authors are recorded by agent id
             raise NexusError("The agent id {id} is reserved", id=agent_id)
+        check_config(config or {})
         implementation = adapter_for(adapter, config)
         with self.store.write() as tx:
             pool = tx.get(db.pools, pool_id)
@@ -186,7 +188,10 @@ class Nexus:
             raise NexusError("Cannot change: {names}", names=", ".join(sorted(unknown)))
         with self.store.write() as tx:
             agent = tx.get(db.agents, agent_id)
+            if not changes:
+                return agent
             if "config" in changes:
+                check_config(changes["config"])
                 pool = tx.get(db.pools, agent["pool_id"])
                 adapter_for(agent["adapter"], changes["config"]).environment(pool["billing"])
             tx.update(db.agents, agent_id, **changes)
@@ -359,9 +364,12 @@ class Nexus:
             if task["state"] != "draft":
                 raise Conflict("Only tasks of a plan that is still under review can be edited")
             merged = {k: task[k] for k in editable} | changes
-            checked = validate({"title": "x", "tasks": [{"key": task["key"], **merged}]}).tasks
-            assert checked
-            tx.update(db.tasks, task_id, **{k: v for k, v in checked[0].model_dump().items() if k in changes})
+            tasks = validate({"title": "x", "tasks": [{"key": task["key"], **merged}]}).tasks
+            assert tasks
+            values = {k: v for k, v in tasks[0].model_dump().items() if k in changes}
+            if changes.get("review") is None:  # what was added may be something that no check can tell
+                values["review"] = task["review"] or needs_review(tasks[0].model_copy(update={"review": None}))
+            tx.update(db.tasks, task_id, **values)
             tx.event("task.edited", actor=principal, **refs(tx, task=task), changes=sorted(changes))
             return tx.get(db.tasks, task_id)
 
@@ -589,19 +597,23 @@ def as_suggested(tasks: list[TaskSpec]) -> list[TaskSpec]:
     return [task.model_copy(update={"agent": None, "review": task.review or None}) for task in tasks]
 
 
+def needs_review(spec: TaskSpec) -> bool:
+    """Unless the user has decided it, whatever no check can tell is looked at by somebody else."""
+    judged = not spec.checks or any(c.check is None for c in spec.criteria)
+    return judged if spec.review is None else spec.review
+
+
 def install_plan(tx: Tx, objective: Row, specs: list[TaskSpec], planned_by: str) -> None:
     """Store the tasks of a plan and either ask for approval or start."""
     ids = {spec.key: new_id("tsk") for spec in specs}
     for spec in specs:
         if spec.agent:
             tx.get(db.agents, spec.agent)
-        # What nobody can check automatically gets reviewed, whatever the plan says.
-        judged = not spec.checks or any(c.check is None for c in spec.criteria)
         tx.insert(
             db.tasks, id=ids[spec.key], objective_id=objective["id"], key=spec.key, title=spec.title,
             description=spec.description, state="draft", held=False, needs=spec.needs,
             criteria=[c.model_dump() for c in spec.criteria], checks=[c.model_dump() for c in spec.checks],
-            paths=spec.paths, priority=spec.priority, review=judged if spec.review is None else spec.review,
+            paths=spec.paths, priority=spec.priority, review=needs_review(spec),
             pinned_agent=spec.agent, failures=0, continuations=0, feedback={}, created_at=now(), updated_at=now(),
         )  # fmt: skip
     for spec in specs:

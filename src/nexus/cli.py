@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,25 +20,32 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import __version__, config, db, isolation, messages, queries, report
 from .db import Row, Tx
 from .engine.engine import daemon_running
+from .engine.states import OBJECTIVE_FINAL, TASK_FINAL
 from .messages import label
-from .plan import load_file
+from .plan import load_file, validate
 from .service import HUMAN, Nexus
 from .util import NexusError, NotFound
 
 
 class Commands(typer.core.TyperGroup):
-    """Shows refusals as one line instead of a traceback."""
+    """Shows refusals and ordinary mistakes, such as a missing file, as one line instead of a traceback."""
 
     def invoke(self, ctx: Any) -> Any:
         try:
             return super().invoke(ctx)
+        except BrokenPipeError:  # `nexus report … | head`, which is no mistake
+            raise
         except NexusError as error:
-            errors.print(f"[red]Ошибка:[/red] {escape(messages.error(error))}")
-            raise typer.Exit(1) from error
+            text = messages.error(error)
+        except (OSError, UnicodeDecodeError, SQLAlchemyError) as error:
+            text = messages.system_error(error)
+        errors.print(f"[red]Ошибка:[/red] {escape(text)}", soft_wrap=True)
+        raise typer.Exit(1)
 
 
 def group(text: str) -> typer.Typer:
@@ -64,9 +73,13 @@ def nexus() -> Nexus:
     return Nexus(config.load())
 
 
-def remind_daemon(app_: Nexus) -> None:
+def remind_daemon(app_: Nexus, text: str = "работа начнётся после `nexus serve`.") -> None:
+    """Commands only write down what the user wants. A running NEXUS carries it out."""
     if not daemon_running(app_.config.home):
-        console.print("[yellow]NEXUS не запущен: работа начнётся после `nexus serve`.[/yellow]")
+        console.print(f"[yellow]NEXUS не запущен: {text}[/yellow]", soft_wrap=True)
+
+
+LATER = "он выполнит это после `nexus serve`. До тех пор работающие агенты продолжают."
 
 
 KINDS = {"obj": db.objectives, "tsk": db.tasks, "run": db.runs, "apr": db.approvals, "hnd": db.handoffs,
@@ -120,13 +133,20 @@ def serve(
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     found = Nexus(config.load(host=host, port=port))
     link = login_url(found)
-    console.print(f"NEXUS {__version__}. Интерфейс: [link={link}]{link}[/link]", soft_wrap=True)
-    console.print(
-        "[dim]Ссылка содержит ключ доступа, не пересылайте её. Остановить: Ctrl+C. Агенты продолжат работу.[/dim]"
-    )
-    if open_browser:
-        webbrowser.open(link)
-    daemon.serve(found, found.config.host, found.config.port)
+
+    def ready() -> None:
+        console.print(f"NEXUS {__version__}. Интерфейс: [link={link}]{link}[/link]", soft_wrap=True)
+        console.print(
+            "[dim]Ссылка содержит ключ доступа, не пересылайте её. Остановить: Ctrl+C. Агенты продолжат работу.[/dim]"
+        )
+        if not daemon.dashboard():
+            console.print(
+                "[yellow]Интерфейс не собран: запустите scripts/setup.sh. Команды работают и без него.[/yellow]"
+            )
+        if open_browser:
+            webbrowser.open(link)
+
+    daemon.serve(found, found.config.host, found.config.port, ready)
 
 
 def login_url(found: Nexus) -> str:
@@ -191,7 +211,9 @@ def doctor() -> None:
         mark = {True: "[green]✓[/green]", False: "[red]✗[/red]", None: "[yellow]![/yellow]"}[ok]
         console.print(f"{mark} {what}" + (f"  [dim]{escape(detail)}[/dim]" if detail else ""), soft_wrap=True)
 
-    git = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False).stdout.split()
+    git: list[str] = []
+    if shutil.which("git"):
+        git = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False).stdout.split()
     version = tuple(int(x) for x in git[2].split(".")[:2]) if len(git) > 2 else (0, 0)
     line(version >= (2, 38), "git 2.38 или новее", " ".join(git[2:3]) or "не найден")
     line(sys.version_info >= (3, 12), "Python 3.12 или новее", sys.version.split()[0])
@@ -200,17 +222,25 @@ def doctor() -> None:
     if on_windows_disk:
         console.print("   Перенесите его: на дисках Windows не работают блокировки файлов. Задайте NEXUS_HOME=~/.nexus")
     works, why = isolation.works()
-    line(True if works else None, "Изоляция агентов (bubblewrap)", why or "работает")
+    if home.isolation == "none":
+        line(None, "Изоляция агентов выключена в настройках", "агенты могут прочитать файлы NEXUS и ключ доступа")
+    elif works:
+        line(True, "Изоляция агентов (bubblewrap)")
+    else:
+        line(False if home.isolation == "bwrap" else None, "Изоляция агентов не работает", messages.detail(why))
     try:
         found = Nexus(home)
         line(True, "База данных", "SQLite" if found.store.sqlite else "PostgreSQL")
     except Exception as error:
         line(False, "База данных", str(error))
-    line(
-        True if daemon_running(home.home) else None, "NEXUS запущен", "" if daemon_running(home.home) else "nexus serve"
-    )
-    built = daemon.dashboard()
-    line(True if built else None, "Интерфейс собран", "" if built else "scripts/setup.sh, нужен Node.js 22 или новее")
+    if daemon_running(home.home):
+        line(True, "NEXUS запущен")
+    else:
+        line(None, "NEXUS не запущен", "nexus serve")
+    if daemon.dashboard():
+        line(True, "Интерфейс собран")
+    else:
+        line(None, "Интерфейс не собран", "scripts/setup.sh, нужен Node.js 22 или новее")
     for adapter in queries.adapters():
         if adapter["automated"] and adapter["name"] != "mock":
             state = adapter["probe"]["status"]
@@ -230,21 +260,22 @@ def doctor() -> None:
 def submit(
     project: Annotated[str, typer.Argument(metavar="PROJECT", help="Имя проекта или путь к репозиторию")],
     plan: Annotated[Path | None, typer.Argument(metavar="[PLAN.yaml]", help="Готовый план")] = None,
-    title: Annotated[str, typer.Option("--title", "-t", help="Что нужно получить")] = "",
-    text: Annotated[str, typer.Option("--text", help="Подробное описание")] = "",
+    title: Annotated[str | None, typer.Option("--title", "-t", help="Что нужно получить")] = None,
+    text: Annotated[str | None, typer.Option("--text", help="Подробное описание")] = None,
     check: Annotated[list[str] | None, typer.Option("--check", help="Команда, которая должна пройти в конце")] = None,
-    autonomy: Annotated[str, typer.Option(help="manual, supervised или autonomous")] = "supervised",
+    autonomy: Annotated[str | None, typer.Option(help="manual, supervised или autonomous")] = None,
 ) -> None:
-    """Поставить цель. Без плана его составит агент."""
+    """Поставить цель. Без плана его составит агент. Параметры важнее того, что написано в плане."""
     found = nexus()
     with found.store.read() as tx:
         project_id = project_by_name(tx, project)["id"]
-    if plan:
-        created = found.create_objective(project_id, load_file(plan))
-    else:
-        checks = [{"id": f"check-{n}", "run": command} for n, command in enumerate(check or [], 1)]
-        spec = {"title": title, "description": text, "autonomy": autonomy, "checks": checks}
-        created = found.create_objective(project_id, spec)
+    given = {"title": title, "description": text, "autonomy": autonomy}
+    spec: dict[str, Any] = load_file(plan).model_dump() if plan else {"title": "", "checks": []}
+    spec.update({k: v for k, v in given.items() if v is not None})
+    taken = {c["id"] for c in spec["checks"]}
+    free = (name for n in itertools.count(1) if (name := f"check-{n}") not in taken)
+    spec["checks"] += [{"id": next(free), "run": command} for command in check or []]
+    created = found.create_objective(project_id, validate(spec))
     console.print(f"Цель [bold]{created['id']}[/bold]: {label('objective_state', created['state'])}")
     remind_daemon(found)
 
@@ -264,8 +295,7 @@ def status(given: Annotated[str | None, typer.Argument(metavar="[ID]")] = None) 
         "Цели", ("Номер", "Проект", "Цель", "Состояние", "Готово задач"),
         (
             (o["id"], next(p["name"] for p in state["projects"] if p["id"] == o["project_id"]), o["title"],
-             label("task_state", "paused") if o["held"] else label("objective_state", o["state"]),
-             f"{o['tasks'].get('done', 0)} из {sum(o['tasks'].values())}")
+             objective_state(o), f"{o['tasks'].get('done', 0)} из {sum(o['tasks'].values())}")
             for o in state["objectives"]
         ),
     )  # fmt: skip
@@ -282,12 +312,19 @@ def status(given: Annotated[str | None, typer.Argument(metavar="[ID]")] = None) 
         show_approvals(state["approvals"])
 
 
+def objective_state(o: Row) -> str:
+    if o["held"] and o["state"] not in OBJECTIVE_FINAL:
+        return label("task_state", "paused")
+    return label("objective_state", o["state"]) + (f": {o['why']}" if o["why"] else "")
+
+
 def show_objective(o: dict[str, Any]) -> None:
-    console.print(f"[bold]{escape(o['title'])}[/bold]  {label('objective_state', o['state'])}")
+    console.print(f"[bold]{escape(o['title'])}[/bold]  {escape(objective_state(o))}")
     show(
         "Задачи", ("Номер", "Ключ", "Название", "Состояние", "Критерии", "Почему"),
         (
-            (t["id"], t["key"], t["title"], label("task_state", "paused" if t["held"] else t["state"]),
+            (t["id"], t["key"], t["title"],
+             label("task_state", "paused" if t["held"] and t["state"] not in TASK_FINAL else t["state"]),
              f"{sum(c['status'] == 'passed' for c in t['criteria'])} из {len(t['criteria'])}", messages.note(t["note"]))
             for t in o["tasks"]
         ),
@@ -372,7 +409,7 @@ def show_approvals(rows: list[Row]) -> None:
 
 def explain_approval(a: Row) -> str:
     detail = a["detail"]
-    subject = a["task_key"] or a["objective_title"] or ""
+    subject = ", ".join(x for x in (a["objective_title"], a["task_key"]) if x)
     match a["kind"]:
         case "review":
             return f"{subject}. {label('why_review', detail['why'])}"
@@ -398,6 +435,10 @@ def decide(given: str, approve: bool, comment: str) -> None:
         _, row = resolve(tx, given)
     found.decide(row["id"], approve, comment)
     console.print(f"{label('approval', row['kind'])}: {label('approval_state', 'approved' if approve else 'rejected')}")
+    if row["kind"] == "plan" and not approve:
+        with found.store.read() as tx:
+            state = tx.get(db.objectives, row["objective_id"])["state"]
+        console.print("Агент составит другой план." if state == "planning" else "Цель отменена.")
     remind_daemon(found)
 
 
@@ -409,7 +450,7 @@ def approve(given: Id, comment: Comment = "") -> None:
 
 @app.command()
 def reject(given: Id, comment: Comment = "") -> None:
-    """Отклонить. При приёмке и проверке напишите в комментарии, что исправить."""
+    """Отклонить. Напишите в комментарии, что исправить. План без комментария отменяется вместе с целью."""
     decide(given, False, comment)
 
 
@@ -421,6 +462,7 @@ def on_work(given: str, for_task: Callable[[Nexus, str], None], for_objective: C
         raise NexusError("{id} is neither an objective nor a task", id=given)
     (for_task if kind == "tsk" else for_objective)(found, row["id"])
     console.print("Готово.")
+    remind_daemon(found, LATER)
 
 
 @app.command()
@@ -451,6 +493,7 @@ def reassign(
         _, row = resolve(tx, given)
     found.reassign_task(row["id"], agent)
     console.print("Готово.")
+    remind_daemon(found, LATER)
 
 
 @app.command()
@@ -461,6 +504,7 @@ def retry(given: Id, comment: Comment = "") -> None:
         _, row = resolve(tx, given)
     found.retry_task(row["id"], comment)
     console.print("Готово.")
+    remind_daemon(found)
 
 
 @app.command()
@@ -471,6 +515,7 @@ def drill(given: Id) -> None:
         _, row = resolve(tx, given)
     found.simulate_quota(row["id"])
     console.print("Агент остановится, его работа сохранится, продолжит следующий.")
+    remind_daemon(found, LATER)
 
 
 # -- projects and memory -------------------------------------------------------------------------------
@@ -489,7 +534,32 @@ def project_add(
     """Добавить проект. Сам репозиторий при этом не меняется."""
     found = nexus()
     row = found.add_project(path, name, branch, {"setup": setup or [], "commands": command or []})
-    console.print(f"Проект [bold]{row['name']}[/bold], ветка {row['default_branch']}")
+    show_project(row)
+
+
+def show_project(row: Row) -> None:
+    console.print(f"Проект [bold]{escape(row['name'])}[/bold], ветка {escape(row['default_branch'])}")
+    for title, name in (("Подготовка", "setup"), ("Команды для агентов", "commands")):
+        if row["settings"].get(name):
+            console.print(f"{title}: {escape('; '.join(row['settings'][name]))}")
+
+
+@projects.command("set")
+def project_set(
+    project: str,
+    branch: Annotated[str | None, typer.Option(help="Ветка, от которой начинать новые цели")] = None,
+    setup: Annotated[
+        list[str] | None, typer.Option(help="Команда подготовки. Заменяет прежние, пустая убирает")
+    ] = None,
+    command: Annotated[list[str] | None, typer.Option(help="Команда, разрешённая агентам без изоляции")] = None,
+) -> None:
+    """Изменить настройки проекта. Без параметров показывает их."""
+    found = nexus()
+    with found.store.read() as tx:
+        project_id = project_by_name(tx, project)["id"]
+    given = {"setup": setup, "commands": command}
+    settings = {name: [line for line in lines if line.strip()] for name, lines in given.items() if lines}
+    show_project(found.update_project(project_id, settings, branch))
 
 
 @projects.command("list")
@@ -546,15 +616,11 @@ def memory_retire(given: Id) -> None:
 
 
 def show_agents(rows: list[Row]) -> None:
-    def problem(agent: Row) -> str:  # the last check, stored as "code: detail"
-        code, _, detail = (agent["health_detail"] or "").partition(": ")
-        return "" if code == "ready" else f"{label('probe', code)}: {detail}".strip(": ")
-
     show(
         "Агенты", ("Имя", "Тип", "Ресурс", "Состояние", "Версия", "Подробности"),
         (
             (a["id"], a["adapter"], a["pool_id"], label("health", a["health"]) if a["enabled"] else "выключен",
-             a["version"], problem(a))
+             a["version"], queries.problem(a))
             for a in rows
         ),
     )  # fmt: skip
@@ -658,11 +724,24 @@ def pool_authorize(
 @pools.command("available")
 def pool_available(pool_id: str) -> None:
     """Сообщить, что лимит снова есть."""
-    nexus().mark_pool_available(pool_id)
+    found = nexus()
+    found.mark_pool_available(pool_id)
     console.print("Готово.")
+    remind_daemon(found)
 
 
 # -- collaborators -------------------------------------------------------------------------------------
+
+
+def handed_out(tx: Tx, given: str) -> Row:
+    """The open run of a task that somebody works on outside of NEXUS, by its own id or that of the task."""
+    _, row = resolve(tx, given)
+    r = db.runs.c
+    same = (r.id == row["id"]) | (r.task_id == row["id"])
+    found = tx.find(db.runs, same, r.executor == "external", r.state == "running")
+    if not found:
+        raise NexusError("Only a task that was handed out by hand can receive files")
+    return found[0]
 
 
 @manual.command("export")
@@ -670,14 +749,11 @@ def manual_export(given: Id, output: Annotated[Path | None, typer.Option("--outp
     """Собрать пакет для агента, которого NEXUS не может запустить сам."""
     from . import bundle
 
-    found = nexus()
-    with found.store.read() as tx:
-        _, run = resolve(tx, given)
-    if run["executor"] != "external" or run["state"] != "running":
-        raise NexusError("Only a task that was handed out by hand can receive files")
+    with nexus().store.read() as tx:
+        run = handed_out(tx, given)
     target = output or Path(f"nexus-{run['id']}.zip")
     target.write_bytes(bundle.export(Path(run["workspace"])))
-    console.print(f"Пакет: {target}. Внутри BRIEF.md с заданием и проект.")
+    console.print(f"Пакет: {escape(str(target))}. Внутри BRIEF.md с заданием и проект.")
 
 
 @manual.command("submit")
@@ -686,12 +762,14 @@ def manual_submit(
     summary: Annotated[str, typer.Option("--message", "-m", help="Что сделано и что осталось")],
     patch: Annotated[Path | None, typer.Option(help="git-патч")] = None,
     archive: Annotated[Path | None, typer.Option("--zip", help="Архив с изменёнными файлами")] = None,
-    unfinished: Annotated[bool, typer.Option(help="Работа не закончена, пусть продолжит другой агент")] = False,
+    unfinished: Annotated[
+        bool, typer.Option("--unfinished", help="Работа не закончена. Сделанное сохранится, задача останется в работе")
+    ] = False,
 ) -> None:
     """Сдать результат. NEXUS проверит его так же, как работу любого агента."""
     found = nexus()
     with found.store.read() as tx:
-        _, run = resolve(tx, given)
+        run = handed_out(tx, given)
     if patch or archive:
         text = patch.read_text(encoding="utf-8") if patch else ""
         changed = found.deliver(run["id"], text, archive.read_bytes() if archive else b"")

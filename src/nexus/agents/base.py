@@ -94,6 +94,25 @@ class Probe:
     detail: str = ""
 
 
+CONFIG: dict[str, Any] = {
+    "model": str, "effort": str, "executable": str, "network": bool, "skip_login_check": bool, "behaviour": dict,
+    "arguments": list, "env_passthrough": list, "writable": list, "env": dict,
+}  # fmt: skip
+
+
+def check_config(config: dict[str, Any]) -> None:
+    """The settings of an agent come from the user. A wrong one should not turn up in the middle of a run."""
+
+    def fits(name: str, value: Any) -> bool:
+        if not isinstance(value, CONFIG.get(name, ())):
+            return False
+        parts = value if isinstance(value, list) else [*value, *value.values()] if name == "env" else []
+        return all(isinstance(part, str) for part in parts)
+
+    if wrong := sorted(name for name, value in config.items() if not fits(name, value)):
+        raise NexusError("Unusable agent settings: {names}", names=", ".join(wrong))
+
+
 class Adapter:
     name: ClassVar[str]
     title: ClassVar[str]

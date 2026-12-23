@@ -108,8 +108,7 @@ def main(root: Path, port: int) -> None:
             tx.update(db.pools, pool["id"], label=f"Имитация, {pool['id'].removeprefix('pool-')}")
         tx.update(db.pools, "pool-gamma", windows=windows, observed_at=now(), state="available")
     link = f"http://127.0.0.1:{port}/#token={nexus.config.token()}"
-    print(json.dumps({"url": link, "objective": big["id"]}), flush=True)
-    serve(nexus, "127.0.0.1", port)
+    serve(nexus, "127.0.0.1", port, lambda: print(json.dumps({"url": link, "objective": big["id"]}), flush=True))
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from nexus.runner.rundir import RunDir, Spec
-from nexus.runner.shim import marked_processes
+from nexus.runner.shim import Supervisor, marked_processes
 
 
 def wait_for(condition, timeout: float = 15.0):
@@ -114,6 +114,17 @@ def test_timeouts(make):
     silent.launch()
     assert wait_for(slow.result)["reason"] == "timeout"
     assert wait_for(silent.result)["reason"] == "idle_timeout"
+
+
+def test_a_computer_that_has_slept_is_no_reason_to_stop(tmp_path, monkeypatch):
+    """The time of day jumps ahead then. The agent was neither slow nor silent, it could not run."""
+    supervisor = Supervisor(tmp_path)
+    supervisor.spec = {"run_id": "run_sleep", "cwd": str(tmp_path), "env": {}, "timeout": 60, "idle_timeout": 30}
+    awake = time.time
+    monkeypatch.setattr(time, "time", lambda: awake() + 7200)
+    result: dict = {}
+    supervisor._run_one([sys.executable, "-c", "import time; time.sleep(1)"], "out", "err", result)
+    assert (result["reason"], result["exit_code"]) == ("exited", 0)
 
 
 def test_setup_failure_prevents_the_main_command(make, tmp_path):

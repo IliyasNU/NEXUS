@@ -67,7 +67,7 @@ class TaskSpec(Strict):
     paths: list[str] = []
     criteria: list[Criterion] = []
     checks: list[CheckSpec] = []
-    priority: int = 0
+    priority: int = Field(0, ge=-1000, le=1000)
     review: bool | None = None
     agent: str | None = None
 
