@@ -29,6 +29,10 @@ class GitError(NexusError):
     pass
 
 
+class BranchTaken(Conflict):
+    """The user's repository already has a branch of this name with something else in it."""
+
+
 def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
     # Inherited GIT_* variables could redirect commands to another repository.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -294,7 +298,7 @@ class Hub:
         if present == commit:
             return
         if present:
-            raise Conflict("Branch {branch} already exists in {repo} with other content", branch=branch, repo=repo)
+            raise BranchTaken("Branch {branch} already exists in {repo} with other content", branch=branch, repo=repo)
         self.set_ref("refs/nexus/publish", commit)
         git("fetch", "-q", "--no-tags", "--no-write-fetch-head", str(self.path), f"refs/nexus/publish:{ref}", cwd=repo)
 

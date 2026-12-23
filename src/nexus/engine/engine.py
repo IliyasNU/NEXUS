@@ -22,11 +22,11 @@ from sqlalchemy import func, select
 from .. import db
 from ..db import Row, Tx
 from ..faults import fault
-from ..git import Hub, identity_of
+from ..git import BranchTaken, Hub, identity_of
 from ..plan import slug
 from ..runner.rundir import reap_children
 from ..service import Nexus, add_followup, add_memory, as_suggested, install_plan, record_work_run, run_refs
-from ..util import Conflict, NexusError, clip, new_id, now, read_json
+from ..util import NexusError, clip, new_id, now, read_json
 from . import handoff, prompts
 from .runs import FAILURES, Runs, checks_for
 from .selection import Decision, authors, choose, overlaps
@@ -510,8 +510,10 @@ class Engine:
             try:
                 hub.publish(Path(project["repo_path"]), objective["head_commit"], branch)
                 break
-            except Conflict:
-                continue
+            except BranchTaken as error:  # anything else is retried later, never taken for success
+                taken = error
+        else:
+            raise taken
         fault("accept.published")
         with self.store.write() as tx:
             move_objective(tx, objective, "accepted", published_branch=branch)
