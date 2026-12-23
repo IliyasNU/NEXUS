@@ -160,7 +160,8 @@ class Hub:
         if dest.exists():
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        git("clone", "-q", "--local", "--no-checkout", "--no-tags", str(self.path), str(dest))
+        # Hard links would let an agent write into the objects of the hub through its own copy.
+        git("clone", "-q", "--local", "--no-hardlinks", "--no-checkout", "--no-tags", str(self.path), str(dest))
         git("checkout", "-q", "-B", "work", commit, cwd=dest)
         git("remote", "remove", "origin", cwd=dest)
         # Agents may commit locally. It has no effect on NEXUS, but it should not fail.
