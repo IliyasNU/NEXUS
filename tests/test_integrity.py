@@ -73,7 +73,8 @@ def test_tampering_with_the_originals_is_noticed(lab, user_repo, when):
         assert lab.task("one")["note"] == {"code": "checks_cannot_run"}
         assert "was modified" in lab.runs("verify")[0]["error"]
     else:
-        assert {r["outcome"] for r in lab.runs()} == {"setup_failed"} and lab.runs("verify") == []
+        assert [r["outcome"] for r in lab.runs()] == ["checks_tampered"] and lab.runs("verify") == []
+        assert lab.task("one")["note"] == {"code": "checks_tampered"}
         assert "was modified" in lab.runs()[0]["error"]
 
 

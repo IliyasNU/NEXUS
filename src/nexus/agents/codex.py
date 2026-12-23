@@ -35,7 +35,7 @@ class Codex(Adapter):
         # Checked before every run: with an API key stored, the same command would cost money. Codex has a
         # setting that enforces the login method, but on a mismatch it signs the user out.
         if not self.config.get("skip_login_check") and SUBSCRIPTION not in self._login_status():
-            raise NexusError(f"Codex is not signed in with ChatGPT. Run `{self.login_hint}`")
+            raise NexusError("Codex is not signed in with ChatGPT. Run `{command}`", command=self.login_hint)
         argv = [self.program, "exec", "--json", "--color", "never", "--ephemeral", "--skip-git-repo-check"]
         argv += ["--ignore-user-config", "--ignore-rules", "--sandbox", "workspace-write", "-C", str(job.workspace)]
         # Nobody is there to approve anything, and parallel work is for NEXUS to plan.
@@ -112,7 +112,7 @@ class Codex(Adapter):
         try:
             out = self.run_quick("login", "status")
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise NexusError(f"Codex could not be started: {error}") from error
+            raise NexusError("Codex could not be started: {error}", error=error) from error
         return out.stdout + out.stderr
 
     def read_quota(self) -> list[dict[str, Any]] | None:

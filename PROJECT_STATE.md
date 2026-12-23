@@ -10,13 +10,13 @@ As of 2026-12-23. The state of every single feature is in the
 | # | State | Shown by |
 |---|---|---|
 | M0 Research and design | done | [providers.md](docs/providers.md), [decision records](docs/adr/README.md) |
-| M1 Durable core and continuity | done, with simulated agents | `nexus demo`, [test_handoff.py](tests/test_handoff.py). [test_recovery.py](tests/test_recovery.py) kills the daemon at each of the ten points where it has just written something |
+| M1 Durable core and continuity | done, with simulated agents | `nexus demo`, [test_handoff.py](tests/test_handoff.py). [test_recovery.py](tests/test_recovery.py) kills the daemon at each of the eleven points where it has just written something |
 | M2 Real CLI agents | **partly** | Codex to Claude Code and back, with the real programs and a scripted model ([test_contracts.py](tests/test_contracts.py)). Claude Code finished the work of a simulated agent on a real subscription ([test_live.py](tests/test_live.py), run by hand). Two real accounts in one run are missing |
 | M3 Task graphs in parallel | done, with simulated agents | [test_scheduling.py](tests/test_scheduling.py) |
 | M4 Control and trust | done, with simulated agents | [test_integrity.py](tests/test_integrity.py), [test_spending.py](tests/test_spending.py) |
 | M5 API and MCP | done | [test_api.py](tests/test_api.py), [test_mcp.py](tests/test_mcp.py) |
 | M6 Dashboard | done | [dashboard.spec.ts](web/e2e/dashboard.spec.ts) clicks through it in Chromium |
-| M7 Hardening | in progress | [test_isolation.py](tests/test_isolation.py). The core was reviewed by a session that had not written it: every finding has a test in `tests/test_review_*.py` |
+| M7 Hardening | done | [test_isolation.py](tests/test_isolation.py). Reviewers who had not written the code went through the core, then through the command line, the API and the dashboard, and last through the fixes that came out of it. What they found is fixed and has a test: `tests/test_review_*.py` for the core, the rest next to what it concerns |
 
 CI runs all of this on every push: the suite on SQLite and on PostgreSQL, with the sandbox and the real
 `codex` and `claude` programs, and the dashboard in a browser.

@@ -18,7 +18,7 @@ const TONES: Record<Tone, string> = {
   attention: "plan_review acceptance",
   good: "accepted done completed passed ready_agent approved approve available ready_health",
   warn: "partly quota_exhausted interrupted provider_error expired handed_back exhausted request_changes rejected",
-  critical: "blocked failed timeout auth_error billing_blocked setup_failed agent_unavailable unavailable",
+  critical: "blocked failed timeout auth_error billing_blocked setup_failed checks_tampered agent_unavailable unavailable",
   idle: "",
 };
 

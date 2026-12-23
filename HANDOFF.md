@@ -27,6 +27,7 @@ Things that cost time and are not obvious from the code:
 
 - **Codex** cannot run commands inside our sandbox unless nested user namespaces are allowed, and it does not
   fail then: it just changes nothing. `scripts/setup.sh` tests for it.
+- **The simulated agents** are real processes and get the real sandbox, wherever bubblewrap works.
 - **Codex** signs the user out if `forced_login_method` does not match. Never pass it.
 - **Claude Code** reports `subtype: "success"` for a run that died at the limit. Only `is_error` counts.
 - **Handoffs in tests** need checks that fail before the work and pass after it. An agent that leaves everything

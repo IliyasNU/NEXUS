@@ -187,11 +187,12 @@ function Facts({ run }: { run: RunDetail }) {
       </dl>
       {run.error && run.kind !== "verify" && (
         <Section title={t.run.error}>
-          <p className="prose">{run.error}</p>
-          {run.outcome === "setup_failed" && (
-            <p className="hint">
+          {run.outcome === "setup_failed" ? (
+            <p className="prose">
               {t.run.setupHelp} <Link href={`/projects/?id=${run.project_id}`}>{t.approval.settings}</Link>
             </p>
+          ) : (
+            <p className="prose">{run.error}</p>
           )}
         </Section>
       )}

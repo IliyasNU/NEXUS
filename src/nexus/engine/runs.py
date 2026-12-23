@@ -74,7 +74,7 @@ class Runs:
                 self._finish(run, {"reason": "spawn_failed", "detail": str(error)})
                 return
             except handoff.ChecksTampered as error:
-                self._finish(run, {"reason": "setup_failed", "detail": str(error)})
+                self._finish(run, {"reason": "checks_tampered", "detail": str(error)})
                 return
             if spec is None:
                 return  # an external agent takes it from here
@@ -427,6 +427,8 @@ class Runs:
             log = self.directory(run).path / "setup.log"
             said = log.read_text(encoding="utf-8", errors="replace").strip() if log.exists() else ""
             return "setup_failed", clip(said, 2000, tail=True) or detail
+        if reason == "checks_tampered":
+            return "checks_tampered", detail
         if reason == "spawn_failed":
             return "agent_unavailable", detail
         if limit := signals.get("limit"):

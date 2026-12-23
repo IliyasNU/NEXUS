@@ -15,6 +15,7 @@ import functools
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from .util import NexusError
@@ -27,6 +28,7 @@ SECRETS = """
 ~/.config/git/credentials ~/.cargo/credentials ~/.cargo/credentials.toml
 """.split()
 SOCKETS = ("/run", "/mnt")
+OWN = (sys.prefix, str(Path(__file__).parent))  # the simulated agents are part of NEXUS
 # What tells a CLI how to behave and what to run. The sessions the user starts read the same files,
 # and those have no sandbox: a hook written here would be a way out.
 SETTINGS = """
@@ -87,6 +89,9 @@ def prefix(
     `extra` are directories that the user has opened for an agent."""
     args = ["bwrap", "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     args += ["--tmpfs", "/tmp"]
+    for path in _existing(*OWN):
+        if path.is_relative_to("/tmp"):  # somebody tries out a copy there
+            args += ["--ro-bind", str(path), str(path)]
     empty = home / ".empty"
     empty.touch()
     for raw in (*SOCKETS, *SECRETS, *(hidden or [])):

@@ -43,6 +43,7 @@ OUTCOMES = {
     "auth_error": "could not sign in to its provider",
     "billing_blocked": "was stopped: it would have used paid API billing",
     "setup_failed": "did not start: a project setup command failed",
+    "checks_tampered": "did not start: the original check files had been modified",
     "agent_unavailable": "could not be started",
     "expired": "stopped reporting back",
     "handed_back": "handed the task back unfinished",
@@ -443,7 +444,7 @@ def place_check_files(tree: Path, originals: Path, protected: dict[str, str]) ->
     for name, expected in protected.items():
         content = Path(originals, name).read_bytes()
         if hashlib.sha256(content).hexdigest() != expected:
-            raise ChecksTampered(f"The protected check file {name} was modified inside the NEXUS home")
+            raise ChecksTampered("The protected check file {name} was modified inside the NEXUS home", name=name)
         target = tree
         for part in Path(name).parts[:-1]:  # a link on the way could lead out of the tree
             target = target / part

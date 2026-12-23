@@ -234,7 +234,9 @@ class Engine:
         # Being interrupted is not the task's fault, so only runs that had their chance count.
         idle = [x for x in recent if x["start_commit"] == x["end_commit"] and x["outcome"] in ("completed", *FAILURES)]
         why = None
-        if [x["outcome"] for x in recent[:2]] == ["setup_failed"] * 2:
+        if reason == "checks_tampered":
+            why = reason  # nothing that is checked with them would mean anything
+        elif [x["outcome"] for x in recent[:2]] == ["setup_failed"] * 2:
             why = "setup_broken"  # another agent would fail in the same way
         elif task["failures"] >= self.config.max_failures:
             why = "too_many_failures"
@@ -626,7 +628,7 @@ class Engine:
             t = db.tasks.c
             announced = tx.find(db.tasks, t.objective_id == objective["id"], t.result_commit == actual)
         if not announced:
-            raise NexusError(f"{ref} is at {actual}, which no task announced")
+            raise NexusError("{ref} is at {commit}, which no task announced", ref=ref, commit=actual)
         if announced[0]["state"] == "integrating":
             self._record_landing(objective, announced[0], actual)
         else:  # cancelled before the landing was recorded

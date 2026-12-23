@@ -73,6 +73,17 @@ def test_sockets_that_lead_outside_are_gone(machine):
     assert run(machine, "ls -A /run /mnt 2>/dev/null | grep -v -e : -e resolv -e systemd | tr -d '\\n'") == ""
 
 
+def test_a_copy_of_nexus_below_tmp_can_run(tmp_path, monkeypatch):
+    """The sandbox has a /tmp of its own, and the simulated agents of the demo are part of NEXUS."""
+    for name in ("home", "nexus", "other"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "file").write_text(name)
+    monkeypatch.setattr(isolation, "OWN", (str(tmp_path / "nexus"),))
+    command = [*isolation.prefix(home=tmp_path / "home", writable=[], state_paths=[]), "cat"]
+    assert subprocess.run([*command, tmp_path / "nexus" / "file"], capture_output=True).stdout == b"nexus"
+    assert subprocess.run([*command, tmp_path / "other" / "file"], capture_output=True).stdout == b""
+
+
 def test_other_processes_are_invisible(machine):
     pids = run(machine, "ls /proc | grep -c '^[0-9]*$'")
     assert int(pids) < 6

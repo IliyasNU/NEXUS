@@ -54,7 +54,8 @@
     "agent_unavailable": "программа агента не запускается",
     "expired": "агент перестал выходить на связь",
     "handed_back": "возвращено незаконченным",
-    "cancelled": "отменено"
+    "cancelled": "отменено",
+    "checks_tampered": "файлы проверок изменены"
   },
   "reason": {
     "completed": "работа завершена, но критерии ещё не выполнены",
@@ -91,7 +92,8 @@
     "planning_failed": "агенты не смогли составить план",
     "engine_error": "NEXUS не может продолжить: {error}",
     "no_planner": "нет агента, который составит план: включите кому-нибудь роль «планирование» или добавьте готовый план",
-    "setup_broken": "не проходит подготовка копии из настроек проекта. Что пошло не так, видно в последнем запуске"
+    "setup_broken": "не проходит подготовка копии из настроек проекта. Что пошло не так, видно в последнем запуске",
+    "checks_tampered": "файлы проверок изменены внутри каталога NEXUS, и верить им больше нельзя. Отмените цель и поставьте её заново"
   },
   "candidate": {
     "disabled": "выключен",
@@ -363,7 +365,7 @@
     "{id} does not name exactly one object": "{id}: не найдено или подходит несколько, укажите номер полностью",
     "{id} is neither an objective nor a task": "{id}: это не цель и не задача",
     "NEXUS is already running with {home}": "NEXUS уже запущен для каталога {home}. Ссылку для входа покажет `nexus link`",
-    "The brief is missing from the workspace {path}": "В рабочем каталоге {path} нет файла с заданием",
+    "The brief is missing from the workspace {path}": "в рабочей копии {path} нет задания",
     "{repo} has no branch {branch}": "В репозитории {repo} нет ветки {branch}",
     "The agent id {id} is reserved": "Имя агента «{id}» занято самим NEXUS",
     "The amount must be a finite number": "Сумма должна быть обычным числом",
@@ -373,7 +375,14 @@
     "Setting {name} must be {kind}, not {value}": "Настройка {name}: нужно {kind:kind}, а указано {value}",
     "Unusable agent settings: {names}": "Такие настройки агента не подходят: {names}",
     "The request contains text or numbers that cannot be stored": "В запросе есть символы или числа, которые нельзя сохранить",
-    "No task is left in this plan. Ask for another one or cancel the objective": "В плане не осталось задач. Верните его с комментарием или отмените цель"
+    "No task is left in this plan. Ask for another one or cancel the objective": "В плане не осталось задач. Верните его с комментарием или отмените цель",
+    "{ref} is at {commit}, which no task announced": "{ref} указывает на {commit}, но ни одна задача такого результата не сдавала",
+    "The protected check file {name} was modified inside the NEXUS home": "файл проверки {name} изменён внутри каталога NEXUS",
+    "Codex is not signed in with ChatGPT. Run `{command}`": "в Codex не выполнен вход через ChatGPT. Запустите `{command}`",
+    "Codex could not be started: {error}": "Codex не запускается: {error}",
+    "The answer contains no plan": "в ответе агента нет плана",
+    "The plan is not valid: {error}": "план не годится: {error}",
+    "the supervisor process did not start": "управляющий процесс не запустился"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",
@@ -442,6 +451,8 @@
     "works on its own schedule": "сам решает, когда работать",
     "{program} was not found in PATH": "программа {program} не найдена в PATH",
     "Sign in with `{command}`": "войдите командой `{command}`",
-    "bubblewrap is not installed (sudo apt install bubblewrap)": "не установлен bubblewrap: sudo apt install bubblewrap"
+    "bubblewrap is not installed (sudo apt install bubblewrap)": "не установлен bubblewrap: sudo apt install bubblewrap",
+    "the supervisor process disappeared": "управляющий процесс исчез",
+    "{status}: NEXUS only uses a ChatGPT sign-in, which is not billed": "{status}. NEXUS работает только со входом через ChatGPT: он не оплачивается отдельно"
   }
 }

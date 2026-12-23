@@ -19,8 +19,7 @@ from nexus.util import NexusError
 
 ROOT = Path(nexus.__file__).parent
 SOURCES = {path: ast.parse(path.read_text()) for path in ROOT.rglob("*.py") if "acceptance" not in path.parts}
-# Raised inside the engine. They end up in logs and run details, not in an answer to the user.
-INTERNAL = {"agents/codex.py", "engine/prompts.py", "engine/runs.py", "engine/handoff.py", "mcp_server.py"}
+INTERNAL = {"mcp_server.py"}  # read by agents
 REFUSALS = ("NexusError", "Conflict", "NotFound", "Forbidden", "AlreadyRunning")
 
 
@@ -45,6 +44,16 @@ def test_errors():
             continue
         missing += [(path, call.lineno, t) for t in literals(call.args[0]) if t not in TEXTS["error"]]
     assert not missing
+
+
+def test_details():
+    """What is kept with a run or an agent. Without a translation the text itself is shown."""
+    adapter = ADAPTERS["codex"]({})
+    for text in ("the supervisor process disappeared", "Codex could not be started: no such file"):
+        assert re.search("[а-я]", messages.detail(text)), text
+    assert f"`{adapter.login_hint}`" in messages.detail(
+        f"Codex is not signed in with ChatGPT. Run `{adapter.login_hint}`"
+    )
 
 
 def test_events():

@@ -168,15 +168,6 @@ class Hub:
     def ref(self, name: str) -> str | None:
         return self._git("rev-parse", "--verify", "-q", name, ok=(0, 1)).strip() or None
 
-    def is_ancestor(self, old: str, new: str) -> bool:
-        result = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", old, new],
-            env=_env({"GIT_DIR": str(self.path)}),
-            capture_output=True,
-            check=False,
-        )
-        return result.returncode == 0
-
     # -- workspaces ------------------------------------------------------------------------
 
     def create_workspace(self, commit: str, dest: Path, tree: str | None = None) -> None:

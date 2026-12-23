@@ -213,5 +213,5 @@ def parse_plan(final: dict[str, Any]) -> list[TaskSpec]:
     except ValidationError as error:
         raise InvalidPlan(error) from error
     except ValueError as error:
-        raise NexusError(f"The plan is not valid: {error}") from error
+        raise NexusError("The plan is not valid: {error}", error=error) from error
     return tasks
