@@ -1,0 +1,30 @@
+{
+  "name": "nexus-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "next build",
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test --trace off"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "3.1.5",
+    "@fontsource-variable/golos-text": "5.3.1",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@xyflow/react": "13.1.0",
+    "lucide-react": "1.96.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "swr": "2.5.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.1.2"
+  }
+}

@@ -1,0 +1,118 @@
+.graph {
+  position: relative;
+  border-block: 1px solid var(--line);
+}
+
+.graph :global(.react-flow) {
+  background: transparent;
+}
+
+.node {
+  display: grid;
+  gap: 3px;
+  width: 236px;
+  height: 84px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.node:hover {
+  background: var(--hover);
+}
+
+.node.active {
+  border-color: var(--accent);
+}
+
+.node.critical {
+  border-color: var(--critical);
+}
+
+.node.selected {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.node .top,
+.node .bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.node .title {
+  font-weight: 500;
+}
+
+.graph :global(.react-flow__handle) {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+}
+
+.graph :global(.react-flow__edge-path) {
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+}
+
+.graph :global(.react-flow__edge.done .react-flow__edge-path) {
+  stroke: var(--good);
+}
+
+.graph :global(.react-flow__controls) {
+  gap: 2px;
+  margin: 8px;
+  box-shadow: none;
+}
+
+.graph :global(.react-flow__controls-button) {
+  width: 26px;
+  height: 26px;
+  padding: 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--ink-2);
+  fill: currentColor;
+}
+
+.graph :global(.react-flow__controls-button:hover) {
+  background: var(--hover);
+}
+
+.item {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) 120px 150px;
+  align-items: center;
+  gap: 4px 16px;
+  width: 100%;
+  padding: 8px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.item:hover {
+  background: var(--hover);
+}
+
+.item[aria-pressed="true"] {
+  background: var(--accent-wash);
+}
+
+@media (max-width: 720px) {
+  .item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

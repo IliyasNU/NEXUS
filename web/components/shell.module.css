@@ -1,0 +1,179 @@
+.shell {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+.side {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  height: 100dvh;
+  padding: 16px 12px 12px;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  overflow-y: auto;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+}
+
+.brand:hover {
+  text-decoration: none;
+}
+
+.nav {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}
+
+.nav a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--ink-2);
+}
+
+.nav a:hover {
+  background: var(--hover);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.nav a[aria-current="page"] {
+  background: var(--accent-wash);
+  color: var(--ink);
+}
+
+.badge {
+  min-width: 20px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--warn);
+  color: #1b1405;
+  font-weight: 600;
+  font-size: 12px;
+  text-align: center;
+}
+
+:global([data-theme="light"]) .badge {
+  background: #fbb315;
+}
+
+.group > h2 {
+  padding: 0 8px 4px;
+  color: var(--ink-3);
+  font-weight: 400;
+  font-size: 12.5px;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding: 8px 0 0 8px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--good);
+}
+
+.dot.off {
+  background: var(--critical);
+}
+
+.main {
+  min-width: 0;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--warn-wash);
+}
+
+.skip {
+  position: absolute;
+  left: 8px;
+  top: -60px;
+  z-index: 10;
+}
+
+.skip:focus {
+  top: 8px;
+}
+
+.login {
+  display: grid;
+  place-content: center;
+  min-height: 100dvh;
+  padding: 24px;
+}
+
+.login form {
+  display: grid;
+  gap: 16px;
+  width: min(380px, 100%);
+}
+
+@media (max-width: 860px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+
+  .side {
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    height: auto;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+  }
+
+  .nav {
+    display: flex;
+  }
+
+  .nav a {
+    white-space: nowrap;
+  }
+
+  .group,
+  .foot span {
+    display: none;
+  }
+
+  .foot {
+    margin: 0;
+    padding: 0;
+  }
+}

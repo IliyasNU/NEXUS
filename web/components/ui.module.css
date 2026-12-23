@@ -1,0 +1,187 @@
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.state svg {
+  flex: none;
+}
+
+.active,
+.attention,
+.good,
+.warn,
+.critical,
+.idle {
+  display: inline-flex;
+}
+
+.active {
+  color: var(--accent);
+}
+.attention,
+.warn {
+  color: var(--warn);
+}
+.good {
+  color: var(--good);
+}
+.critical {
+  color: var(--critical);
+}
+.idle {
+  color: var(--ink-3);
+}
+
+.pulse {
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+}
+
+.pulse::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.section {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+
+.section > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 28px;
+}
+
+.section > header p {
+  flex-basis: 100%;
+}
+
+.empty {
+  color: var(--ink-3);
+}
+
+.error {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--critical-wash);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.error svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--critical);
+}
+
+.dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+
+.dialog.wide {
+  width: min(1200px, calc(100vw - 48px));
+}
+
+.dialog > header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 12px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.dialog > header h2 {
+  flex: 1;
+  font-size: 15px;
+}
+
+.dialogBody {
+  display: grid;
+  gap: 16px;
+  padding: 16px 20px 20px;
+}
+
+.pips {
+  display: inline-flex;
+  gap: 3px;
+  vertical-align: middle;
+}
+
+.pips i {
+  width: 12px;
+  height: 5px;
+  border-radius: 1.5px;
+  background: var(--line-strong);
+}
+
+.pips .passed {
+  background: var(--good);
+}
+.pips .failed {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink-3);
+}
+
+.meter {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--accent-wash);
+  overflow: hidden;
+}
+
+.meter i {
+  display: block;
+  height: 100%;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+
+.meter.high {
+  background: var(--warn-wash);
+}
+.meter.high i {
+  background: var(--warn);
+}
+.meter.full {
+  background: var(--critical-wash);
+}
+.meter.full i {
+  background: var(--critical);
+}

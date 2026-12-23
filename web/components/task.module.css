@@ -1,0 +1,156 @@
+.panel {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+  min-width: 0;
+}
+
+.panel > header {
+  display: grid;
+  gap: 4px;
+}
+
+.panel > header h2 {
+  font-size: 16px;
+  line-height: 22px;
+}
+
+.why {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--warn-wash);
+}
+
+.criteria {
+  display: grid;
+  gap: 8px;
+}
+
+.criteria li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 2px 8px;
+}
+
+.criteria li > :global(span:first-child) {
+  margin-top: 3px;
+}
+
+.criteria code {
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.stale {
+  opacity: 0.75;
+}
+
+.output {
+  max-height: 240px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--page);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.panel summary {
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.panel summary:hover {
+  color: var(--ink);
+}
+
+.history {
+  display: grid;
+}
+
+.history > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 10px;
+  padding-bottom: 14px;
+}
+
+.history > li:not(:last-child)::before {
+  /* The line that joins the steps. */
+  content: "";
+  position: absolute;
+  top: 20px;
+  bottom: 0;
+  left: 7px;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.history .head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.history .head > :last-child {
+  margin-left: auto;
+}
+
+.findings {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.findings li {
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+}
+
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pick select {
+  width: auto;
+  min-height: 28px;
+  padding: 2px 6px;
+}
+
+/* -- editing -- */
+
+.editor {
+  display: grid;
+  gap: 14px;
+}
+
+.keyTitle {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.criterion {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px;
+  gap: 8px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+@media (max-width: 720px) {
+  .keyTitle,
+  .criterion {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

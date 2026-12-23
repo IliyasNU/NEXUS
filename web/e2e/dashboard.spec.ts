@@ -1,0 +1,284 @@
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+
+const link = () => process.env.NEXUS_LINK ?? "";
+const base = () => link().split("/#")[0] ?? "";
+const stage = (...parts: string[]) => path.join(process.env.NEXUS_STAGE ?? "", ...parts);
+const git = (repository: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd: stage(repository), encoding: "utf-8" }).trim();
+
+const TODO = "Список дел в терминале";
+const SHOP = "Каталог товаров с поиском";
+const PLAN = "Ограничить частоту запросов";
+
+/** Anything the browser complains about fails the test. */
+const complaints: string[] = [];
+
+test.beforeEach(async ({ page }) => {
+  complaints.length = 0;
+  page.on("pageerror", (error) => complaints.push(error.message));
+  page.on("console", (message) => {
+    // Refused requests are part of some tests. Broken ones are caught below.
+    if (message.type() === "error" && !/status of 4\d\d/.test(message.text())) complaints.push(message.text());
+  });
+  page.on("response", (response) => {
+    if (response.status() >= 500) complaints.push(`${response.status()} ${response.url()}`);
+  });
+  if (!test.info().title.startsWith("strangers")) {
+    await page.goto(link());
+    await expect(page.getByRole("heading", { name: "Обзор" })).toBeVisible();
+  }
+});
+
+test.afterEach(() => expect(complaints).toEqual([]));
+
+async function open(page: Page, objective: string) {
+  await page.getByRole("navigation", { name: "Цели в работе" }).getByRole("link", { name: objective }).click();
+  await expect(page.getByRole("heading", { level: 1, name: objective })).toBeVisible();
+}
+
+const nav = (page: Page, name: string) => page.getByRole("navigation", { name: "Разделы" }).getByRole("link", { name });
+const task = (page: Page, title: string) => page.locator(".react-flow").getByRole("button", { name: title });
+/** Next.js has an alert of its own for screen readers. */
+const refusal = (page: Page) => page.locator("p[role=alert]");
+const panel = (page: Page, key: string) => page.locator(`[data-task="${key}"]`);
+
+test("strangers have to sign in", async ({ page }) => {
+  await page.goto(base());
+  await page.getByLabel("Ключ доступа").fill("wrong");
+  await page.getByRole("button", { name: "Войти" }).click();
+  await expect(refusal(page)).toHaveText("Неверный ключ доступа");
+  await page.getByLabel("Ключ доступа").fill(link()); // the whole link is fine as well
+  await page.getByRole("button", { name: "Войти" }).click();
+  await expect(page.getByRole("heading", { name: "Обзор" })).toBeVisible();
+});
+
+test("the overview shows what waits, who works and what is left", async ({ page }) => {
+  expect(page.url()).not.toContain("token"); // the key does not stay in the address bar
+  await expect(page.locator("[data-approval]")).toHaveCount(3);
+  await expect(nav(page, "Согласования")).toContainText("3");
+  await expect(page.getByRole("link", { name: /delta.*cart/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: new RegExp(`нужна|в работе.*${SHOP}.*2 из 6 задач`) }).last()).toBeVisible();
+  await expect(page.locator('[data-pool="pool-alpha"]')).toContainText("исчерпан");
+  await expect(page.getByRole("meter", { name: /pool-gamma|gamma, 7 дней/ })).toHaveAttribute("aria-valuenow", "93");
+});
+
+test("the timeline and the packet show how beta took over from alpha", async ({ page }) => {
+  await open(page, TODO);
+  const relay = page.locator("[data-relay]");
+  await expect(relay.getByRole("link", { name: "работа, todo, alpha: исчерпан лимит" })).toBeVisible();
+  await expect(relay.getByRole("link", { name: "проверка, todo, NEXUS: 2 из 5" })).toBeVisible();
+  await expect(relay.getByRole("link", { name: "работа, todo, beta: завершено" })).toBeVisible();
+  await expect(relay.locator("svg path")).toHaveCount(1);
+
+  await page.getByRole("group", { name: "Ход работы" }).getByRole("button", { name: "Таблица" }).click();
+  await expect(page.getByRole("row", { name: /todo.*alpha.*исчерпан лимит/ })).toBeVisible();
+
+  await task(page, "Implement the todo list").click();
+  await expect(panel(page, "todo").locator('[data-criterion="passed"]')).toHaveCount(5);
+  await panel(page, "todo").getByRole("link", { name: "что получил" }).click();
+  await expect(page.locator("pre")).toContainText("[PASSES] **list**");
+  await expect(page.locator("pre")).toContainText("[NOT YET] **persist**");
+
+  await page.getByRole("button", { name: "Изменения" }).click();
+  await expect(page.getByRole("row", { name: /\+ .*if command == "delete":/ })).toBeVisible();
+  await page.getByRole("button", { name: "Исходный вывод" }).click();
+  await expect(page.locator("pre")).toContainText("Finished persist.");
+  await expect(page.getByText("alpha, исчерпан лимит")).toBeVisible();
+  await expect(page.getByText("(имитация)")).toBeVisible();
+});
+
+test("a plan can be changed before it is approved, and then runs", async ({ page }) => {
+  await open(page, PLAN);
+  await task(page, "Понятные ответы при превышении").click();
+  await panel(page, "errors").getByRole("button", { name: "Изменить" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Название").fill("Ответы с кодом 429");
+  await dialog.getByLabel("Что должно быть верно").first().fill("Модуль errors.py не пустой");
+  await dialog.getByLabel("Команда проверки").first().fill("test -s errors.py && true");
+  await dialog.getByRole("button", { name: "Сохранить задачу" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(panel(page, "errors")).toContainText("Модуль errors.py не пустой");
+  await expect(panel(page, "errors")).toContainText("test -s errors.py && true");
+  await expect(panel(page, "errors")).toContainText("python3 -m py_compile errors.py"); // the other check is untouched
+
+  await page.getByRole("button", { name: "Согласовать план" }).click();
+  await expect(page.locator("[data-approval]")).toHaveCount(0);
+  await expect(page.locator("header [data-state=active]")).toBeVisible();
+});
+
+test("a result is looked at, sent back only with a reason, and accepted", async ({ page }) => {
+  const request = page.locator("[data-approval=accept]");
+  await request.getByRole("button", { name: "Посмотреть изменения" }).click();
+  await expect(page.getByRole("dialog").getByText("todo/store.py").first()).toBeVisible();
+  await page.getByRole("button", { name: "Закрыть" }).click();
+
+  await request.getByRole("button", { name: "Нужны правки" }).click();
+  await expect(request.getByRole("button", { name: "Нужны правки" })).toBeDisabled();
+  await request.getByRole("button", { name: "Отмена" }).click();
+
+  expect(git("todo-app", "branch", "--list", "nexus/*")).toBe("");
+  await request.getByRole("button", { name: "Принять результат" }).click();
+  await expect(request).toBeHidden();
+  await page.getByRole("main").getByRole("link", { name: TODO }).click();
+  await expect(page.getByText("nexus/spisok-del-v-terminale")).toBeVisible();
+  expect(git("todo-app", "log", "--format=%an", "-1", "nexus/spisok-del-v-terminale")).not.toContain("nexus");
+  expect(git("todo-app", "status", "--porcelain")).toBe("");
+});
+
+test("somebody outside of NEXUS gets the files and brings back a patch", async ({ page }) => {
+  await page.getByRole("listitem").filter({ hasText: "Ждёт исполнителя вне NEXUS" }).getByRole("link").click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "Скачать пакет" }).click(),
+  ]);
+  const zip = stage("bundle.zip");
+  await download.saveAs(zip);
+  const names = execFileSync("python3", ["-m", "zipfile", "-l", zip], { encoding: "utf-8" });
+  expect(names).toContain("catalog.py");
+
+  const patch = stage("export.patch");
+  writeFileSync(patch, "--- /dev/null\n+++ b/export.py\n@@ -0,0 +1 @@\n+READY = True\n");
+  await page.getByLabel("Что сделано и что осталось").fill("Выгрузка готова.");
+  await page.getByLabel(/Архив с изменёнными файлами/).setInputFiles(patch);
+  await page.getByRole("button", { name: "Сдать результат" }).click();
+  await expect(page.getByRole("heading", { name: "Эту задачу выполняет кто-то вне NEXUS" })).toBeHidden();
+  await open(page, SHOP);
+  await expect(task(page, "Выгрузка каталога в CSV")).toContainText("готова");
+});
+
+test("changes appear without reloading: a running agent loses its limit", async ({ page, context }) => {
+  await open(page, SHOP);
+  await expect(task(page, "Корзина и пересчёт суммы")).toContainText("выполняется");
+  const other = await context.newPage();
+  await other.goto(`${base()}/`);
+  await other.getByRole("link", { name: /delta.*cart/ }).click();
+  await other.getByRole("button", { name: "Оборвать, как при исчерпании лимита" }).click();
+  await other.getByRole("dialog").getByRole("button", { name: "Оборвать, как при исчерпании лимита" }).click();
+  await expect(other.locator("header [data-state=quota_exhausted]")).toBeVisible();
+  await expect(task(page, "Корзина и пересчёт суммы")).toContainText("в очереди");
+  await task(page, "Корзина и пересчёт суммы").click();
+  await expect(panel(page, "cart")).toContainText("Лимиты исчерпаны до");
+
+  // The user lets somebody else have it.
+  await panel(page, "cart").getByLabel("Исполнитель").selectOption("gamma");
+  await expect(task(page, "Корзина и пересчёт суммы")).toContainText("готова");
+});
+
+test("a blocked task shows what failed", async ({ page }) => {
+  await open(page, SHOP);
+  await task(page, "Поиск по названию и артикулу").click();
+  const details = panel(page, "search");
+  await expect(details.locator("[data-approval=blocked]")).toContainText("Слишком много неудачных попыток");
+  await details.getByText("Вывод проверки").click();
+  await expect(details.locator("pre")).toContainText("SyntaxError");
+});
+
+test("shared memory can be corrected", async ({ page }) => {
+  await nav(page, "Проекты").click();
+  await page.getByRole("navigation", { name: "Проекты" }).getByRole("link", { name: /shop-api/ }).click();
+  await page.getByLabel("Вид").selectOption("constraint");
+  await page.getByRole("textbox", { name: "Запись", exact: true }).fill("Все даты в UTC.");
+  await page.getByRole("button", { name: "Записать" }).click();
+  const entry = page.getByRole("listitem").filter({ hasText: "Все даты в UTC." });
+  await entry.getByRole("button", { name: "Изменить" }).click();
+  await page.getByRole("textbox", { name: "Запись" }).first().fill("Все даты и время в UTC.");
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  const changed = page.getByRole("listitem").filter({ hasText: "Все даты и время в UTC." });
+  await changed.getByRole("button", { name: "Убрать" }).click();
+  await expect(page.getByText("Убранные: 1")).toBeVisible();
+});
+
+test("agents and resources can be set up", async ({ page }) => {
+  await nav(page, "Агенты и ресурсы").click();
+  const beta = page.locator('[data-agent="beta"]');
+  await beta.getByLabel("Приоритет").fill("7");
+  await beta.getByLabel("Приоритет").press("Enter");
+  await expect(page.locator("[data-agent]").first()).toHaveAttribute("data-agent", "beta"); // sorted by priority
+  await beta.getByLabel("ревью").check();
+  await expect(beta.getByLabel("ревью")).toBeChecked();
+
+  const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Добавить ресурс" }).click();
+  await dialog.getByLabel("Название").fill("Claude API");
+  await dialog.getByLabel("Имя").fill("claude-api");
+  await dialog.getByLabel("Провайдер").fill("anthropic");
+  await dialog.getByLabel("Оплата").selectOption("api");
+  await dialog.getByRole("button", { name: "Добавить ресурс" }).click();
+  const pool = page.locator('[data-pool="claude-api"]');
+  await expect(pool).toContainText("Траты не разрешены");
+  await pool.getByLabel("Разрешить всего, $").fill("3");
+  await pool.getByRole("button", { name: "Разрешить" }).click();
+  await expect(pool).toContainText("Потрачено $0.00 из $3.00");
+
+  // Codex reports no costs, so an amount could not be enforced.
+  await page.getByRole("button", { name: "Добавить агента" }).click();
+  await dialog.getByLabel("Программа").selectOption("codex");
+  await dialog.getByLabel("Имя").fill("codex-api");
+  await dialog.getByLabel("Ресурс").selectOption("claude-api");
+  await dialog.getByRole("button", { name: "Добавить агента" }).click();
+  await expect(refusal(page)).toContainText("не сообщает стоимость");
+});
+
+test("an objective with tasks of one's own runs to the end", async ({ page }) => {
+  await page.getByRole("link", { name: "Новая цель" }).click();
+  await page.getByLabel("Проект").selectOption({ label: "shop-api" });
+  await page.getByRole("button", { name: "Составлю сам" }).click();
+  await page.getByLabel("Что нужно получить").fill("Две заметки");
+  await page.getByLabel("Название").fill("Схема ещё раз");
+  await page.getByLabel("Ключ").fill("schema");
+  await page.getByLabel("Что должно быть верно").fill("Модуль на месте");
+  await page.getByLabel("Команда проверки").fill("test -s schema.py");
+  await page.getByLabel("Исполнитель").selectOption("gamma");
+  await page.getByRole("button", { name: "Ещё задача" }).click();
+  await page.getByLabel("Название").nth(1).fill("Каталог ещё раз");
+  await page.getByLabel("Ключ").nth(1).fill("catalog");
+  await page.getByLabel("Что должно быть верно").nth(1).fill("Модуль на месте");
+  await page.getByLabel("Команда проверки").nth(1).fill("test -s catalog.py");
+  await page.getByLabel("Исполнитель").nth(1).selectOption("gamma");
+  await page.getByRole("checkbox", { name: "schema" }).check();
+  await page.getByLabel("Итоговые проверки").fill("test -s schema.py\ntest -s catalog.py");
+  await page.getByRole("button", { name: "Поставить цель" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Две заметки" })).toBeVisible();
+  await expect(page.locator("[data-approval=accept]")).toContainText("nexus/dve-zametki");
+  await expect(page.getByText("test -s catalog.py")).toBeVisible();
+});
+
+test("mistakes in a plan are explained in Russian", async ({ page }) => {
+  await page.getByRole("link", { name: "Новая цель" }).click();
+  await page.getByRole("button", { name: "Готовый YAML" }).click();
+  await page.getByRole("textbox", { name: "План" }).fill("title: A\ntasks:\n  - {key: a, title: A, depends_on: [b]}\n");
+  await page.getByRole("button", { name: "Поставить цель" }).click();
+  await expect(refusal(page)).toContainText("зависит от неизвестных задач: b");
+});
+
+test("the history can be filtered", async ({ page }) => {
+  await nav(page, "История").click();
+  await expect(page.getByText("Цель создана: Две заметки")).toBeVisible();
+  const rows = page.getByRole("listitem");
+  while (!(await page.getByText("Проект todo-app добавлен").isVisible())) {
+    const before = await rows.count();
+    await page.getByRole("button", { name: "Показать ещё" }).click();
+    await expect.poll(() => rows.count()).toBeGreaterThan(before);
+  }
+
+  await page.getByLabel("Цель").selectOption({ label: TODO });
+  await expect(page.getByText("Цель создана: Две заметки")).toBeHidden();
+  await expect(page.getByText(/Передача: alpha → beta/)).toBeVisible();
+  await expect(page.getByText(`Цель создана: ${TODO}`)).toBeVisible();
+});
+
+test("every page fits a narrow window", async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  await page.getByRole("main").getByRole("link", { name: new RegExp(SHOP) }).first().click();
+  await expect(page.getByRole("heading", { level: 1, name: SHOP })).toBeVisible();
+  const pages = [page.url(), ...["/", "/approvals/", "/projects/", "/agents/", "/history/", "/new/"].map((p) => base() + p)];
+  for (const address of pages) {
+    await page.goto(address);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    expect(overflow, address).toBeLessThanOrEqual(0);
+  }
+});

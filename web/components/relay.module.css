@@ -1,0 +1,178 @@
+.relay {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(84px, max-content) minmax(0, 1fr);
+  border-block: 1px solid var(--line);
+}
+
+.names {
+  z-index: 1;
+  border-right: 1px solid var(--line);
+  background: var(--page);
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  max-width: 190px;
+  padding: 0 16px 0 4px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 500;
+}
+
+.name.checks {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+.track {
+  position: relative;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.canvas {
+  position: relative;
+}
+
+.lane {
+  position: absolute;
+  inset-inline: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.links {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.links path {
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 1.5;
+}
+
+.links circle {
+  fill: var(--ink-2);
+}
+
+.run {
+  position: absolute;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: space-between;
+  height: 26px;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 14px;
+}
+
+.run::before {
+  /* The target is taller than the mark. */
+  content: "";
+  position: absolute;
+  inset: -4px 0 -6px;
+}
+
+.run:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.run .text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mark {
+  height: 8px;
+  border-radius: 3px;
+  background: var(--bar);
+}
+
+.run.quiet {
+  opacity: 0.3;
+}
+
+.active .mark {
+  background: var(--accent);
+}
+.good .mark {
+  background: var(--good);
+}
+.warn .mark {
+  background: var(--warn);
+}
+.critical .mark {
+  background: var(--critical);
+}
+
+.run.active .mark {
+  background-image: linear-gradient(90deg, transparent 40%, rgb(255 255 255 / 0.35) 50%, transparent 60%);
+  background-size: 200% 100%;
+  animation: sweep 1.8s linear infinite;
+}
+
+@keyframes sweep {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+
+.gap {
+  position: absolute;
+  top: 0;
+  bottom: 22px;
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--line) 4px 5px);
+}
+
+.tick {
+  position: absolute;
+  bottom: 3px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding-top: 8px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend .mark {
+  width: 14px;
+  height: 6px;
+}
+
+.tip {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  gap: 2px;
+  max-width: 340px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+  line-height: 18px;
+  pointer-events: none;
+}
