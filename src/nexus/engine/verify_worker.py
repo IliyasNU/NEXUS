@@ -7,7 +7,6 @@ Exit code 0 means that a verdict was written, not that the checks passed.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import shutil
@@ -19,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from nexus.engine.handoff import place_check_files
 from nexus.git import Hub
 from nexus.util import clip, write_json
 
@@ -65,16 +65,7 @@ def main() -> None:
     tree = Path(job["tree"])
     hub = Hub(Path(job["hub"]))
     hub.export(job["commit"], tree)
-    for name, digest in job["protected"].items():
-        # The originals win over whatever the repository contains under the same path.
-        content = Path(job["assets"], name).read_bytes()
-        if hashlib.sha256(content).hexdigest() != digest:
-            sys.exit(f"The protected check file {name} was modified inside the NEXUS home")
-        target = tree / name
-        if target.is_symlink() or target.is_file():
-            target.unlink()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
+    place_check_files(tree, Path(job["assets"]), job["protected"])
     results = []
     for command in job["setup"]:
         outcome = execute(command, job, 900)

@@ -18,7 +18,7 @@ from sqlalchemy import select
 from .. import db
 from ..db import Row, Tx
 from ..git import Hub
-from ..util import clip
+from ..util import NexusError, clip
 
 SCHEMA = "nexus.handoff/1"
 SECTIONS = {"done": "Done", "remaining": "Remaining", "decisions": "Decisions", "risks": "Risks"}
@@ -316,9 +316,10 @@ def _render_rules(packet: dict[str, Any], protected: list[str]) -> list[str]:
         "NEXUS runs the checks itself on a clean copy, so do not claim more than you verified.",
     ]
     if protected and checks:
+        shown = ", ".join(f"`{name}`" for name in protected[:12]) + (" and others" if len(protected) > 12 else "")
         out.append(
-            "5. Copies of the check files are in `.nexus/checks/`, so you can run them, for example with "
-            "`PYTHONPATH=.nexus/checks:.`. NEXUS uses its own originals: editing the copies has no effect."
+            f"5. These files belong to the checks: {shown}. You can read and run them. NEXUS uses its own originals, "
+            "so changes to them have no effect and are not saved."
         )
     out.append("")
     return out
@@ -331,12 +332,34 @@ def _fence(text: str) -> str:
     return f"{ticks}text\n{text}\n{ticks}"
 
 
-def write_private_files(workspace: Path, packet: dict[str, Any], brief: str, checks: Path) -> None:
+def write_private_files(workspace: Path, packet: dict[str, Any], brief: str) -> None:
     private = workspace / ".nexus"
     private.mkdir(exist_ok=True)
     (private / "BRIEF.md").write_text(brief, encoding="utf-8")
     (private / "context.json").write_text(json.dumps(packet, ensure_ascii=False, indent=1), encoding="utf-8")
     if packet["kind"] == "work":
         (private / "PROGRESS.md").write_text(progress_file(packet), encoding="utf-8")
-    if checks.is_dir():
-        shutil.copytree(checks, private / "checks", dirs_exist_ok=True)
+
+
+class ChecksTampered(NexusError):
+    """The originals no longer match what the user submitted."""
+
+
+def place_check_files(tree: Path, originals: Path, protected: dict[str, str]) -> None:
+    """Put the check files where the commands expect them. They win over whatever is there already."""
+    for name, expected in protected.items():
+        content = Path(originals, name).read_bytes()
+        if hashlib.sha256(content).hexdigest() != expected:
+            raise ChecksTampered(f"The protected check file {name} was modified inside the NEXUS home")
+        target = tree
+        for part in Path(name).parts[:-1]:  # a link on the way could lead out of the tree
+            target = target / part
+            if target.is_symlink() or (target.exists() and not target.is_dir()):
+                target.unlink()
+            target.mkdir(exist_ok=True)
+        target = target / Path(name).name
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+        target.write_bytes(content)

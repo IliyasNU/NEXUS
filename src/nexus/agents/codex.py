@@ -1,0 +1,210 @@
+"""OpenAI Codex CLI, run with `codex exec` on a ChatGPT sign-in."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+from datetime import datetime, timedelta
+from typing import Any
+
+from ..util import NexusError, clip, write_json
+from .base import Adapter, Capabilities, Event, Job, Launch, Probe, classify, json_line
+
+SUBSCRIPTION = "Logged in using ChatGPT"
+
+
+class Codex(Adapter):
+    name = "codex"
+    title = "OpenAI Codex"
+    provider = "openai"
+    executable = "codex"
+    install_hint = "npm install -g @openai/codex"
+    login_hint = "codex login"
+    capabilities = Capabilities(
+        automated=True, structured_output=True, usage=True, quota=True, status="contract-tested",
+        note="Quota is read from the Codex app server. Costs are not reported, so paid API use is not supported.",
+    )  # fmt: skip
+
+    def state_paths(self) -> list[str]:
+        return [os.environ.get("CODEX_HOME") or "~/.codex"]
+
+    def launch(self, job: Job) -> Launch:
+        # Checked before every run: with an API key stored, the same command would cost money. Codex has a
+        # setting that enforces the login method, but on a mismatch it signs the user out.
+        if not self.config.get("skip_login_check") and SUBSCRIPTION not in self._login_status():
+            raise NexusError(f"Codex is not signed in with ChatGPT. Run `{self.login_hint}`")
+        argv = [self.program, "exec", "--json", "--color", "never", "--ephemeral", "--skip-git-repo-check"]
+        argv += ["--ignore-user-config", "--ignore-rules", "--sandbox", "workspace-write", "-C", str(job.workspace)]
+        # Nobody is there to approve anything, and parallel work is for NEXUS to plan.
+        argv += ["-c", 'approval_policy="never"', "--no-subagents"]
+        if self.config.get("network"):
+            argv += ["-c", "sandbox_workspace_write.network_access=true"]
+        if model := self.config.get("model"):
+            argv += ["-m", str(model)]
+        if effort := self.config.get("effort"):
+            argv += ["--effort", str(effort)]
+        if job.schema:
+            # Inside the workspace, because the run directory is not visible in the sandbox.
+            path = job.workspace / ".nexus" / "answer.schema.json"
+            write_json(path, job.schema)
+            argv += ["--output-schema", str(path)]
+        argv += [str(extra) for extra in self.config.get("arguments", [])]
+        return Launch([*argv, "-"], self.environment(job.billing), job.prompt)
+
+    def parse(self, stream: str, line: str) -> list[Event]:
+        raw = json_line(line) if stream == "stdout" else None
+        if raw is None:
+            return self.plain(stream, line)
+        match raw.get("type"):
+            case "thread.started":
+                return [Event("session", data={"id": raw.get("thread_id")})]
+            case "item.started":
+                item = raw.get("item") or {}
+                return (
+                    [Event("tool", f"$ {item.get('command', '')}", {"tool": "shell"})]
+                    if _kind(item) == "command_execution"
+                    else []
+                )
+            case "item.completed":
+                return _item(raw.get("item") or {})
+            case "item.updated":
+                item = raw.get("item") or {}
+                return _item(item) if _kind(item) == "todo_list" else []
+            case "turn.completed":
+                used = raw.get("usage") or {}
+                cached = used.get("cached_input_tokens", 0)
+                usage = {
+                    "input_tokens": max(0, used.get("input_tokens", 0) - cached),
+                    "cached_tokens": cached,
+                    "output_tokens": used.get("output_tokens", 0),
+                    "source": "reported",
+                }
+                return [Event("usage", data=usage), Event("final")]  # the text is the last message
+            case "turn.failed":
+                message = str((raw.get("error") or {}).get("message") or "the turn failed")
+                problem = classify(message)
+                if problem.kind == "limit":
+                    problem.data["resets_at"] = _reset_time(message)
+                return [problem, Event("final", message, {"ok": False})]
+            case "error":
+                # Also used for "Reconnecting...", which is not the end: `turn.failed` is.
+                return [Event("note", str(raw.get("message") or ""))]
+        return []
+
+    def probe(self) -> Probe:
+        probe = self.installed_version()
+        if probe.status != "ready":
+            return probe
+        status = self._login_status()
+        if SUBSCRIPTION in status:
+            return Probe("ready", probe.version, "signed in with ChatGPT")
+        if "Logged in" in status:
+            detail = f"{clip(status.split(' - ')[0], 80)}: NEXUS only uses a ChatGPT sign-in, which is not billed"
+            return Probe("not_signed_in", probe.version, detail)
+        return Probe("not_signed_in", probe.version, f"Sign in with `{self.login_hint}`")
+
+    def _login_status(self) -> str:
+        try:
+            out = self.run_quick("login", "status")
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise NexusError(f"Codex could not be started: {error}") from error
+        return out.stdout + out.stderr
+
+    def read_quota(self) -> list[dict[str, Any]] | None:
+        """Ask the app server, which knows the limits without spending any."""
+        answer = self._app_server("account/rateLimits/read")
+        snapshot = (answer or {}).get("rateLimits") or {}
+        windows = []
+        for key in ("primary", "secondary"):
+            window = snapshot.get(key)
+            if isinstance(window, dict) and window.get("usedPercent") is not None:
+                name = _window_name(window.get("windowDurationMins")) or key
+                windows.append({"name": name, "used": window["usedPercent"] / 100, "resets_at": window.get("resetsAt")})
+        return windows or None
+
+    def _app_server(self, method: str, timeout: float = 15) -> dict[str, Any] | None:
+        """One JSON-RPC call over standard input and output."""
+        calls = [
+            {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "nexus", "version": "0"}}},
+            {"method": "initialized"},
+            {"id": 2, "method": method},
+        ]
+        try:
+            process = subprocess.Popen(
+                [self.program, "app-server"], env=self.environment("subscription"), text=True,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )  # fmt: skip
+        except OSError:
+            return None
+        assert process.stdin and process.stdout
+        timer = threading.Timer(timeout, process.kill)
+        timer.start()
+        try:
+            process.stdin.write("".join(json.dumps(call) + "\n" for call in calls))
+            process.stdin.flush()
+            for line in process.stdout:
+                answer = json_line(line)
+                if answer and answer.get("id") == 2:
+                    result = answer.get("result")
+                    return result if isinstance(result, dict) else None
+        except OSError:
+            pass
+        finally:
+            timer.cancel()
+            process.kill()
+            process.wait()
+        return None
+
+
+def _kind(item: dict[str, Any]) -> str:
+    return str(item.get("type") or item.get("item_type") or "")
+
+
+def _item(item: dict[str, Any]) -> list[Event]:
+    match _kind(item):
+        case "agent_message":
+            return [Event("message", str(item.get("text") or ""))]
+        case "command_execution":
+            output = clip(str(item.get("aggregated_output") or ""), 2000, tail=True)
+            return [
+                Event("tool_result", output, {"ok": item.get("exit_code") == 0, "exit_code": item.get("exit_code")})
+            ]
+        case "file_change":
+            changes = [f"{c.get('kind', 'update')} {c.get('path', '')}" for c in item.get("changes") or []]
+            return [Event("tool", ", ".join(changes), {"tool": "edit", "ok": item.get("status") != "failed"})]
+        case "mcp_tool_call":
+            return [Event("tool", f"{item.get('server')}/{item.get('tool')}", {"tool": "mcp"})]
+        case "web_search":
+            return [Event("tool", f"search: {item.get('query', '')}", {"tool": "web_search"})]
+        case "todo_list":
+            items = [{"text": str(i.get("text")), "done": bool(i.get("completed"))} for i in item.get("items") or []]
+            return [Event("todo", data={"items": items})]
+        case "error":
+            return [Event("note", str(item.get("message") or ""))]
+    return []
+
+
+def _reset_time(message: str, now: datetime | None = None) -> float | None:
+    """The message ends in "try again at 3:05 PM" or "try again at Dec 24th, 2026 3:05 PM", in local time."""
+    found = re.search(r"again at (?:(\w{3}) (\d+)\w\w, (\d{4}) )?(\d+:\d\d [AP]M)", message)
+    if not found:
+        return None
+    now = now or datetime.now()
+    month, day, year, clock = found.groups()
+    date = f"{month} {day} {year}" if month else now.strftime("%b %d %Y")
+    try:
+        moment = datetime.strptime(f"{date} {clock}", "%b %d %Y %I:%M %p")
+    except ValueError:
+        return None
+    if not month and moment < now - timedelta(minutes=1):
+        moment += timedelta(days=1)
+    return moment.timestamp()
+
+
+def _window_name(minutes: Any) -> str | None:
+    if not isinstance(minutes, int | float) or minutes <= 0:
+        return None
+    return {300: "five_hour", 10080: "seven_day"}.get(int(minutes), f"{int(minutes)} min")

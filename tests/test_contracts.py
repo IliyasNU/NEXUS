@@ -1,0 +1,172 @@
+"""The real provider CLIs, driven by a scripted model on this machine. No account, no quota, no cost.
+
+This proves the parts that parser tests cannot: that the command lines are accepted, that the programs
+work inside the sandbox, that a refusal by the provider is understood, and that work moves from one
+vendor's tool to another's.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+from fake_models import FakeModels
+from lab import Lab
+from nexus import db, demo, isolation
+from nexus.agents import mock_cli
+from nexus.util import from_epoch
+
+pytestmark = pytest.mark.real_cli
+
+needs = {
+    name: pytest.mark.skipif(not shutil.which(name), reason=f"{name} is not installed") for name in ("codex", "claude")
+}
+
+
+def solution(tmp_path: Path, *items: str) -> dict[str, str]:
+    """The todo project after these items, as the simulated agent would write it."""
+    here = Path.cwd()
+    target = tmp_path / f"solution-{len(items)}"
+    target.mkdir()
+    os.chdir(target)
+    try:
+        for item in items:
+            mock_cli.TODO[item]({"memory": []})
+    finally:
+        os.chdir(here)
+    return {str(p.relative_to(target)): p.read_text() for p in sorted(target.rglob("*.py"))}
+
+
+def shell(files: dict[str, str], after: str = "") -> str:
+    parts = [f"mkdir -p {Path(p).parent}\ncat > {p} <<'END_OF_FILE'\n{text}END_OF_FILE" for p, text in files.items()]
+    return "\n".join([*parts, after])
+
+
+@pytest.fixture
+def lab(tmp_path, database_url, monkeypatch, request):
+    """A home directory of its own: neither the real sign-ins nor the real settings are used."""
+    home = Path.home() / ".cache" / "nexus-tests" / uuid.uuid4().hex
+    (home / ".codex").mkdir(parents=True)
+    (home / ".claude").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    yield Lab(tmp_path / "home", database_url, isolation=getattr(request, "param", "auto"))
+    shutil.rmtree(home)
+
+
+def codex(lab: Lab, fake: FakeModels, **more) -> None:
+    provider = (
+        f'{{name="fake",base_url="{fake.url}/v1",wire_api="responses",request_max_retries=0,stream_max_retries=0}}'
+    )
+    config = {
+        "skip_login_check": True, "model": "fake-model",
+        "arguments": ["-c", f"model_providers.fake={provider}", "-c", 'model_provider="fake"'],
+    }  # fmt: skip
+    lab.nexus.add_pool("chatgpt", "openai", "ChatGPT plan")
+    lab.nexus.add_agent("codex", "codex", "chatgpt", config=config, **more)
+
+
+def claude(lab: Lab, fake: FakeModels, **more) -> None:
+    env = {"ANTHROPIC_BASE_URL": fake.url, "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-fake"}
+    lab.nexus.add_pool("claude", "anthropic", "Claude plan")
+    lab.nexus.add_agent("claude", "claude-code", "claude", config={"env": env}, **more)
+
+
+@needs["codex"]
+@needs["claude"]
+@pytest.mark.parametrize("lab", ["auto", "none"], indirect=True)
+def test_codex_runs_out_of_quota_and_claude_code_finishes(tmp_path, lab, user_repo):
+    resets_at = int(time.time()) // 60 * 60 + 7200
+    refusal = {"type": "usage_limit_reached", "message": "limit", "plan_type": "plus", "resets_at": resets_at}
+    progress = "printf '## Done\\n- add and list\\n## Decisions\\n- ids are never reused\\n' > .nexus/PROGRESS.md"
+    begin = [
+        {"tool": "exec_command", "input": {"cmd": shell(solution(tmp_path, "add", "list"), progress)}},
+        {"error": 429, "body": {"error": refusal}},
+    ]
+    files = solution(tmp_path, "add", "list", "done", "delete", "persist")
+    changed = [path for path in files if "__init__" not in path]
+    finish = [
+        *({"tool": "Read", "input": {"file_path": path}} for path in changed),
+        *({"tool": "Write", "input": {"file_path": path, "content": files[path]}} for path in changed),
+        {"tool": "Bash", "input": {"command": "python3 -m unittest acceptance.test_done"}},
+        {"text": "Finished what was left: done, delete and persistence."},
+    ]
+    with FakeModels(begin) as openai, FakeModels(finish) as anthropic:
+        codex(lab, openai, priority=1)
+        claude(lab, anthropic)
+        project = lab.nexus.add_project(user_repo)
+        objective = lab.nexus.create_objective(project["id"], demo.objective())
+        lab.until_objective(objective["id"], "acceptance", timeout=60)
+
+    first, second = lab.runs("work")
+    assert (first["agent_id"], first["outcome"]) == ("codex", "quota_exhausted"), lab.describe()
+    assert (second["agent_id"], second["outcome"]) == ("claude", "completed"), lab.describe()
+    with lab.store.read() as tx:
+        pool = tx.get(db.pools, "chatgpt")
+    assert (pool["reset_source"], pool["resets_at"]) == ("reported", from_epoch(resets_at))
+
+    packet = lab.rows(db.handoffs)[1]["packet"]
+    assert {c["id"] for c in packet["criteria"] if c["status"] == "passed"} == {"add", "list"}
+    assert any("never reused" in entry["text"] for entry in packet["memory"])
+    # The other program really was told: the packet is in the request that reached the model.
+    first_request = next(body for path, body in anthropic.requests if path.endswith("/messages") and body.get("tools"))
+    assert "ids are never reused" in str(first_request["messages"])
+    assert second["usage"]["output_tokens"] > 0
+    # It was allowed to run the check itself, also where there is no sandbox and only listed commands are permitted.
+    results = lab.rows(db.run_events, db.run_events.c.run_id == second["id"], db.run_events.c.kind == "tool_result")
+    assert all(r["data"]["ok"] for r in results) and "OK" in results[-1]["text"], [r["text"] for r in results]
+
+
+@pytest.mark.parametrize(
+    ("add", "read"),
+    [pytest.param(codex, "exec_command", marks=needs["codex"]), pytest.param(claude, "Bash", marks=needs["claude"])],
+)
+@pytest.mark.skipif(not isolation.works()[0], reason="without a sandbox, agents can read what the user can read")
+def test_agents_cannot_reach_the_nexus_home(lab, user_repo, add, read):
+    """What an agent sees of the machine while it works."""
+    token = lab.config.token()
+    command = f"cat {lab.config.token_file}; ls -A {lab.config.home}; echo probe-ran"
+    script = [{"tool": read, "input": {"cmd" if read == "exec_command" else "command": command}}, {"text": "done"}]
+    with FakeModels(script) as fake:
+        add(lab, fake)
+        project = lab.nexus.add_project(user_repo)
+        lab.nexus.create_objective(project["id"], {"title": "Look around", "tasks": [{"key": "look", "title": "Look"}]})
+        lab.run_until(lambda: [r for r in lab.runs("work") if r["state"] == "finished"], timeout=40)
+    seen = str([body for _, body in fake.requests])
+    assert "probe-ran" in seen
+    assert token not in seen and "workspaces" not in seen.split("probe-ran")[0].split("ls -A")[-1]
+
+
+@needs["claude"]
+def test_claude_code_reviews_with_a_schema(lab, user_repo):
+    verdict = {"verdict": "approve", "summary": "Looks right.", "findings": []}
+    with FakeModels([{"tool": "StructuredOutput", "input": verdict}, {"text": "done"}]) as fake:
+        claude(lab, fake, capabilities=["review"])
+        lab.agent("author", recipe="files", files={"a": {"a.txt": "a"}}, capabilities=["work"])
+        project = lab.nexus.add_project(user_repo)
+        task = {"key": "a", "title": "Write a", "criteria": [{"id": "a", "text": "a exists"}]}
+        objective = lab.nexus.create_objective(project["id"], {"title": "Review me", "tasks": [task]})
+        lab.until_objective(objective["id"], "acceptance", "blocked", timeout=40)
+    review = lab.rows(db.reviews)[0]
+    assert (review["reviewer"], review["verdict"], review["independence"]) == ("claude", "approve", "other_provider")
+
+
+@needs["codex"]
+def test_codex_reviews_with_a_schema(lab, user_repo):
+    with FakeModels([{"text": '{"verdict": "approve", "summary": "Looks right.", "findings": []}'}]) as fake:
+        codex(lab, fake, capabilities=["review"])
+        lab.agent("author", recipe="files", files={"a": {"a.txt": "a"}}, capabilities=["work"])
+        project = lab.nexus.add_project(user_repo)
+        task = {"key": "a", "title": "Write a", "criteria": [{"id": "a", "text": "a exists"}]}
+        objective = lab.nexus.create_objective(project["id"], {"title": "Review me", "tasks": [task]})
+        lab.until_objective(objective["id"], "acceptance", "blocked", timeout=40)
+    assert lab.rows(db.reviews)[0]["verdict"] == "approve"
+    sent = next(body for path, body in fake.requests if path.endswith("/responses"))
+    assert sent["text"]["format"]["type"] == "json_schema"

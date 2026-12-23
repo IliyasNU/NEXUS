@@ -6,7 +6,9 @@ and report whether the CLI is usable. It never decides what happens to a task.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,62 +19,22 @@ from typing import Any, ClassVar
 from ..util import NexusError, clip
 
 # Everything else in the daemon's environment stays out of agent processes.
-SAFE_ENV = [
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "LANG",
-    "LANGUAGE",
-    "TERM",
-    "COLORTERM",
-    "TMPDIR",
-    "TZ",
-    "NVM_DIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_RUNTIME_DIR",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "WSL_DISTRO_NAME",
-    "WSL_INTEROP",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    "all_proxy",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "NODE_EXTRA_CA_CERTS",
-    "REQUESTS_CA_BUNDLE",
-    "CURL_CA_BUNDLE",
-    "PIP_CERT",
-    "GIT_SSL_CAINFO",
-]
+SAFE_ENV = """
+PATH HOME USER LOGNAME SHELL LANG LANGUAGE TERM COLORTERM TMPDIR TZ NVM_DIR CLAUDE_CONFIG_DIR CODEX_HOME
+XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+WSL_DISTRO_NAME WSL_INTEROP
+HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy
+SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS REQUESTS_CA_BUNDLE CURL_CA_BUNDLE PIP_CERT GIT_SSL_CAINFO
+""".split()
 
 # Any of these can move a CLI from the subscription to metered billing (ADR 0007).
 BILLING_ENV = frozenset(
-    [
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "OPENAI_API_KEY",
-        "CODEX_API_KEY",
-        "AZURE_OPENAI_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "GOOGLE_GENAI_USE_VERTEXAI",
-        "GOOGLE_GENAI_USE_ENTERPRISE",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "AGY_ADC_AUTH",
-    ]
+    """
+ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
+OPENAI_API_KEY CODEX_API_KEY AZURE_OPENAI_API_KEY
+GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GENAI_USE_VERTEXAI GOOGLE_GENAI_USE_ENTERPRISE GOOGLE_APPLICATION_CREDENTIALS
+AGY_ADC_AUTH
+""".split()
 )
 
 
@@ -98,7 +60,7 @@ class Capabilities:
     usage: bool = False
     quota: bool = False
     cost: bool = False  # reports costs and honours a limit; required for paid API pools
-    status: str = "experimental"  # verified | experimental | simulated | manual
+    status: str = "experimental"  # verified | contract-tested | experimental | simulated | manual
     note: str = ""
 
 
@@ -114,6 +76,7 @@ class Job:
     commands: list[str] = field(default_factory=list)  # shell command prefixes the agent may use
     billing: str = "subscription"
     budget_usd: float | None = None
+    isolated: bool = False  # the engine wraps the command in its own sandbox
 
 
 @dataclass
@@ -133,11 +96,12 @@ class Probe:
 
 class Adapter:
     name: ClassVar[str]
+    title: ClassVar[str]
     provider: ClassVar[str]
     executable: ClassVar[str] = ""
+    install_hint: ClassVar[str] = ""
+    login_hint: ClassVar[str] = ""
     capabilities: ClassVar[Capabilities]
-    state_paths: ClassVar[tuple[str, ...]] = ()
-    """Paths under the home directory the CLI must be able to write, for isolation."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = config or {}
@@ -156,6 +120,14 @@ class Adapter:
     def read_quota(self) -> list[dict[str, Any]] | None:
         """Quota windows, if the provider can report them without spending quota."""
         return None
+
+    def state_paths(self) -> list[str]:
+        """Where the CLI keeps its sign-in and state. Writable for it, invisible to other agents."""
+        return []
+
+    def config_paths(self) -> list[str]:
+        """The same, but the CLI may only read these."""
+        return []
 
     # -- shared ----------------------------------------------------------------------------
 
@@ -190,7 +162,11 @@ class Adapter:
             **options,
         )
 
-    def installed_version(self) -> Probe | None:
+    def plain(self, stream: str, line: str) -> list[Event]:
+        """Output that is not an event: worth keeping, but it decides nothing."""
+        return [Event("note", line)] if line.strip() else []
+
+    def installed_version(self) -> Probe:
         """A failed probe if the program is missing, otherwise one with the version."""
         if not shutil.which(self.program, path=self.environment("subscription")["PATH"]):
             return Probe("not_installed", detail=f"{self.program} was not found in PATH")
@@ -201,6 +177,31 @@ class Adapter:
         if out.returncode != 0:
             return Probe("error", detail=clip(out.stderr.strip(), 300))
         return Probe("ready", version=out.stdout.strip().splitlines()[0] if out.stdout.strip() else None)
+
+
+def json_line(line: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+_KINDS = {
+    "limit": r"(usage|session|weekly) limit|hit your [\w -]{1,40}limit|exhausted your|out of credits|credit balance"
+    r"|quota (exceeded|exhausted|reached)|insufficient_quota|RESOURCE_EXHAUSTED",
+    "auth": r"not (logged|signed) in|(log|sign) ?in again|/login|unauthori[sz]ed|authenticat|\b401\b",
+    "transient": r"overloaded|at capacity|high demand|timed? ?out|connection|stream disconnected|rate limit"
+    r"|try again|UNAVAILABLE|\b(429|5\d\d)\b",
+}
+
+
+def classify(message: str) -> Event:
+    """Sort an error text. Order matters: "usage limit, try again at 5pm" is a limit, not a hiccup."""
+    for kind, pattern in _KINDS.items():
+        if re.search(pattern, message, re.IGNORECASE):
+            return Event(kind, message)
+    return Event("error", message)
 
 
 def _path_without_nexus(path: str) -> str:
@@ -220,7 +221,9 @@ def fold(signals: dict[str, Any], event: Event, at: str) -> None:
         case "session":
             signals["session"] = event.data.get("id")
         case "message":
-            signals["last_message"] = clip(event.text, 4000)
+            # Some CLIs stream a message in pieces. Any other event in between starts a new one.
+            earlier = signals.get("last_message", "") if signals.get("streaming") else ""
+            signals["last_message"] = clip(earlier + event.text, 60_000, tail=True)
         case "todo":
             signals["todo"] = event.data.get("items", [])
         case "usage":
@@ -232,4 +235,6 @@ def fold(signals: dict[str, Any], event: Event, at: str) -> None:
         case "billing" | "auth" | "transient" | "error":
             signals[event.kind] = clip(event.text, 2000)
         case "final":
-            signals["final"] = {"ok": True, "text": clip(event.text, 20000), **event.data}
+            text = event.text or signals.get("last_message", "")
+            signals["final"] = {"ok": True, "text": clip(text, 60_000, tail=True), **event.data}
+    signals["streaming"] = event.kind == "message" and bool(event.data.get("delta"))

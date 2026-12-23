@@ -45,7 +45,7 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
-ignore = ["RUF001", "RUF002", "RUF003", "SIM108"]
+ignore = ["RUF001", "RUF002", "RUF003", "SIM108", "SIM905"]
 
 [tool.mypy]
 python_version = "3.12"

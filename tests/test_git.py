@@ -77,6 +77,23 @@ def test_snapshot_sees_deletions_and_repeated_edits(hub, tmp_path):
     assert [(c.path, c.status) for c in hub.changes(base, commit)] == [("README.md", "D"), ("f", "A")]
 
 
+def test_kept_paths_never_change(hub, tmp_path):
+    """Check files are placed in the workspace, but whatever happens to them there is not recorded."""
+    base = hub.resolve("refs/nexus/source/main")
+    workspace, index = tmp_path / "ws", tmp_path / "index"
+    hub.create_workspace(base, workspace)
+    (workspace / "README.md").write_text("changed")  # part of the project
+    (workspace / "checks").mkdir()
+    (workspace / "checks" / "[a]*.py").write_text("new")  # not part of it; a name full of pattern characters
+    (workspace / "checks" / "b.py").write_text("work")
+    kept = ["README.md", "checks/[a]*.py"]
+    tree = hub.snapshot(workspace, index, base, kept)
+    assert [(c.path, c.status) for c in hub.changes(base, tree)] == [("checks/b.py", "A")]
+    (workspace / "README.md").unlink()
+    tree, _ = hub.final_snapshot(workspace, index, base, kept)
+    assert [(c.path, c.status) for c in hub.changes(base, tree)] == [("checks/b.py", "A")]
+
+
 def test_files_of_nested_repositories_are_kept(hub, tmp_path):
     """Project generators run `git init`. Git would then store a pointer instead of the files."""
     base = hub.resolve("refs/nexus/source/main")

@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from .. import db, isolation
-from ..agents.base import Job, base_environment, fold
-from ..agents.registry import adapter_for
+from ..agents.base import Adapter, Job, base_environment, fold
+from ..agents.registry import ADAPTERS, adapter_for
 from ..db import Row, Tx
 from ..faults import fault
 from ..runner.rundir import RunDir, Spec
@@ -72,6 +72,9 @@ class Runs:
             except CannotLaunch as error:
                 self._finish(run, {"reason": "spawn_failed", "detail": str(error)})
                 return
+            except handoff.ChecksTampered as error:
+                self._finish(run, {"reason": "setup_failed", "detail": str(error)})
+                return
             if spec is None:
                 return  # an external agent takes it from here
             directory.prepare(spec, stdin)
@@ -98,11 +101,11 @@ class Runs:
             task = tx.maybe(db.tasks, run["task_id"])
         hub = self.nexus.hub(project["id"])
         workspace = self.config.workspaces / run["id"]
-        assets = self.nexus.assets(objective["id"])
         tree = None  # the files of the start commit, unless other work has to be merged first
         if run["kind"] == "work" and task and task["merge_parent"]:
             tree = hub.merge(run["start_commit"], task["merge_parent"]).tree
         hub.create_workspace(run["start_commit"], workspace, tree)
+        handoff.place_check_files(workspace, self.nexus.assets(objective["id"]), objective["protected"])
 
         schema = None
         if run["kind"] == "plan":
@@ -116,7 +119,7 @@ class Runs:
                 brief, schema = prompts.review(context, diff), prompts.REVIEW_SCHEMA
             else:
                 brief = handoff.render(context, sorted(objective["protected"]))
-        handoff.write_private_files(workspace, context, brief, assets)
+        handoff.write_private_files(workspace, context, brief)
         with self.store.write() as tx:
             values: dict[str, Any] = {"workspace": str(workspace)}
             if run["executor"] == "external":
@@ -133,15 +136,17 @@ class Runs:
             run_dir=directory.path,
             prompt=brief,
             schema=schema,
-            commands=project["settings"].get("commands", []),
+            # The task's checks run in any case, so the agent may try them as well.
+            commands=[*project["settings"].get("commands", []), *(c["run"] for c in (task or {}).get("checks", []))],
             billing=pool["billing"],
             budget_usd=pool["authorized_usd"] - pool["spent_usd"] if pool["billing"] == "api" else None,
+            isolated=isolation.enabled(self.config.isolation),
         )
         try:
             launch = adapter.launch(job)
         except NexusError as error:
             raise CannotLaunch(str(error)) from error
-        wrap = self._sandbox(workspace, [*adapter.state_paths, *agent["config"].get("writable", [])])
+        wrap = self._sandbox(workspace, adapter)
         setup = project["settings"].get("setup", []) if run["kind"] == "work" else []
         spec = Spec(
             run_id=run["id"],
@@ -207,7 +212,7 @@ class Runs:
             "checks": checks,
             "env": environment,
             # The checks execute code written by agents, so they get the same sandbox.
-            "wrap": self._sandbox(tree, []),
+            "wrap": self._sandbox(tree),
             "result": str(directory.path / "result.json"),
         }
         write_json(directory.path / "job.json", job)
@@ -215,10 +220,15 @@ class Runs:
         argv = [sys.executable, "-I", verify_worker.__file__, str(directory.path / "job.json")]
         return Spec(run["id"], argv, str(directory.path), environment, timeout=total)
 
-    def _sandbox(self, workspace: Path, state_paths: list[str]) -> list[str]:
+    def _sandbox(self, workspace: Path, adapter: Adapter | None = None) -> list[str]:
         if not isolation.enabled(self.config.isolation):
             return []
-        return isolation.prefix(home=self.config.home, writable=[workspace], state_paths=state_paths)
+        own = [*adapter.state_paths(), *adapter.config.get("writable", [])] if adapter else []
+        visible = {*own, *(adapter.config_paths() if adapter else [])}
+        private = {path for cls in ADAPTERS.values() for path in (*cls().state_paths(), *cls().config_paths())}
+        return isolation.prefix(
+            home=self.config.home, writable=[workspace], state_paths=own, hidden=sorted(private - visible)
+        )
 
     def _lease(self, agent: Row) -> str | None:
         # A person has no deadline. A program that stops reporting has probably gone away.
@@ -323,17 +333,19 @@ class Runs:
         hub = self.nexus.hub(run["project_id"])
         directory = self.directory(run).path
         directory.mkdir(parents=True, exist_ok=True)
+        with self.store.read() as tx:
+            task = tx.get(db.tasks, run["task_id"])
+            protected = list(tx.get(db.objectives, run["objective_id"])["protected"])
         absorbed: list[str] = []
         if reason == "interval":
             try:
-                tree = hub.snapshot(workspace, directory / "snapshot.index", run["start_commit"])
+                tree = hub.snapshot(workspace, directory / "snapshot.index", run["start_commit"], protected)
             except NexusError:
                 return  # the agent is changing files right now; the next round will succeed
         else:
-            tree, absorbed = hub.final_snapshot(workspace, directory / "snapshot.index", run["start_commit"])
+            tree, absorbed = hub.final_snapshot(workspace, directory / "snapshot.index", run["start_commit"], protected)
         c = db.checkpoints.c
         with self.store.read() as tx:
-            task = tx.get(db.tasks, run["task_id"])
             earlier = tx.find(db.checkpoints, c.run_id == run["id"], order=c.seq.desc(), limit=1)
         parent = earlier[0]["commit_sha"] if earlier else run["start_commit"]
         parents = [parent, *([task["merge_parent"]] if task["merge_parent"] else [])]

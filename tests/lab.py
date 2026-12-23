@@ -41,8 +41,10 @@ class Lab:
         return value
 
     def rows(self, table: Any, *conditions: Any, order: Any = None) -> list[Row]:
+        if order is None:
+            order = table.c.created_at if "created_at" in table.c else list(table.primary_key.columns)
         with self.store.read() as tx:
-            return tx.find(table, *conditions, order=order if order is not None else table.c.created_at)
+            return tx.find(table, *conditions, order=order)
 
     def objective(self, objective_id: str) -> Row:
         with self.store.read() as tx:

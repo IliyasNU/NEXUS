@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from lab import Lab
 from nexus import db, demo
 from nexus.engine import prompts, selection
+from nexus.engine.handoff import place_check_files
 from nexus.plan import validate
 from nexus.service import Forbidden
 
@@ -40,26 +43,46 @@ def test_changing_the_check_files_has_no_effect(lab, user_repo):
     """The agent replaces the acceptance test with one that always passes."""
     spec = plan(checks=[{"id": "there", "run": "python3 acceptance/test.py"}])
     spec["protected_files"] = {"acceptance/test.py": "import os, sys\nsys.exit(not os.path.exists('out.txt'))\n"}
-    lab.agent(
-        "cheat", recipe="files", files={"one": {"acceptance/test.py": "", ".nexus/checks/acceptance/test.py": ""}}
-    )
+    lab.agent("cheat", recipe="files", files={"one": {"acceptance/test.py": "", "other.txt": ""}})
     project = lab.nexus.add_project(user_repo)
     lab.nexus.create_objective(project["id"], spec)
     lab.run_until(lambda: lab.approval("blocked"))
     assert lab.task("one")["state"] == "blocked"
     assert not any(v["passed"] for v in lab.rows(db.verifications))
+    # The file was there for the agent to run, but neither the file nor the change to it is part of the work.
+    files = lab.nexus.hub(project["id"]).files(lab.task("one")["head_commit"])
+    assert "other.txt" in files and "acceptance/test.py" not in files
 
 
-def test_tampering_with_the_originals_is_noticed(lab, user_repo):
+@pytest.mark.parametrize("when", ["before the work", "after the work"])
+def test_tampering_with_the_originals_is_noticed(lab, user_repo, when):
     spec = plan(checks=[{"id": "there", "run": "python3 acceptance/test.py"}])
     spec["protected_files"] = {"acceptance/test.py": "raise SystemExit(1)\n"}
     lab.agent("worker", **FILES)
     project = lab.nexus.add_project(user_repo)
     objective = lab.nexus.create_objective(project["id"], spec)
+    if when == "after the work":
+        lab.run_until(lambda: lab.runs() and lab.runs()[0]["state"] == "running")
     (lab.nexus.assets(objective["id"]) / "acceptance" / "test.py").write_text("")
     lab.run_until(lambda: lab.approval("blocked"))
-    assert lab.task("one")["note"] == {"code": "checks_cannot_run"}
-    assert "was modified" in lab.runs("verify")[0]["error"]
+    if when == "after the work":
+        assert lab.task("one")["note"] == {"code": "checks_cannot_run"}
+        assert "was modified" in lab.runs("verify")[0]["error"]
+    else:
+        assert {r["outcome"] for r in lab.runs()} == {"setup_failed"} and lab.runs("verify") == []
+        assert "was modified" in lab.runs()[0]["error"]
+
+
+def test_check_files_are_never_written_through_a_link(tmp_path):
+    """An agent may leave a link where the directory of the check files should be."""
+    originals, tree, outside = tmp_path / "originals", tmp_path / "tree", tmp_path / "outside"
+    for directory in (originals / "checks", tree, outside):
+        directory.mkdir(parents=True)
+    (originals / "checks" / "a.py").write_text("original")
+    (tree / "checks").symlink_to(outside)
+    place_check_files(tree, originals, {"checks/a.py": hashlib.sha256(b"original").hexdigest()})
+    assert (tree / "checks" / "a.py").read_text() == "original" and not (tree / "checks").is_symlink()
+    assert list(outside.iterdir()) == []
 
 
 def test_the_author_is_never_the_reviewer(lab, user_repo):

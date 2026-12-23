@@ -11,6 +11,7 @@ from .base import Adapter, Capabilities, Event, Job, Launch, Probe
 
 class MockAdapter(Adapter):
     name = "mock"
+    title = "Simulated agent"
     provider = "simulated"
     capabilities = Capabilities(
         automated=True, structured_output=True, usage=True, quota=True, cost=True, status="simulated",

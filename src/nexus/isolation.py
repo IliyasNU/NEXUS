@@ -1,8 +1,12 @@
 """Optional OS-level isolation with bubblewrap (ADR 0005).
 
-Inside, the whole file system is read-only except the workspace, a private /tmp and the paths
-the CLI needs for its own state. The NEXUS home, with its token and database, is not visible.
-The network stays available, because agents have to reach their provider.
+Inside, everything is read-only except the workspace, a private /tmp, package caches and the
+CLI's own state. Not visible at all: the NEXUS home with its token and database, common
+credential stores, the sign-in data of other agents, and the sockets below /run and /mnt that
+lead out of the sandbox (Docker, D-Bus, systemd, Windows interop).
+
+The network stays available, because agents have to reach their provider. This keeps mistakes
+and curiosity in check. It is not a cage for hostile software.
 """
 
 from __future__ import annotations
@@ -16,6 +20,11 @@ from .util import NexusError
 
 # Package manager caches: without them every install starts from zero or fails.
 CACHES = ("~/.cache", "~/.npm")
+SECRETS = """
+~/.ssh ~/.gnupg ~/.aws ~/.azure ~/.kube ~/.docker ~/.config/gcloud ~/.config/gh ~/.git-credentials ~/.netrc
+~/.npmrc ~/.pypirc ~/.password-store ~/.local/share/keyrings ~/.mozilla ~/.config/google-chrome ~/.config/chromium
+""".split()
+SOCKETS = ("/run", "/mnt")
 
 
 @functools.cache
@@ -37,12 +46,23 @@ def enabled(mode: str) -> bool:
     return ok
 
 
-def prefix(*, home: Path, writable: list[Path], state_paths: list[str]) -> list[str]:
-    """Command prefix that runs a program in the sandbox."""
+def prefix(*, home: Path, writable: list[Path], state_paths: list[str], hidden: list[str] | None = None) -> list[str]:
+    """Command prefix that runs a program in the sandbox. Later rules win over earlier ones."""
     args = ["bwrap", "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     args += ["--tmpfs", "/tmp"]
+    empty = home / ".empty"
+    empty.touch()
+    for raw in (*SOCKETS, *SECRETS, *(hidden or [])):
+        path = Path(raw).expanduser().resolve()
+        if path.is_dir():
+            args += ["--tmpfs", str(path)]
+        elif path.exists():
+            args += ["--ro-bind", str(empty), str(path)]
+    resolver = Path("/etc/resolv.conf").resolve()
+    if resolver.exists() and str(resolver).startswith(SOCKETS):  # so on WSL and with systemd-resolved
+        args += ["--ro-bind", str(resolver), str(resolver)]
     for raw in (*CACHES, *state_paths):
-        path = Path(raw).expanduser()
+        path = Path(raw).expanduser().resolve()
         if path.exists():
             args += ["--bind", str(path), str(path)]
     args += ["--tmpfs", str(home)]

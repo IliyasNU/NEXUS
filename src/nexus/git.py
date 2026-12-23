@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -183,9 +184,12 @@ class Hub:
         finally:
             index.unlink(missing_ok=True)
 
-    def snapshot(self, workspace: Path, index: Path, start: str, lenient: bool = False) -> str:
+    def snapshot(
+        self, workspace: Path, index: Path, start: str, keep: Collection[str] = (), lenient: bool = False
+    ) -> str:
         """Store the current files of `workspace` in the hub and return the tree id.
 
+        Paths in `keep` stay as they are in `start`, whatever the workspace contains there.
         `index` speeds up the next snapshot. `lenient` skips unreadable files instead of failing.
         """
         # Only the daemon uses this index, so a lock can only be left over from a power failure.
@@ -194,10 +198,14 @@ class Hub:
         if not index.exists():
             self._git("read-tree", start, env=env)
         flags, ok = (["--ignore-errors"], (0, 1)) if lenient else ([], (0,))
-        git("add", "-A", *flags, ".", cwd=workspace, ok=ok, env=env)
+        paths = "\0".join([".", *(f":(exclude,top,literal){path}" for path in keep)])
+        flags += ["--pathspec-from-file=-", "--pathspec-file-nul"]
+        git("add", "-A", *flags, cwd=workspace, ok=ok, env=env, data=paths.encode())
         return self._git("write-tree", env=env).strip()
 
-    def final_snapshot(self, workspace: Path, index: Path, start: str) -> tuple[str, list[str]]:
+    def final_snapshot(
+        self, workspace: Path, index: Path, start: str, keep: Collection[str] = ()
+    ) -> tuple[str, list[str]]:
         """The last snapshot of a workspace: nobody is writing any more, and nothing may be missed.
 
         Returns the tree and the nested repositories whose files were included.
@@ -205,9 +213,9 @@ class Hub:
         absorbed = self._absorb_nested_repos(workspace, start)
         index.unlink(missing_ok=True)  # earlier snapshots may have recorded such a repository as a pointer
         try:
-            return self.snapshot(workspace, index, start), absorbed
+            return self.snapshot(workspace, index, start, keep), absorbed
         except GitError:
-            return self.snapshot(workspace, index, start, lenient=True), absorbed
+            return self.snapshot(workspace, index, start, keep, lenient=True), absorbed
 
     def _absorb_nested_repos(self, workspace: Path, start: str) -> list[str]:
         """Turn repositories that an agent created inside its workspace into plain directories.
