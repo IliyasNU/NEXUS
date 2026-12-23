@@ -113,6 +113,7 @@ def test_from_project_to_accepted_result(api, lab, user_repo):
     names = {r["id"]: r["agent_id"] for r in objective["runs"]}
     assert [(names[h["from_run_id"]], names[h["to_run_id"]]) for h in objective["handoffs"]] == [("alpha", "beta")]
     assert {u["agent_id"]: u["simulated"] for u in objective["usage"]}["beta"]  # never shown as real numbers
+    assert api.get("/api/usage").json() == objective["usage"] and api.get("/api/usage?days=0").status_code == 422
     report = api.get(f"/api/objectives/{objective_id}/report")
     assert report.headers["content-type"].startswith("text/markdown") and "alpha → beta" in report.text
     detail = api.get(f"/api/tasks/{task['id']}").json()

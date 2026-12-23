@@ -193,6 +193,7 @@ test("shared memory can be corrected", async ({ page }) => {
 
 test("agents and resources can be set up", async ({ page }) => {
   await nav(page, "Агенты и ресурсы").click();
+  await expect(page.getByRole("row", { name: /beta 1 .*имитация/ })).toBeVisible(); // what it used this week
   const beta = page.locator('[data-agent="beta"]');
   await beta.getByLabel("Приоритет").fill("7");
   await beta.getByLabel("Приоритет").press("Enter");

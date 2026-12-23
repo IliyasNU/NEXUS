@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { Fragment, type ReactNode, useState } from "react";
 import { send, useAction } from "@/lib/api";
-import { dayOf, fullTime, money, percent, timeOf, upper } from "@/lib/format";
+import { compact, count, dayOf, fullTime, money, percent, timeOf, upper } from "@/lib/format";
 import { label } from "@/lib/text";
-import type { ActiveRun, Approval, HistoryEvent, ObjectiveSummary, Pool, Run } from "@/lib/types";
+import type { ActiveRun, AgentUsage, Approval, HistoryEvent, ObjectiveSummary, Pool, Run } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "./blocks.module.css";
 import { DiffDialog } from "./Diff";
@@ -155,6 +155,46 @@ export function Approvals({ list, pools, place = "list" }: { list: Approval[]; p
 }
 
 /** How far the tasks of an objective are, as one bar and in words. */
+/** What agents used, as far as their programs report it. */
+export function UsageTable({ rows }: { rows: AgentUsage[] }) {
+  const priced = rows.some((u) => u.cost_usd !== null);
+  const tokens = (u: AgentUsage) => {
+    const total = u.input_tokens + u.output_tokens;
+    return total ? compact(total) : u.unreported ? t.common.unknown : "";
+  };
+  return (
+    <>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>{t.usage.agent}</th>
+            <th className="right">{t.usage.runs}</th>
+            <th className="right">{t.usage.tokens}</th>
+            {priced && <th className="right">{t.usage.cost}</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((u) => (
+            <tr key={u.agent_id}>
+              <td>{u.agent_id}</td>
+              <td className="right num">{u.runs}</td>
+              <td
+                className="right num"
+                title={t.run.tokenDetail(count(u.input_tokens), count(u.cached_tokens), count(u.output_tokens))}
+              >
+                {tokens(u)}
+                {u.simulated && ` (${t.common.simulated})`}
+              </td>
+              {priced && <td className="right num">{u.cost_usd === null ? "" : money(u.cost_usd)}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {priced && <p className="hint">{t.usage.note}</p>}
+    </>
+  );
+}
+
 export function TaskProgress({ counts }: { counts: Record<string, number> }) {
   const sum = (...states: string[]) => states.reduce((n, state) => n + (counts[state] ?? 0), 0);
   const parts = {

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
-import { Approvals } from "@/components/blocks";
+import { Approvals, UsageTable } from "@/components/blocks";
 import { DiffDialog } from "@/components/Diff";
 import { TaskGraph, TaskList } from "@/components/Graph";
 import { RelayTimeline, RunTable } from "@/components/Relay";
@@ -11,9 +11,8 @@ import { useOverview } from "@/components/Shell";
 import { TaskPanel } from "@/components/TaskPanel";
 import { ActionButton, Empty, Pending, Section, StateBadge, StateIcon, Switch, Time } from "@/components/ui";
 import { send, useApi } from "@/lib/api";
-import { compact, count, money } from "@/lib/format";
 import { label } from "@/lib/text";
-import type { AgentUsage, Objective } from "@/lib/types";
+import type { Objective } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "../pages.module.css";
 
@@ -140,8 +139,6 @@ export default function ObjectivePage() {
 
 function About({ objective }: { objective: Objective }) {
   const final = objective.final_check;
-  const used = (u: AgentUsage) => u.input_tokens + u.output_tokens;
-  const priced = objective.usage.some((u) => u.cost_usd !== null);
   return (
     <aside className="stack" style={{ gap: 24 }}>
       <Section title={t.objective.about}>
@@ -187,33 +184,8 @@ function About({ objective }: { objective: Objective }) {
         </Section>
       )}
       {objective.usage.length > 0 && (
-        <Section title={t.objective.usage} help={priced ? t.objective.usageNote : undefined}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>{t.run.agent}</th>
-                <th className="right">{t.objective.runsCount}</th>
-                <th className="right">{t.objective.tokens}</th>
-                {priced && <th className="right">{t.objective.cost}</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {objective.usage.map((u) => (
-                <tr key={u.agent_id}>
-                  <td>{u.agent_id}</td>
-                  <td className="right num">{u.runs}</td>
-                  <td
-                    className="right num"
-                    title={t.run.tokenDetail(count(u.input_tokens), count(u.cached_tokens), count(u.output_tokens))}
-                  >
-                    {used(u) ? compact(used(u)) : u.unreported ? t.common.unknown : ""}
-                    {u.simulated && ` (${t.common.simulated})`}
-                  </td>
-                  {priced && <td className="right num">{u.cost_usd === null ? "" : money(u.cost_usd)}</td>}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <Section title={t.usage.title}>
+          <UsageTable rows={objective.usage} />
         </Section>
       )}
       {objective.tasks.length > 0 && <p className="hint">{t.objective.selectTask}</p>}

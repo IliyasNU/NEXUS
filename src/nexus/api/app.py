@@ -25,7 +25,7 @@ from ..engine.engine import daemon_running
 from ..plan import parse_yaml
 from ..report import objective_report
 from ..service import Forbidden, Nexus
-from ..util import Conflict, NexusError, NotFound
+from ..util import Conflict, NexusError, NotFound, in_seconds
 from .security import COOKIE, Gate
 
 STREAM_INTERVAL = 0.4
@@ -297,9 +297,9 @@ def _reading(nexus: Nexus) -> APIRouter:
             return queries.events(tx, before, after, limit, **references)
 
     @api.get("/usage")
-    def usage(project_id: str | None = None) -> list[dict[str, Any]]:
+    def usage(days: int = Query(7, ge=1, le=366)) -> list[dict[str, Any]]:
         with store.read() as tx:
-            return queries.usage(tx, *([db.runs.c.project_id == project_id] if project_id else []))
+            return queries.usage(tx, db.runs.c.created_at > in_seconds(-86400 * days))
 
     @api.get("/adapters")
     def adapters() -> list[dict[str, Any]]:

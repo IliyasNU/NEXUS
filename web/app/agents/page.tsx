@@ -2,13 +2,13 @@
 
 import { Plus } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
-import { PoolStatus } from "@/components/blocks";
+import { PoolStatus, UsageTable } from "@/components/blocks";
 import { useOverview } from "@/components/Shell";
 import { ActionButton, CopyButton, Dialog, Empty, ErrorNote, Field, Pending, Section, StateIcon, Time, Toggle } from "@/components/ui";
 import { send, useAction, useApi } from "@/lib/api";
 import { percent } from "@/lib/format";
 import { adapterTitle, codes, label } from "@/lib/text";
-import type { AdapterInfo, Agent, Pool, State } from "@/lib/types";
+import type { AdapterInfo, Agent, AgentUsage, Pool, State } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "../pages.module.css";
 
@@ -18,6 +18,7 @@ const words = t.agents;
 export default function AgentsPage() {
   const { data: state } = useOverview();
   const { data: adapters, error, mutate } = useApi<AdapterInfo[]>("/api/adapters");
+  const usage = useApi<AgentUsage[]>("/api/usage?days=7");
   const [dialog, setDialog] = useState<"agent" | "pool">();
   const [found, setFound] = useState<number>();
   if (!state) return null;
@@ -74,6 +75,16 @@ export default function AgentsPage() {
             <AgentRow key={agent.id} agent={agent} pool={state.pools.find((p) => p.id === agent.pool_id)} />
           ))}
         </ul>
+      </Section>
+
+      <Section title={t.usage.week}>
+        {usage.data ? (
+          <div style={{ maxWidth: 640 }}>
+            {usage.data.length ? <UsageTable rows={usage.data} /> : <Empty>{t.usage.none}</Empty>}
+          </div>
+        ) : (
+          <Pending error={usage.error} />
+        )}
       </Section>
 
       <Section title={words.adapters} help={words.adaptersHelp}>
