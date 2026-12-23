@@ -138,7 +138,7 @@ class Adapter:
     def environment(self, billing: str) -> dict[str, str]:
         env = {k: v for k in SAFE_ENV if (v := os.environ.get(k))}
         env.update({k: v for k, v in os.environ.items() if k.startswith("LC_")})
-        env["PATH"] = _path_without_nexus(env.get("PATH", os.defpath))
+        env["PATH"] = _clean_path(env.get("PATH", os.defpath))
         wanted = {name: os.environ.get(name) for name in self.config.get("env_passthrough", [])}
         wanted.update(self.config.get("env", {}))
         if billing != "api" and (refused := BILLING_ENV & set(wanted)):
@@ -205,10 +205,15 @@ def classify(message: str) -> Event:
     return Event("error", message)
 
 
-def _path_without_nexus(path: str) -> str:
-    """Projects must use their own Python, not the environment NEXUS happens to run in."""
+def _clean_path(path: str) -> str:
+    """Without the environment NEXUS happens to run in, because projects must use their own Python.
+
+    And without the Windows directories that WSL adds: npm on Windows installs `codex` as a script that is
+    found from Linux but cannot work there.
+    """
     own = {str(Path(sys.prefix) / "bin")} if sys.prefix != sys.base_prefix else set()
-    return os.pathsep.join(p for p in path.split(os.pathsep) if p and p not in own)
+    parts = (p for p in path.split(os.pathsep) if p and p not in own)
+    return os.pathsep.join(p for p in parts if not re.match(r"/mnt/[a-z]/", p))
 
 
 def base_environment() -> dict[str, str]:

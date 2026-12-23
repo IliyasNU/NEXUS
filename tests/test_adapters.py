@@ -192,6 +192,12 @@ def test_unexpected_output_is_survived(name, line):
         ADAPTERS[name]().parse(stream, line)
 
 
+def test_windows_programs_are_not_mistaken_for_installed_ones(monkeypatch):
+    """WSL appends the Windows PATH, and a `codex` that npm installed on Windows cannot run in Linux."""
+    monkeypatch.setenv("PATH", "/usr/bin:/mnt/c/Users/me/AppData/Roaming/npm:/mnt/data/bin:/bin")
+    assert Codex().environment("subscription")["PATH"] == "/usr/bin:/mnt/data/bin:/bin"
+
+
 @pytest.mark.parametrize(
     ("message", "kind"),
     [
