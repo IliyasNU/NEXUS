@@ -156,3 +156,17 @@ def test_the_mcp_server_does_not_read_through_a_link_for_its_client(tmp_path, da
     failed, answer = call(lab, "get_brief", run_id=run["id"])
 
     assert failed and lab.config.token() not in answer
+
+
+def test_no_agent_can_be_named_like_the_user(tmp_path, database_url, user_repo):
+    """An agent's id is recorded as the author of what it does. `human` there skips the plan approval."""
+    lab = Lab(tmp_path / "home", database_url)
+    lab.nexus.add_pool("cursor", "cursor", "Cursor plan")
+    project = lab.nexus.add_project(user_repo)
+    try:
+        lab.nexus.add_agent("human", "mcp", "cursor", capabilities=["work"])
+    except NexusError:
+        return
+    spec = {"title": "Proposal", "tasks": [TASK]}
+    found = lab.nexus.create_objective(project["id"], spec, "agent:human")
+    assert found["state"] == "plan_review"
