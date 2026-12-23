@@ -1,0 +1,713 @@
+"""The command line. Commands write to the database; a running `nexus serve` carries them out."""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import webbrowser
+from collections.abc import Callable, Iterable
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
+
+from . import __version__, config, db, isolation, messages, queries, report
+from .db import Row, Tx
+from .engine.engine import daemon_running
+from .messages import label
+from .plan import load_file
+from .service import Nexus
+from .util import NexusError, NotFound
+
+
+class Commands(typer.core.TyperGroup):
+    """Shows refusals as one line instead of a traceback."""
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            return super().invoke(ctx)
+        except NexusError as error:
+            errors.print(f"[red]Ошибка:[/red] {escape(messages.error(error))}")
+            raise typer.Exit(1) from error
+
+
+def group(text: str) -> typer.Typer:
+    return typer.Typer(help=text, no_args_is_help=True)
+
+
+console, errors = Console(), Console(stderr=True)
+app = typer.Typer(
+    help="NEXUS передаёт работу между независимыми ИИ-агентами так, чтобы ничего не терялось.",
+    no_args_is_help=True, cls=Commands, pretty_exceptions_enable=False, add_completion=False,
+)  # fmt: skip
+projects = group("Проекты: репозитории, с которыми работает NEXUS.")
+agents = group("Агенты: программы, которым NEXUS поручает работу.")
+pools = group("Ресурсы: лимиты подписок и разрешённые траты.")
+memory = group("Память проекта: решения и ограничения, которые видят все агенты.")
+manual = group("Ручная передача: ChatGPT dots, Claude Duet или человек.")
+for name, sub in (("project", projects), ("agent", agents), ("pool", pools), ("memory", memory), ("manual", manual)):
+    app.add_typer(sub, name=name)
+
+Id = Annotated[str, typer.Argument(metavar="ID", help="Номер или его начало, например obj_1a2b")]
+Comment = Annotated[str, typer.Option("--message", "-m", help="Комментарий")]
+
+
+def nexus() -> Nexus:
+    return Nexus(config.load())
+
+
+def remind_daemon(app_: Nexus) -> None:
+    if not daemon_running(app_.config.home):
+        console.print("[yellow]NEXUS не запущен: работа начнётся после `nexus serve`.[/yellow]")
+
+
+KINDS = {"obj": db.objectives, "tsk": db.tasks, "run": db.runs, "apr": db.approvals, "hnd": db.handoffs,
+         "prj": db.projects, "mem": db.memory, "chk": db.checkpoints}  # fmt: skip
+
+
+def resolve(tx: Tx, given: str) -> tuple[str, Row]:
+    """Find an object by its id or the beginning of it."""
+    kind = given.partition("_")[0]
+    table = KINDS.get(kind)
+    if table is None:
+        raise NotFound("There is no {what} with id {id}", what="objective", id=given)
+    found = tx.find(table, table.c.id.startswith(given, autoescape=True), limit=2)
+    if len(found) != 1:
+        raise NotFound("{id} does not name exactly one object", id=given)
+    return kind, found[0]
+
+
+def project_by_name(tx: Tx, given: str) -> Row:
+    p = db.projects.c
+    path = str(Path(given).expanduser().resolve())
+    found = tx.find(db.projects, (p.id == given) | (p.name == given) | (p.repo_path == path))
+    if not found:
+        raise NotFound("There is no {what} with id {id}", what="project", id=given)
+    return found[0]
+
+
+def show(title: str, columns: Iterable[str], rows: Iterable[Iterable[Any]]) -> None:
+    table = Table(title=title, title_justify="left", header_style="bold")
+    for column in columns:
+        table.add_column(column)
+    for row in rows:
+        table.add_row(*(escape("" if cell is None else str(cell)) for cell in row))
+    console.print(table if table.row_count else f"[bold]{title}[/bold]: пока пусто")
+
+
+# -- running -----------------------------------------------------------------------------------------
+
+
+@app.command()
+def serve(
+    port: Annotated[int | None, typer.Option(help="Порт")] = None,
+    host: Annotated[
+        str | None, typer.Option(help="Адрес. Менять не нужно, пока вы работаете на этом компьютере")
+    ] = None,
+    open_browser: Annotated[bool, typer.Option("--open", help="Открыть интерфейс в браузере")] = False,
+) -> None:
+    """Запустить NEXUS: движок, API и интерфейс."""
+    from . import daemon
+
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    found = Nexus(config.load(host=host, port=port))
+    link = login_url(found)
+    console.print(f"NEXUS {__version__}. Интерфейс: [link={link}]{link}[/link]", soft_wrap=True)
+    console.print(
+        "[dim]Ссылка содержит ключ доступа, не пересылайте её. Остановить: Ctrl+C. Агенты продолжат работу.[/dim]"
+    )
+    if open_browser:
+        webbrowser.open(link)
+    daemon.serve(found, found.config.host, found.config.port)
+
+
+def login_url(found: Nexus) -> str:
+    host = found.config.host if found.config.host not in ("127.0.0.1", "0.0.0.0", "::") else "localhost"
+    return f"http://{host}:{found.config.port}/#token={found.config.token()}"  # the part after # is never sent
+
+
+@app.command()
+def link() -> None:
+    """Показать ссылку для входа в интерфейс."""
+    print(login_url(nexus()))
+
+
+@app.command(hidden=True)
+def engine() -> None:
+    from . import daemon
+
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    daemon.run_engine_only(nexus())
+
+
+@app.command()
+def demo(
+    agent: Annotated[
+        list[str] | None, typer.Option("--agent", help="Настоящие агенты, два: claude-code, codex, antigravity")
+    ] = None,
+    model: Annotated[list[str] | None, typer.Option("--model", help="Модель, например claude-code=haiku")] = None,
+    directory: Annotated[Path | None, typer.Option("--dir", help="Где создать учебный проект")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Не спрашивать")] = False,
+) -> None:
+    """Показать главное: один агент начинает проект, NEXUS падает, лимит кончается, другой агент заканчивает."""
+    from .demo.scenario import Scenario
+
+    chosen = agent or []
+    if chosen:
+        if len(chosen) < 2:
+            raise typer.BadParameter("нужны хотя бы два агента: первый начинает, второй заканчивает")
+        console.print(
+            f"Будут работать настоящие агенты: {', '.join(chosen)}. Это потратит часть лимита ваших подписок."
+        )
+        if not yes and not typer.confirm("Продолжить?"):
+            raise typer.Exit()
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "nexus"
+    cache.mkdir(parents=True, exist_ok=True)
+    root = directory or Path(tempfile.mkdtemp(prefix=f"demo-{datetime.now():%m%d-%H%M}-", dir=cache))
+    models = dict(item.split("=", 1) for item in model or [] if "=" in item)
+    ok = Scenario(console, root.resolve(), chosen, models).run(timeout=1800 if chosen else 120)
+    raise typer.Exit(0 if ok else 1)
+
+
+@app.command()
+def doctor() -> None:
+    """Проверить, всё ли готово к работе на этом компьютере."""
+    home = config.load()
+    problems = 0
+
+    def line(ok: bool | None, what: str, detail: str = "") -> None:
+        nonlocal problems
+        problems += ok is False
+        mark = {True: "[green]✓[/green]", False: "[red]✗[/red]", None: "[yellow]![/yellow]"}[ok]
+        console.print(f"{mark} {what}" + (f"  [dim]{escape(detail)}[/dim]" if detail else ""))
+
+    git = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False).stdout.split()
+    version = tuple(int(x) for x in git[2].split(".")[:2]) if len(git) > 2 else (0, 0)
+    line(version >= (2, 38), "git 2.38 или новее", " ".join(git[2:3]) or "не найден")
+    line(sys.version_info >= (3, 12), "Python 3.12 или новее", sys.version.split()[0])
+    on_windows_disk = str(home.home).startswith("/mnt/")
+    line(not on_windows_disk, "Служебный каталог на диске Linux", str(home.home))
+    if on_windows_disk:
+        console.print("   Перенесите его: на дисках Windows не работают блокировки файлов. Задайте NEXUS_HOME=~/.nexus")
+    works, why = isolation.works()
+    line(True if works else None, "Изоляция агентов (bubblewrap)", why or "работает")
+    try:
+        found = Nexus(home)
+        line(True, "База данных", "SQLite" if found.store.sqlite else "PostgreSQL")
+    except Exception as error:
+        line(False, "База данных", str(error))
+    line(
+        True if daemon_running(home.home) else None, "NEXUS запущен", "" if daemon_running(home.home) else "nexus serve"
+    )
+    line(True if shutil.which("node") else None, "Node.js для сборки интерфейса", shutil.which("node") or "не найден")
+    for adapter in queries.adapters():
+        if adapter["automated"] and adapter["name"] != "mock":
+            state = adapter["probe"]["status"]
+            hint = {"not_installed": adapter["install_hint"], "not_signed_in": adapter["login_hint"]}.get(state, "")
+            detail = " · ".join(x for x in (label("probe", state), adapter["probe"]["version"], hint) if x)
+            line(True if state == "ready" else None, adapter["title"], detail)
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        if os.environ.get(name):
+            line(None, f"Задана переменная {name}", "NEXUS не передаёт её агентам, чтобы не включилась платная оплата")
+    raise typer.Exit(1 if problems else 0)
+
+
+# -- objectives --------------------------------------------------------------------------------------
+
+
+@app.command()
+def submit(
+    project: Annotated[str, typer.Argument(metavar="PROJECT", help="Имя проекта или путь к репозиторию")],
+    plan: Annotated[Path | None, typer.Argument(metavar="[PLAN.yaml]", help="Готовый план")] = None,
+    title: Annotated[str, typer.Option("--title", "-t", help="Что нужно получить")] = "",
+    text: Annotated[str, typer.Option("--text", help="Подробное описание")] = "",
+    check: Annotated[list[str] | None, typer.Option("--check", help="Команда, которая должна пройти в конце")] = None,
+    autonomy: Annotated[str, typer.Option(help="manual, supervised или autonomous")] = "supervised",
+) -> None:
+    """Поставить цель. Без плана его составит агент."""
+    found = nexus()
+    with found.store.read() as tx:
+        project_id = project_by_name(tx, project)["id"]
+    if plan:
+        created = found.create_objective(project_id, load_file(plan))
+    else:
+        checks = [{"id": f"check-{n}", "run": command} for n, command in enumerate(check or [], 1)]
+        spec = {"title": title, "description": text, "autonomy": autonomy, "checks": checks}
+        created = found.create_objective(project_id, spec)
+    console.print(f"Цель [bold]{created['id']}[/bold]: {label('objective_state', created['state'])}")
+    remind_daemon(found)
+
+
+@app.command()
+def status(given: Annotated[str | None, typer.Argument(metavar="[ID]")] = None) -> None:
+    """Что происходит сейчас. С номером цели: её задачи и запуски."""
+    found = nexus()
+    with found.store.read() as tx:
+        if given:
+            _, row = resolve(tx, given)
+            show_objective(queries.objective(tx, row.get("objective_id") or row["id"]))
+            return
+        state = queries.overview(tx, finished_limit=5)
+    remind_daemon(found)
+    show(
+        "Цели", ("Номер", "Проект", "Цель", "Состояние", "Готово задач"),
+        (
+            (o["id"], next(p["name"] for p in state["projects"] if p["id"] == o["project_id"]), o["title"],
+             label("task_state", "paused") if o["held"] else label("objective_state", o["state"]),
+             f"{o['tasks'].get('done', 0)} из {sum(o['tasks'].values())}")
+            for o in state["objectives"]
+        ),
+    )  # fmt: skip
+    if state["active_runs"]:
+        show(
+            "Сейчас работают", ("Запуск", "Кто", "Что", "Задача", "Последнее действие"),
+            (
+                (r["id"], r["agent_id"] or "NEXUS", label("run_kind", r["kind"]), r["task_key"],
+                 (r["activity"] or {}).get("text", "").split("\n")[0][:70])
+                for r in state["active_runs"]
+            ),
+        )  # fmt: skip
+    if state["approvals"]:
+        show_approvals(state["approvals"])
+
+
+def show_objective(o: dict[str, Any]) -> None:
+    console.print(f"[bold]{escape(o['title'])}[/bold]  {label('objective_state', o['state'])}")
+    show(
+        "Задачи", ("Номер", "Ключ", "Название", "Состояние", "Критерии", "Почему"),
+        (
+            (t["id"], t["key"], t["title"], label("task_state", "paused" if t["held"] else t["state"]),
+             f"{sum(c['status'] == 'passed' for c in t['criteria'])} из {len(t['criteria'])}", messages.note(t["note"]))
+            for t in o["tasks"]
+        ),
+    )  # fmt: skip
+    show(
+        "Запуски", ("Номер", "Что", "Кто", "Итог", "Длительность"),
+        (
+            (r["id"], label("run_kind", r["kind"]), r["agent_id"] or "NEXUS",
+             label("outcome", r["outcome"]) if r["outcome"] else label("run_state", r["state"]), report.duration(r))
+            for r in o["runs"]
+        ),
+    )  # fmt: skip
+
+
+@app.command()
+def events(
+    follow: Annotated[bool, typer.Option("--follow", "-f", help="Показывать новые события по мере появления")] = False,
+    limit: Annotated[int, typer.Option(help="Сколько последних событий показать")] = 40,
+) -> None:
+    """История: что и когда произошло."""
+    found = nexus()
+
+    def out(rows: list[Row]) -> int:
+        for row in rows:
+            where = " ".join(x for x in (row["project_name"], row["task_key"]) if x)
+            line = f"[dim]{messages.local_time(row['ts'])}[/dim] [cyan]{escape(where)}[/cyan] {escape(row['text'])}"
+            console.print(line)
+        return rows[-1]["id"] if rows else 0
+
+    with found.store.read() as tx:
+        cursor = out(queries.events(tx, limit=limit)[::-1])
+    while follow:
+        time.sleep(0.5)
+        with found.store.read() as tx:
+            cursor = out(queries.events(tx, after=cursor, limit=500)) or cursor
+
+
+@app.command(name="report")
+def report_(given: Id, output: Annotated[Path | None, typer.Option("--output", "-o", help="Файл")] = None) -> None:
+    """Полная история цели в формате Markdown."""
+    found = nexus()
+    with found.store.read() as tx:
+        _, row = resolve(tx, given)
+        text = report.objective_report(tx, row.get("objective_id") or row["id"])
+    if output:
+        output.write_text(text, encoding="utf-8")
+    else:
+        print(text)
+
+
+@app.command()
+def diff(given: Id) -> None:
+    """Что изменила цель, задача, запуск или контрольная точка."""
+    found = nexus()
+    with found.store.read() as tx:
+        kind, row = resolve(tx, given)
+        names = {"obj": "objective", "tsk": "task", "run": "run", "chk": "checkpoint"}
+        project_id, old, new = queries.change_range(tx, names.get(kind, "objective"), row["id"])
+    print(found.hub(project_id).diff(old, new), end="")
+
+
+@app.command()
+def brief(given: Id) -> None:
+    """Что именно агент получил от NEXUS перед запуском."""
+    found = nexus()
+    with found.store.read() as tx:
+        kind, row = resolve(tx, given)
+        if kind == "run":
+            row = next(iter(tx.find(db.handoffs, db.handoffs.c.to_run_id == row["id"])), {"id": given})
+        print(queries.brief(tx, row["id"])["brief"])
+
+
+# -- control -----------------------------------------------------------------------------------------
+
+
+def show_approvals(rows: list[Row]) -> None:
+    show(
+        "Ждут вашего решения", ("Номер", "Что", "Проект", "Подробности"),
+        ((a["id"], label("approval", a["kind"]), a["project_name"], explain_approval(a)) for a in rows),
+    )  # fmt: skip
+
+
+def explain_approval(a: Row) -> str:
+    detail = a["detail"]
+    subject = a["task_key"] or a["objective_title"] or ""
+    match a["kind"]:
+        case "review":
+            return f"{subject}. {label('why_review', detail['why'])}"
+        case "blocked":
+            return f"{subject}: {messages.note(detail)}"
+        case "spend":
+            return f"{detail['pool_id']}: до ${detail['usd']:.2f}"
+        case "accept":
+            return f"{subject}. Ветка {detail['branch']}"
+    return f"{subject}, задач: {detail.get('tasks', '?')}"
+
+
+@app.command()
+def approvals() -> None:
+    """Что ждёт вашего решения."""
+    with nexus().store.read() as tx:
+        show_approvals(queries.approvals(tx))
+
+
+def decide(given: str, approve: bool, comment: str) -> None:
+    found = nexus()
+    with found.store.read() as tx:
+        _, row = resolve(tx, given)
+    found.decide(row["id"], approve, comment)
+    console.print(f"{label('approval', row['kind'])}: {label('approval_state', 'approved' if approve else 'rejected')}")
+    remind_daemon(found)
+
+
+@app.command()
+def approve(given: Id, comment: Comment = "") -> None:
+    """Согласиться: план, результат задачи, приёмка, траты, повтор."""
+    decide(given, True, comment)
+
+
+@app.command()
+def reject(given: Id, comment: Comment = "") -> None:
+    """Отклонить. При приёмке и проверке напишите в комментарии, что исправить."""
+    decide(given, False, comment)
+
+
+def on_work(given: str, for_task: Callable[[Nexus, str], None], for_objective: Callable[[Nexus, str], None]) -> None:
+    found = nexus()
+    with found.store.read() as tx:
+        kind, row = resolve(tx, given)
+    if kind not in ("tsk", "obj"):
+        raise NexusError("{id} is neither an objective nor a task", id=given)
+    (for_task if kind == "tsk" else for_objective)(found, row["id"])
+    console.print("Готово.")
+
+
+@app.command()
+def pause(given: Id) -> None:
+    """Поставить на паузу цель или задачу. Агент остановится, его работа сохранится."""
+    on_work(given, lambda n, i: n.set_held("task", i, True), lambda n, i: n.set_held("objective", i, True))
+
+
+@app.command()
+def resume(given: Id) -> None:
+    """Продолжить после паузы."""
+    on_work(given, lambda n, i: n.set_held("task", i, False), lambda n, i: n.set_held("objective", i, False))
+
+
+@app.command()
+def cancel(given: Id) -> None:
+    """Отменить цель или задачу вместе со всем, что от неё зависит."""
+    on_work(given, lambda n, i: n.cancel_task(i), lambda n, i: n.cancel_objective(i))
+
+
+@app.command()
+def reassign(
+    given: Id, agent: Annotated[str | None, typer.Argument(metavar="[AGENT]", help="Пусто: выбирает NEXUS")] = None
+) -> None:
+    """Передать задачу другому агенту. Работающий агент остановится, новый продолжит с его места."""
+    found = nexus()
+    with found.store.read() as tx:
+        _, row = resolve(tx, given)
+    found.reassign_task(row["id"], agent)
+    console.print("Готово.")
+
+
+@app.command()
+def retry(given: Id, comment: Comment = "") -> None:
+    """Вернуть в работу остановленную задачу. Комментарий прочитает агент."""
+    found = nexus()
+    with found.store.read() as tx:
+        _, row = resolve(tx, given)
+    found.retry_task(row["id"], comment)
+    console.print("Готово.")
+
+
+@app.command()
+def drill(given: Id) -> None:
+    """Учение: оборвать работающего агента, как будто у него кончился лимит."""
+    found = nexus()
+    with found.store.read() as tx:
+        _, row = resolve(tx, given)
+    found.simulate_quota(row["id"])
+    console.print("Агент остановится, его работа сохранится, продолжит следующий.")
+
+
+# -- projects and memory -------------------------------------------------------------------------------
+
+
+@projects.command("add")
+def project_add(
+    path: Annotated[Path, typer.Argument(help="Путь к git-репозиторию")],
+    name: Annotated[str | None, typer.Option(help="Имя проекта")] = None,
+    branch: Annotated[str | None, typer.Option(help="Ветка, от которой начинать")] = None,
+    setup: Annotated[
+        list[str] | None, typer.Option(help="Команда, которая готовит чистую копию, например npm ci")
+    ] = None,
+    command: Annotated[list[str] | None, typer.Option(help="Команда, разрешённая агентам без изоляции")] = None,
+) -> None:
+    """Добавить проект. Сам репозиторий при этом не меняется."""
+    found = nexus()
+    row = found.add_project(path, name, branch, {"setup": setup or [], "commands": command or []})
+    console.print(f"Проект [bold]{row['name']}[/bold], ветка {row['default_branch']}")
+
+
+@projects.command("list")
+def project_list() -> None:
+    """Показать проекты."""
+    with nexus().store.read() as tx:
+        rows = tx.find(db.projects, order=db.projects.c.name)
+    show("Проекты", ("Имя", "Репозиторий", "Ветка", "Номер"),
+         ((p["name"], p["repo_path"], p["default_branch"], p["id"]) for p in rows))  # fmt: skip
+
+
+@memory.command("list")
+def memory_list(project: str) -> None:
+    """Показать записи проекта."""
+    with nexus().store.read() as tx:
+        rows = queries.project_memory(tx, project_by_name(tx, project)["id"])
+    active = [m for m in rows if m["status"] == "active"]
+    cells = ((m["id"], label("memory_kind", m["kind"]), m["author"], m["text"]) for m in active)
+    show("Память проекта", ("Номер", "Вид", "Автор", "Запись"), cells)
+
+
+@memory.command("add")
+def memory_add(project: str, text: str, kind: Annotated[str, typer.Option()] = "decision") -> None:
+    """Записать решение или ограничение для всех агентов."""
+    found = nexus()
+    with found.store.read() as tx:
+        project_id = project_by_name(tx, project)["id"]
+    found.remember(project_id, kind, text)
+    console.print("Записано.")
+
+
+@memory.command("edit")
+def memory_edit(given: Id, text: str) -> None:
+    """Исправить запись."""
+    found = nexus()
+    with found.store.read() as tx:
+        _, row = resolve(tx, given)
+    found.edit_memory(row["id"], text=text)
+    console.print("Записано.")
+
+
+@memory.command("retire")
+def memory_retire(given: Id) -> None:
+    """Убрать запись: агенты её больше не увидят, в истории она останется."""
+    found = nexus()
+    with found.store.read() as tx:
+        _, row = resolve(tx, given)
+    found.edit_memory(row["id"], status="retired")
+    console.print("Убрано.")
+
+
+# -- agents and pools --------------------------------------------------------------------------------
+
+
+def show_agents(rows: list[Row]) -> None:
+    show(
+        "Агенты", ("Имя", "Тип", "Ресурс", "Состояние", "Версия", "Подробности"),
+        (
+            (a["id"], a["adapter"], a["pool_id"], label("health", a["health"]) if a["enabled"] else "выключен",
+             a["version"], a["health_detail"])
+            for a in rows
+        ),
+    )  # fmt: skip
+
+
+@agents.command("list")
+def agent_list() -> None:
+    """Показать агентов."""
+    with nexus().store.read() as tx:
+        show_agents(tx.find(db.agents, order=db.agents.c.id))
+
+
+@agents.command("detect")
+def agent_detect() -> None:
+    """Найти установленные программы, в которые выполнен вход, и добавить их."""
+    added = nexus().register_installed()
+    show_agents(added)
+    if not added:
+        console.print("Новых нет. Что установлено и чего не хватает, покажет `nexus doctor`.")
+
+
+@agents.command("add")
+def agent_add(
+    agent_id: Annotated[str, typer.Argument(metavar="ID", help="Имя, например duet")],
+    adapter: Annotated[str, typer.Argument(help="claude-code, codex, antigravity, gemini-cli, manual или mcp")],
+    pool: Annotated[str, typer.Argument(help="Ресурс, из которого агент расходует лимит")],
+    model: Annotated[str | None, typer.Option(help="Модель")] = None,
+    effort: Annotated[str | None, typer.Option(help="Глубина рассуждений, если агент её поддерживает")] = None,
+    role: Annotated[list[str] | None, typer.Option(help="work, review, plan или навык. Можно несколько раз")] = None,
+    priority: Annotated[int, typer.Option(help="Больше значит раньше")] = 0,
+    parallel: Annotated[int, typer.Option(help="Сколько задач одновременно")] = 1,
+) -> None:
+    """Добавить агента."""
+    found = nexus()
+    settings = {k: v for k, v in (("model", model), ("effort", effort)) if v}
+    found.add_agent(
+        agent_id, adapter, pool, capabilities=role, config=settings, priority=priority, max_parallel=parallel
+    )
+    show_agents([found.probe_agent(agent_id)])
+
+
+@agents.command("probe")
+def agent_probe(agent_id: str) -> None:
+    """Проверить агента: версия, вход, остаток лимита. Лимит не тратится."""
+    show_agents([nexus().probe_agent(agent_id)])
+
+
+@agents.command("enable")
+def agent_enable(agent_id: str) -> None:
+    """Включить агента."""
+    show_agents([nexus().update_agent(agent_id, enabled=True)])
+
+
+@agents.command("disable")
+def agent_disable(agent_id: str) -> None:
+    """Выключить агента: новых задач он не получит."""
+    show_agents([nexus().update_agent(agent_id, enabled=False)])
+
+
+@pools.command("list")
+def pool_list() -> None:
+    """Показать лимиты."""
+    with nexus().store.read() as tx:
+        rows = [queries.pool(p) for p in tx.find(db.pools, order=db.pools.c.id)]
+
+    def windows(pool: Row) -> str:
+        return ", ".join(f"{label('window', w['name'])}: {w['used']:.0%}" for w in pool["windows"] if w["current"])
+
+    show(
+        "Ресурсы", ("Имя", "Провайдер", "Оплата", "Состояние", "Использовано", "Сброс", "Траты"),
+        (
+            (p["id"], p["provider"], label("billing", p["billing"]), label("pool_state", p["state"]), windows(p),
+             messages.local_time(p["resets_at"]) if p["resets_at"] else "",
+             f"${p['spent_usd']:.2f} из ${p['authorized_usd']:.2f}" if p["billing"] == "api" else "")
+            for p in rows
+        ),
+    )  # fmt: skip
+
+
+@pools.command("add")
+def pool_add(
+    pool_id: Annotated[str, typer.Argument(metavar="ID")],
+    provider: Annotated[str, typer.Argument(help="anthropic, openai, google…")],
+    title: Annotated[str, typer.Option(help="Как показывать в интерфейсе")] = "",
+    billing: Annotated[str, typer.Option(help="subscription, api или none")] = "subscription",
+) -> None:
+    """Добавить ресурс: подписку или платный API."""
+    nexus().add_pool(pool_id, provider, title or pool_id, billing)
+    console.print("Готово.")
+
+
+@pools.command("authorize")
+def pool_authorize(
+    pool_id: str, usd: Annotated[float, typer.Argument(help="Сколько всего можно потратить, $")]
+) -> None:
+    """Разрешить траты платному API. Без этого NEXUS денег не тратит."""
+    nexus().authorize_spending(pool_id, usd)
+    console.print("Готово.")
+
+
+@pools.command("available")
+def pool_available(pool_id: str) -> None:
+    """Сообщить, что лимит снова есть."""
+    nexus().mark_pool_available(pool_id)
+    console.print("Готово.")
+
+
+# -- collaborators -------------------------------------------------------------------------------------
+
+
+@manual.command("export")
+def manual_export(given: Id, output: Annotated[Path | None, typer.Option("--output", "-o")] = None) -> None:
+    """Собрать пакет для агента, которого NEXUS не может запустить сам."""
+    from . import bundle
+
+    found = nexus()
+    with found.store.read() as tx:
+        _, run = resolve(tx, given)
+    if run["executor"] != "external" or run["state"] != "running":
+        raise NexusError("Only a task that was handed out by hand can receive files")
+    target = output or Path(f"nexus-{run['id']}.zip")
+    target.write_bytes(bundle.export(Path(run["workspace"])))
+    console.print(f"Пакет: {target}. Внутри BRIEF.md с заданием и проект.")
+
+
+@manual.command("submit")
+def manual_submit(
+    given: Id,
+    summary: Annotated[str, typer.Option("--message", "-m", help="Что сделано и что осталось")],
+    patch: Annotated[Path | None, typer.Option(help="git-патч")] = None,
+    archive: Annotated[Path | None, typer.Option("--zip", help="Архив с изменёнными файлами")] = None,
+    unfinished: Annotated[bool, typer.Option(help="Работа не закончена, пусть продолжит другой агент")] = False,
+) -> None:
+    """Сдать результат. NEXUS проверит его так же, как работу любого агента."""
+    found = nexus()
+    with found.store.read() as tx:
+        _, run = resolve(tx, given)
+    if patch or archive:
+        text = patch.read_text(encoding="utf-8") if patch else ""
+        changed = found.deliver(run["id"], text, archive.read_bytes() if archive else b"")
+        console.print(f"Изменено файлов: {len(changed)}")
+    found.submit(run["id"], run["agent_id"], summary, not unfinished)
+    console.print("Сдано.")
+    remind_daemon(found)
+
+
+@app.command()
+def mcp(agent: Annotated[str, typer.Option(help="Агент с типом mcp, от имени которого подключается клиент")]) -> None:
+    """Сервер MCP для агентов, которые берут задачи сами. Его запускает клиент MCP."""
+    from .mcp_server import create
+
+    found = nexus()
+    with found.store.read() as tx:
+        row = tx.get(db.agents, agent)
+    if row["adapter"] != "mcp":
+        raise NexusError("Agent {id} is started by NEXUS and cannot claim tasks itself", id=agent)
+    create(found, agent).run("stdio")
+
+
+@app.command()
+def version() -> None:
+    """Показать версию."""
+    print(__version__)
