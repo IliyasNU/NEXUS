@@ -19,14 +19,21 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 PRIVATE_DIR = ".nexus"
 # Never part of a snapshot unless the project tracks it or its .gitignore says otherwise (`!node_modules/`).
 EXCLUDED = [
-    f"/{PRIVATE_DIR}/", "__pycache__/", "*.pyc", "node_modules/", ".venv/", ".pytest_cache/", ".mypy_cache/",
+    f"/{PRIVATE_DIR}", "__pycache__/", "*.pyc", "node_modules/", ".venv/", ".pytest_cache/", ".mypy_cache/",
     ".ruff_cache/", ".DS_Store",
 ]  # fmt: skip
 NEXUS_IDENTITY = ("NEXUS", "nexus@localhost")
+# The last two have defaults in the home directory, which apply even without a global config.
+_SET = ("core.quotepath=off", "core.excludesFile=/dev/null", "core.attributesFile=/dev/null")
+SETTINGS = [part for setting in _SET for part in ("-c", setting)]
 
 
 class GitError(NexusError):
     pass
+
+
+class BranchTaken(Conflict):
+    """The user's repository already has a branch of this name with something else in it."""
 
 
 def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -45,7 +52,7 @@ def git(
     env: dict[str, str] | None = None,
 ) -> str:
     result = subprocess.run(
-        ["git", "-c", "core.quotepath=off", *args],
+        ["git", *SETTINGS, *args],
         cwd=cwd,
         env=_env(env),
         input=data,
@@ -96,7 +103,10 @@ class Hub:
         if git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=repo, ok=(0, 1)).strip():
             self._git("fetch", "-q", "--no-tags", str(repo), f"+refs/heads/{branch}:refs/nexus/source/{branch}")
             return self.resolve(f"refs/nexus/source/{branch}")
-        # A repository without commits: start from an empty root commit.
+        # Only a repository without any commit may start from nothing. A branch that was renamed or
+        # mistyped must not, or the agents would build a new project instead of changing this one.
+        if git("rev-list", "-n", "1", "--all", cwd=repo).strip():
+            raise NexusError("{repo} has no branch {branch}", repo=repo, branch=branch)
         root = self.commit(EMPTY_TREE, [], "Start of project", when="1970-01-01T00:00:00Z")
         self.set_ref(f"refs/nexus/source/{branch}", root)
         return root
@@ -108,6 +118,9 @@ class Hub:
 
     def tree_of(self, commit: str) -> str:
         return self._git("rev-parse", "--verify", f"{commit}^{{tree}}").strip()
+
+    def parents(self, commit: str) -> list[str]:
+        return self._git("rev-list", "--parents", "-n", "1", commit).split()[1:]
 
     def commit(
         self,
@@ -160,7 +173,8 @@ class Hub:
         if dest.exists():
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        git("clone", "-q", "--local", "--no-checkout", "--no-tags", str(self.path), str(dest))
+        # Hard links would let an agent write into the objects of the hub through its own copy.
+        git("clone", "-q", "--local", "--no-hardlinks", "--no-checkout", "--no-tags", str(self.path), str(dest))
         git("checkout", "-q", "-B", "work", commit, cwd=dest)
         git("remote", "remove", "origin", cwd=dest)
         # Agents may commit locally. It has no effect on NEXUS, but it should not fail.
@@ -198,7 +212,8 @@ class Hub:
         if not index.exists():
             self._git("read-tree", start, env=env)
         flags, ok = (["--ignore-errors"], (0, 1)) if lenient else ([], (0,))
-        paths = "\0".join([".", *(f":(exclude,top,literal){path}" for path in keep)])
+        kept = {_reachable(workspace, path) for path in keep}
+        paths = "\0".join([".", *(f":(exclude,top,literal){path}" for path in sorted(kept))])
         flags += ["--pathspec-from-file=-", "--pathspec-file-nul"]
         git("add", "-A", *flags, cwd=workspace, ok=ok, env=env, data=paths.encode())
         return self._git("write-tree", env=env).strip()
@@ -290,9 +305,22 @@ class Hub:
         if present == commit:
             return
         if present:
-            raise Conflict("Branch {branch} already exists in {repo} with other content", branch=branch, repo=repo)
+            raise BranchTaken("Branch {branch} already exists in {repo} with other content", branch=branch, repo=repo)
         self.set_ref("refs/nexus/publish", commit)
-        git("fetch", "-q", "--no-tags", "--no-write-fetch-head", str(self.path), f"refs/nexus/publish:{ref}", cwd=repo)
+        # Only the branch: maintenance afterwards would repack and prune, without the settings of the user.
+        quiet = ["--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"]
+        git("fetch", "-q", *quiet, str(self.path), f"refs/nexus/publish:{ref}", cwd=repo)
+
+
+def _reachable(workspace: Path, path: str) -> str:
+    """The part of `path` that exists as written. Git refuses to name anything behind a link, and a
+    file where a directory belongs would replace what is kept, so then that entry itself is left out."""
+    parts = path.split("/")
+    for length in range(1, len(parts)):
+        above = workspace.joinpath(*parts[:length])
+        if above.is_symlink() or above.is_file():
+            return "/".join(parts[:length])
+    return path
 
 
 def inspect_repository(path: Path) -> tuple[Path, str]:

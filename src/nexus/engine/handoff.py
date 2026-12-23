@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -333,12 +335,45 @@ def _fence(text: str) -> str:
 
 
 def write_private_files(workspace: Path, packet: dict[str, Any], brief: str) -> None:
+    """Earlier work is part of these files: whatever it left in the way, above all a link, goes first."""
     private = workspace / ".nexus"
+    if private.is_symlink() or private.is_file():
+        private.unlink()
     private.mkdir(exist_ok=True)
-    (private / "BRIEF.md").write_text(brief, encoding="utf-8")
-    (private / "context.json").write_text(json.dumps(packet, ensure_ascii=False, indent=1), encoding="utf-8")
+    files = {"BRIEF.md": brief, "context.json": json.dumps(packet, ensure_ascii=False, indent=1)}
     if packet["kind"] == "work":
-        (private / "PROGRESS.md").write_text(progress_file(packet), encoding="utf-8")
+        files["PROGRESS.md"] = progress_file(packet)
+    for name, content in files.items():
+        target = private / name
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        target.unlink(missing_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+
+def read_private(workspace: Path, name: str, limit: int = 200_000) -> str | None:
+    """A file from `.nexus`, if it is one. Its agent may have left a link or a pipe there instead,
+    and whoever reads it is not in that agent's sandbox."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        directory = os.open(workspace / ".nexus", flags | os.O_DIRECTORY)
+        try:
+            handle = os.open(name, flags, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with open(handle, "rb") as file:
+            return (
+                file.read(limit).decode("utf-8", errors="replace") if stat.S_ISREG(os.fstat(handle).st_mode) else None
+            )
+    except OSError:
+        return None
+
+
+def read_brief(workspace: Path) -> str:
+    text = read_private(workspace, "BRIEF.md", 4_000_000)
+    if text is None:
+        raise NexusError("The brief is missing from the workspace {path}", path=workspace)
+    return text
 
 
 class ChecksTampered(NexusError):

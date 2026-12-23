@@ -307,6 +307,21 @@ events = Table(
 )
 
 
+def storable(value: Any) -> Any:
+    """Make text from outside fit both databases.
+
+    CLIs cut strings in the middle of a character (a lone surrogate) and print NUL bytes. Neither can
+    always be stored, and a row that cannot be written would be retried forever.
+    """
+    if isinstance(value, str):
+        return value.replace("\0", "\ufffd").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(value, dict):
+        return {storable(k): storable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [storable(v) for v in value]
+    return value
+
+
 class Tx:
     """One transaction. Rows are plain dictionaries."""
 
@@ -340,13 +355,14 @@ class Tx:
         return row
 
     def insert(self, table: Table, **values: Any) -> Row:
+        values = storable(values)
         self.connection.execute(insert(table).values(**values))
         return values
 
     def update(self, table: Table, row_id: str, **values: Any) -> None:
         if "updated_at" in table.c:
             values.setdefault("updated_at", now())
-        self.connection.execute(update(table).where(table.c.id == row_id).values(**values))
+        self.connection.execute(update(table).where(table.c.id == row_id).values(**storable(values)))
 
     def event(
         self,
@@ -370,7 +386,7 @@ class Tx:
                 objective_id=objective_id,
                 task_id=task_id,
                 run_id=run_id,
-                data=data,
+                data=storable(data),
             )
         )
 

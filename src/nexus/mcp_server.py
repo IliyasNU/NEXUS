@@ -19,6 +19,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from . import db, queries
 from .engine.engine import daemon_running
+from .engine.handoff import read_brief
 from .service import Nexus
 from .util import NexusError, clip
 
@@ -108,6 +109,8 @@ def create(nexus: Nexus, agent_id: str) -> MCPServer[Any]:
     def record_decision(run_id: str, text: str, kind: str = "decision") -> str:
         """Tell everyone who works on this project from now on. kind: decision, constraint, convention, risk, note."""
         run = my_run(run_id)
+        if run["state"] != "running":  # cancelled or taken away: this agent has nothing more to tell the others
+            raise NexusError("This run is {state}", state=run["state"])
         nexus.remember(run["project_id"], kind, text, principal, objective_id=run["objective_id"])
         return "Recorded."
 
@@ -153,7 +156,7 @@ def create(nexus: Nexus, agent_id: str) -> MCPServer[Any]:
 
 
 def _assignment(run: dict[str, Any]) -> dict[str, Any]:
-    brief = Path(run["workspace"], ".nexus", "BRIEF.md").read_text(encoding="utf-8")
+    brief = read_brief(Path(run["workspace"]))
     return {"run_id": run["id"], "workspace": run["workspace"], "brief": brief}
 
 

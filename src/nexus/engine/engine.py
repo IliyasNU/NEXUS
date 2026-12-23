@@ -22,11 +22,11 @@ from sqlalchemy import func, select
 from .. import db
 from ..db import Row, Tx
 from ..faults import fault
-from ..git import Hub, identity_of
+from ..git import BranchTaken, Hub, identity_of
 from ..plan import slug
 from ..runner.rundir import reap_children
 from ..service import Nexus, add_followup, add_memory, as_suggested, install_plan, record_work_run, run_refs
-from ..util import Conflict, NexusError, clip, new_id, now, read_json
+from ..util import NexusError, clip, new_id, now, read_json
 from . import handoff, prompts
 from .runs import FAILURES, Runs, checks_for
 from .selection import Decision, authors, choose, overlaps
@@ -140,10 +140,14 @@ class Engine:
 
     def _finish_work(self, run: Row, result: dict[str, Any]) -> None:
         outcome, error = self.runs.outcome(run, result)
-        if run["workspace"]:
+        # A workspace that was never handed to an agent holds nobody's work and may be half built.
+        used = run["workspace"] and (
+            run["state"] == "running" or (self.runs.directory(run).path / "spec.json").exists()
+        )
+        if used:
             self.runs.checkpoint(run, "run_end")
         fault("finish.checkpointed")
-        progress = self.runs.read_progress(run) if run["workspace"] else {}
+        progress = self.runs.read_progress(run) if used else {}
         with self.store.write() as tx:
             run = tx.get(db.runs, run["id"])
             if not self.runs.close(tx, run, outcome, error):
@@ -376,7 +380,14 @@ class Engine:
         mine = tx.find(db.runs, r.objective_id == objective["id"], r.kind == "plan", order=r.created_at)
         if any(x["state"] != "finished" for x in mine):
             return
-        if sum(x["outcome"] in ("completed", *FAILURES) for x in mine) >= 3:
+        # Attempts from before the user said "try again" are not held against the new ones.
+        a = db.approvals.c
+        asked = tx.find(
+            db.approvals, a.subject == f"objective:{objective['id']}", a.kind == "blocked", a.state == "approved",
+            order=a.decided_at.desc(), limit=1,
+        )  # fmt: skip
+        since = asked[0]["decided_at"] if asked else ""
+        if sum(x["outcome"] in ("completed", *FAILURES) and x["created_at"] > since for x in mine) >= 3:
             self._block_objective(tx, objective, "planning_failed", "planning")
             return
         pseudo_task: Row = {"id": None, "needs": [], "pinned_agent": None}
@@ -401,22 +412,31 @@ class Engine:
 
     # -- objectives --------------------------------------------------------------------------
 
+    def _current(self, tx: Tx, seen: Row) -> Row | None:
+        """The objective, unless a command changed or paused it since the tick read it."""
+        objective = tx.get(db.objectives, seen["id"])
+        return objective if objective["state"] == seen["state"] and not objective["held"] else None
+
     def _advance_objective(self, objective: Row) -> None:
         match objective["state"]:
             case "planning":
                 with self.store.write() as tx:
-                    self._advance_planning(tx, tx.get(db.objectives, objective["id"]))
+                    if current := self._current(tx, objective):
+                        self._advance_planning(tx, current)
             case "active":
                 self._advance_tasks(objective)
                 self._integrate(objective["id"])
             case "verifying":
                 with self.store.write() as tx:
-                    self._start_verify(tx, objective, None, "objective", objective["head_commit"])
+                    if current := self._current(tx, objective):
+                        self._start_verify(tx, current, None, "objective", current["head_commit"])
             case "acceptance":
                 self._publish(objective)
 
     def _advance_tasks(self, objective: Row) -> None:
         with self.store.write() as tx:
+            if not self._current(tx, objective):
+                return
             t, d = db.tasks.c, db.task_deps
             tasks = tx.find(db.tasks, t.objective_id == objective["id"], order=(t.priority.desc(), t.created_at, t.key))
             states = {task["id"]: task["state"] for task in tasks}
@@ -473,6 +493,8 @@ class Engine:
     def _publish(self, objective: Row) -> None:
         """After acceptance: add the result to the user's repository as a new branch."""
         with self.store.read() as tx:
+            if not self._current(tx, objective):
+                return
             a = db.approvals.c
             newest = tx.find(
                 db.approvals, a.subject == f"objective:{objective['id']}", a.kind == "accept",
@@ -488,8 +510,10 @@ class Engine:
             try:
                 hub.publish(Path(project["repo_path"]), objective["head_commit"], branch)
                 break
-            except Conflict:
-                continue
+            except BranchTaken as error:  # anything else is retried later, never taken for success
+                taken = error
+        else:
+            raise taken
         fault("accept.published")
         with self.store.write() as tx:
             move_objective(tx, objective, "accepted", published_branch=branch)

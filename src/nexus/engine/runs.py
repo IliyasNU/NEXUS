@@ -315,12 +315,19 @@ class Runs:
             return bool(tx.get(db.pools, run["pool_id"])["billing"] == "api")
 
     def _observe_external(self, run: Row) -> None:
+        with self.store.write() as tx:
+            run = tx.get(db.runs, run["id"])  # a report or a submission may have arrived since the tick read it
+            late = run["lease_until"] and run["lease_until"] < now()
+            if late and not (run["signals"].get("final") or run["stop_intent"] or run["signals"].get("expired")):
+                # Recorded before anything else happens, so that no answer is accepted and then thrown away.
+                run["signals"] = {**run["signals"], "expired": True}
+                tx.update(db.runs, run["id"], signals=run["signals"])
         final = run["signals"].get("final")
         if final:
             self._finish(run, {"reason": "exited", "exit_code": 0 if final["ok"] else 1})
         elif run["stop_intent"]:
             self._finish(run, {"reason": "cancelled"})
-        elif run["lease_until"] and run["lease_until"] < now():
+        elif run["signals"].get("expired"):
             self._finish(run, {"reason": "expired"})
         else:
             self._checkpoint_regularly(run)
@@ -336,17 +343,24 @@ class Runs:
         with self.store.read() as tx:
             task = tx.get(db.tasks, run["task_id"])
             protected = list(tx.get(db.objectives, run["objective_id"])["protected"])
+        c = db.checkpoints.c
+        with self.store.read() as tx:
+            first = tx.find(db.checkpoints, c.run_id == run["id"], order=c.seq, limit=1)
+            earlier = tx.find(db.checkpoints, c.run_id == run["id"], order=c.seq.desc(), limit=1)
+        # What the workspace was built from. After a merge it holds files of the other side too, and
+        # those have to be known to the snapshot: untracked, an ignore rule would silently delete them.
+        merged_with = task["merge_parent"]
+        if first and not merged_with:  # the first checkpoint of this run records it as a second parent
+            merged_with = next(iter(hub.parents(first[0]["commit_sha"])[1:]), None)
+        seed = hub.merge(run["start_commit"], merged_with).tree if merged_with else run["start_commit"]
         absorbed: list[str] = []
         if reason == "interval":
             try:
-                tree = hub.snapshot(workspace, directory / "snapshot.index", run["start_commit"], protected)
+                tree = hub.snapshot(workspace, directory / "snapshot.index", seed, protected)
             except NexusError:
                 return  # the agent is changing files right now; the next round will succeed
         else:
-            tree, absorbed = hub.final_snapshot(workspace, directory / "snapshot.index", run["start_commit"], protected)
-        c = db.checkpoints.c
-        with self.store.read() as tx:
-            earlier = tx.find(db.checkpoints, c.run_id == run["id"], order=c.seq.desc(), limit=1)
+            tree, absorbed = hub.final_snapshot(workspace, directory / "snapshot.index", seed, protected)
         parent = earlier[0]["commit_sha"] if earlier else run["start_commit"]
         parents = [parent, *([task["merge_parent"]] if task["merge_parent"] else [])]
         if tree == hub.tree_of(parent) and len(parents) == 1:
@@ -378,11 +392,8 @@ class Runs:
             tx.event("checkpoint.created", **run_refs(run), seq=seq, commit=commit, reason=reason, **stats)
 
     def read_progress(self, run: Row) -> dict[str, list[str]]:
-        try:
-            text = (Path(run["workspace"]) / ".nexus" / "PROGRESS.md").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return {}
-        return handoff.parse_progress(clip(text, 60_000))
+        text = handoff.read_private(Path(run["workspace"]), "PROGRESS.md")
+        return {} if text is None else handoff.parse_progress(clip(text, 60_000))
 
     # -- how it ended ------------------------------------------------------------------------
 
