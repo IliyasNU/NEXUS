@@ -8,7 +8,7 @@
 set -euo pipefail
 
 UV_INSTALLER=https://github.com/astral-sh/uv/releases/latest/download/uv-installer.sh
-APPARMOR_PROFILE=bwrap-userns-restrict
+APPARMOR_PROFILE=/etc/apparmor.d/nexus-bwrap
 
 yes=
 case "${1:-}" in
@@ -44,6 +44,7 @@ case "$kernel" in
     ok "WSL2"
     ;;
 esac
+# shellcheck source=/dev/null
 distribution=$(. /etc/os-release && echo "${ID:-unknown} ${VERSION_ID:-}")
 if [ "$distribution" = "ubuntu 24.04" ]; then ok "Ubuntu 24.04"; else warn "Made for Ubuntu 24.04, this is $distribution"; fi
 case "$PWD" in
@@ -70,31 +71,44 @@ version=$(git version | awk '{print $3}')
 ok "git $version"
 
 # The same test as in src/nexus/isolation.py.
-sandbox_works() {
-  bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid true 2>/dev/null
-}
+sandbox=(bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid)
+sandbox_works() { "${sandbox[@]}" true 2>/dev/null; }
+# Codex puts every command into a sandbox of its own, also when it already runs inside ours.
+nesting_works() { "${sandbox[@]}" bwrap --ro-bind / / --dev /dev --unshare-user --unshare-pid --unshare-net true 2>/dev/null; }
 
 # Ubuntu 24.04 forbids unprivileged user namespaces, which bubblewrap needs, unless an AppArmor profile
-# allows them. Ubuntu ships such a profile switched off. WSL2 normally has no such restriction.
+# allows them. The one in Ubuntu's package apparmor-profiles is not enough: it blocks the nested sandbox,
+# and Codex then changes nothing. WSL2 normally has no such restriction.
+if command -v bwrap >/dev/null && ! sandbox_works &&
+  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] && [ ! -e "$APPARMOR_PROFILE" ]; then
+  warn "bubblewrap is installed, but AppArmor blocks it."
+  echo "  A profile in $APPARMOR_PROFILE can allow it. The price: every program on this machine can then"
+  echo "  use bubblewrap to create user namespaces, which Ubuntu 24.04 restricts to make kernel bugs harder"
+  echo "  to exploit. Without the profile, agents run without isolation. To undo it later, delete the file"
+  echo "  and restart."
+  if ask "Use sudo to add this profile?"; then
+    as_root tee "$APPARMOR_PROFILE" >/dev/null <<'PROFILE'
+# Added by scripts/setup.sh of NEXUS: lets bubblewrap create user namespaces.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile nexus-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+PROFILE
+    as_root apparmor_parser -r "$APPARMOR_PROFILE"
+  fi
+fi
+
 if ! command -v bwrap >/dev/null; then
   warn "No sandbox: NEXUS works, but agents run without isolation (docs/adr/0005-separation-of-duties.md)."
-elif sandbox_works; then
-  ok "bubblewrap works"
+elif ! sandbox_works; then
+  warn "bubblewrap does not work here: NEXUS runs, but agents are not isolated. Details: uv run nexus doctor"
+elif ! nesting_works; then
+  warn "bubblewrap works, but not inside itself, so Codex cannot run commands in it. If you use Codex, put"
+  warn "isolation = \"none\" into ~/.nexus/nexus.toml. Agents can then read the NEXUS home."
 else
-  if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] &&
-    [ ! -e "/etc/apparmor.d/$APPARMOR_PROFILE" ]; then
-    warn "bubblewrap is installed, but AppArmor blocks it."
-    if ask "Use sudo to install apparmor-profiles and switch on Ubuntu's own profile for bubblewrap?"; then
-      as_root apt-get install -y -q apparmor-profiles
-      as_root install -m 644 "/usr/share/apparmor/extra-profiles/$APPARMOR_PROFILE" /etc/apparmor.d/
-      as_root apparmor_parser -r "/etc/apparmor.d/$APPARMOR_PROFILE"
-    fi
-  fi
-  if sandbox_works; then
-    ok "bubblewrap works"
-  else
-    warn "bubblewrap does not work here: NEXUS runs, but agents are not isolated. Details: uv run nexus doctor"
-  fi
+  ok "bubblewrap works"
 fi
 
 # -- NEXUS ---------------------------------------------------------------------------------------

@@ -41,8 +41,10 @@ jobs:
       - run: scripts/setup.sh --yes
       - run: scripts/setup.sh --yes
       - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: The sandbox works
-        run: uv run python -c "from nexus import isolation; ok, why = isolation.works(); assert ok, why"
+      - name: The sandbox works, also with another one inside, as Codex needs it
+        run: |
+          uv run python -c "from nexus import isolation; ok, why = isolation.works(); assert ok, why"
+          scripts/setup.sh | grep "✓ bubblewrap works"
       # The real programs, driven by a scripted model on this machine: no account, no cost.
       # The versions are the ones that docs/providers.md describes.
       - run: npm install -g @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.357
