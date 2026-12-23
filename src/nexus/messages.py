@@ -1,8 +1,8 @@
 """Texts for people. Code, logs and documentation are English, the interface is Russian.
 
-All wording lives in `messages.ru.json`. The dashboard imports the same file, so a state or an
-event is called the same everywhere. A template inserts values with `{name}`, translates them
-with `{name:section}`, and drops a part in square brackets if a value in it is missing.
+The words for states, events, reasons and errors are in `messages.ru.json`. The dashboard imports the
+same file, so a thing is called the same everywhere. A template inserts values with `{name}`, translates
+them with `{name:section}`, and drops a part in square brackets if a value in it is missing.
 """
 
 from __future__ import annotations

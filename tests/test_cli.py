@@ -58,7 +58,7 @@ def test_from_the_first_project_to_the_accepted_branch(nexus, lab, user_repo, tm
     nexus("memory", "add", "hello", "Только стандартная библиотека", "--kind", "constraint")
     entry = number("mem", nexus("memory", "list", "hello"))
     nexus("memory", "edit", entry, "Python 3.12")
-    assert "Python 3.12" in nexus("memory", "list", "hello")
+    assert "вы" in (kept := nexus("memory", "list", "hello")) and "Python 3.12" in kept
     nexus("memory", "retire", entry)
     assert "пока пусто" in nexus("memory", "list", "hello")
 
@@ -106,6 +106,12 @@ def test_agents_resources_and_work_done_by_hand(nexus, lab, user_repo, tmp_path)
     nexus("agent", "disable", "dots")
     assert "выключен" in nexus("agent", "list")
     nexus("agent", "enable", "dots")
+    nexus("agent", "add", "missing", "codex", "chat", "--role", "review")
+    with lab.store.write() as tx:
+        tx.update(
+            db.agents, "missing", health="unavailable", health_detail="not_installed: codex was not found in PATH"
+        )
+    assert "не установлен: codex" in nexus("agent", "list")
     nexus("pool", "add", "paid", "openai", "--billing", "api")
     nexus("pool", "authorize", "paid", "2.5")
     nexus("pool", "available", "chat")

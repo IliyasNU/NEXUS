@@ -24,7 +24,7 @@ from .db import Row, Tx
 from .engine.engine import daemon_running
 from .messages import label
 from .plan import load_file
-from .service import Nexus
+from .service import HUMAN, Nexus
 from .util import NexusError, NotFound
 
 
@@ -507,7 +507,8 @@ def memory_list(project: str) -> None:
     with nexus().store.read() as tx:
         rows = queries.project_memory(tx, project_by_name(tx, project)["id"])
     active = [m for m in rows if m["status"] == "active"]
-    cells = ((m["id"], label("memory_kind", m["kind"]), m["author"], m["text"]) for m in active)
+    names = {HUMAN: "вы"}
+    cells = ((m["id"], label("memory_kind", m["kind"]), names.get(m["author"], m["author"]), m["text"]) for m in active)
     show("Память проекта", ("Номер", "Вид", "Автор", "Запись"), cells)
 
 
@@ -545,11 +546,15 @@ def memory_retire(given: Id) -> None:
 
 
 def show_agents(rows: list[Row]) -> None:
+    def problem(agent: Row) -> str:  # the last check, stored as "code: detail"
+        code, _, detail = (agent["health_detail"] or "").partition(": ")
+        return "" if code == "ready" else f"{label('probe', code)}: {detail}".strip(": ")
+
     show(
         "Агенты", ("Имя", "Тип", "Ресурс", "Состояние", "Версия", "Подробности"),
         (
             (a["id"], a["adapter"], a["pool_id"], label("health", a["health"]) if a["enabled"] else "выключен",
-             a["version"], a["health_detail"])
+             a["version"], problem(a))
             for a in rows
         ),
     )  # fmt: skip
