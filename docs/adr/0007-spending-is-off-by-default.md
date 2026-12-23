@@ -16,3 +16,7 @@ metered API billing. The other CLIs behave similarly. Asking agents to be carefu
    pool, the run is stopped.
 3. **After the run**: reported cost is booked against the authorised amount. Once it is used up
    the pool is no longer schedulable.
+
+A pool of this kind runs one agent at a time, so the remaining amount is always known, and the CLI
+gets it as its own limit. That needs an adapter whose CLI reports costs and honours a limit, which
+today is only Claude Code. NEXUS refuses to put any other agent on a paid pool.

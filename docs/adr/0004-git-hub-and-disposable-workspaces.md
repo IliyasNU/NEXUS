@@ -17,6 +17,9 @@ real repository. An agent can also leave stray processes that keep writing after
 - Checkpoints snapshot the working tree straight into the hub with the hub's own config and a
   private index. The workspace's `.git` is never read: an agent may commit, reset or plant
   hooks and filters there without any effect on NEXUS.
+- A repository that an agent creates inside its workspace becomes a plain directory in the last
+  snapshot. Project generators run `git init`, and git would record only a pointer to such a
+  directory: its files would be lost. Submodules of the project are left alone.
 - Integration uses `git merge-tree` and a compare-and-swap ref update. No checkout is needed.
   A conflict is materialised with markers in the next run's workspace.
 - Integrated work is one commit per task, authored with the repository's configured identity.
