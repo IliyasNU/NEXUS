@@ -77,7 +77,7 @@ yourself, which gives better results than a title alone.
 | Bundles for ChatGPT dots, Claude Duet or a person | The exchange of files is verified. No run with dots or Duet is recorded | [test_bundle.py](tests/test_bundle.py), [test_api.py](tests/test_api.py) |
 | Agent: Claude Code | Verified by hand on a subscription. The test needs `NEXUS_LIVE=1`, so CI skips it | [providers.md](docs/providers.md), [test_live.py](tests/test_live.py) |
 | Agent: OpenAI Codex | Contract-tested | [test_contracts.py](tests/test_contracts.py) |
-| Codex hits its limit, Claude Code finishes | Contract-tested | [test_contracts.py](tests/test_contracts.py) |
+| Codex hits its limit and Claude Code finishes, and the other way round | Contract-tested | [test_contracts.py](tests/test_contracts.py) |
 | Agent: Google Antigravity CLI | Experimental | [providers.md](docs/providers.md) |
 | Agent: Gemini CLI | Experimental, no longer works with personal Google plans | [providers.md](docs/providers.md) |
 | Agents `alpha` and `beta` in the demo | Simulated | [mock_cli.py](src/nexus/agents/mock_cli.py) |

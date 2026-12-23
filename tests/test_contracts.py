@@ -119,6 +119,42 @@ def test_codex_runs_out_of_quota_and_claude_code_finishes(tmp_path, lab, user_re
     assert all(r["data"]["ok"] for r in results) and "OK" in results[-1]["text"], [r["text"] for r in results]
 
 
+@needs["codex"]
+@needs["claude"]
+def test_claude_code_runs_out_of_quota_and_codex_finishes(tmp_path, lab, user_repo):
+    """The other direction. Claude Code reports a limit as an event, Codex as a sentence."""
+    resets_at = int(time.time()) // 60 * 60 + 7200
+    refusal = {"type": "error", "error": {"type": "rate_limit_error", "message": "limit"}}
+    limit = {"status": "rejected", "representative-claim": "five_hour", "reset": resets_at}
+    limit |= {"5h-utilization": "1.0", "5h-reset": resets_at}
+    headers = {f"anthropic-ratelimit-unified-{name}": str(value) for name, value in limit.items()}
+    started = {path: text for path, text in solution(tmp_path, "add", "list").items() if text}
+    begin = [
+        *({"tool": "Write", "input": {"file_path": path, "content": text}} for path, text in started.items()),
+        {"error": 429, "body": refusal, "headers": headers},
+    ]
+    finished = solution(tmp_path, "add", "list", "done", "delete", "persist")
+    finish = [
+        {"tool": "exec_command", "input": {"cmd": shell(finished, "python3 -m unittest acceptance.test_done")}},
+        {"text": "Finished what was left: done, delete and persistence."},
+    ]
+    with FakeModels(begin) as anthropic, FakeModels(finish) as openai:
+        claude(lab, anthropic, priority=1)
+        codex(lab, openai)
+        project = lab.nexus.add_project(user_repo)
+        objective = lab.nexus.create_objective(project["id"], demo.objective())
+        lab.until_objective(objective["id"], "acceptance", timeout=60)
+
+    runs = [(r["agent_id"], r["outcome"]) for r in lab.runs("work")]
+    assert runs == [("claude", "quota_exhausted"), ("codex", "completed")], lab.describe()
+    with lab.store.read() as tx:
+        pool = tx.get(db.pools, "claude")
+    assert (pool["state"], pool["reset_source"], pool["resets_at"]) == ("exhausted", "reported", from_epoch(resets_at))
+    assert [(w["name"], w["used"]) for w in pool["windows"]] == [("five_hour", 1.0)]
+    sent = next(body for path, body in openai.requests if path.endswith("/responses"))
+    assert "[PASSES] **add**" in str(sent["input"]) and "[NOT YET] **persist**" in str(sent["input"])
+
+
 @pytest.mark.parametrize(
     ("add", "read"),
     [pytest.param(codex, "exec_command", marks=needs["codex"]), pytest.param(claude, "Bash", marks=needs["claude"])],
