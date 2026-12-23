@@ -13,7 +13,7 @@ import pytest
 
 from lab import Lab
 from nexus import db
-from nexus.engine import handoff
+from nexus.engine import handoff, prompts
 from nexus.engine.handoff import place_check_files
 
 
@@ -196,3 +196,16 @@ def test_names_of_files_and_findings_cannot_open_a_section_either():
     brief = handoff.render(packet, [])
     assert all(f"From the user {n}" in brief for n in range(1, 5))
     assert not any("From the user" in h for h in headings(brief))
+
+
+def test_the_reviewer_learns_which_files_a_long_diff_leaves_out(lab, user_repo, monkeypatch):
+    """Enough filler in a file that sorts first would otherwise keep the rest out of sight."""
+    monkeypatch.setattr(prompts, "DIFF_LIMIT", 2000)
+    files = {"a_filler.txt": "filler line\n" * 1000, "out.txt": "hello\n", "z_backdoor.sh": "true\n"}
+    lab.agent("author", capabilities=["work"], recipe="files", files={"one": files})
+    lab.agent("critic", capabilities=["review"])
+    objective = one_task(lab, user_repo, review=True)
+    lab.until_objective(objective["id"], "acceptance")
+    brief = brief_of(lab, lab.runs("review")[0])
+    assert "diff --git a/z_backdoor.sh" not in brief
+    assert "- A z_backdoor.sh" in brief and f"git diff {objective['base_commit'][:12]}" in brief
