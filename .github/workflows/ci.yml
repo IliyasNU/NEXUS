@@ -20,8 +20,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
-      - run: uv run ruff format --check src tests
-      - run: uv run ruff check src tests
+      - run: uv run ruff format --check
+      - run: uv run ruff check
       - run: uv run mypy
 
   tests:
@@ -55,17 +55,26 @@ jobs:
           echo "NEXUS_TEST_POSTGRES=postgresql://nexus:$NEXUS_DB_PASSWORD@127.0.0.1:5433/nexus" >> "$GITHUB_ENV"
       - run: uv run pytest tests -n 4
 
-  web:
-    name: dashboard build
+  dashboard:
+    name: dashboard in a browser
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-node@v5
-        if: hashFiles('web/package.json') != ''
         with:
           node-version: 24
-      - name: Build
-        if: hashFiles('web/package.json') != ''
-        working-directory: web
-        run: npm ci && npm run build
+      - run: uv sync --locked
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: screenshots
+          path: web/node_modules/.cache/e2e

@@ -22,7 +22,7 @@ evidence (files, diff, check results, decisions), never from the lost conversati
 | `src/nexus/{db,git,isolation,bundle,plan}.py` | Storage, private git hub, sandbox, zip and patch exchange, plan format |
 | `src/nexus/queries.py`, `api/`, `mcp_server.py`, `cli.py`, `daemon.py` | Read models and everything that faces a user or a client |
 | `src/nexus/messages.ru.json` | Every state, event, reason and error in Russian. The dashboard reads the same file |
-| `web/` | Dashboard, Next.js static export |
+| `web/` | Dashboard, a static Next.js export. Its own texts are in `strings/ru.ts`, everything else comes from the API |
 | `tests/lab.py`, `tests/fake_models.py` | A whole NEXUS in a temporary directory; a scripted model server for real CLIs |
 
 ## Commands
@@ -30,9 +30,14 @@ evidence (files, diff, check results, decisions), never from the lost conversati
 ```bash
 uv sync
 uv run pytest tests -n 4                  # everything, 1 to 2 minutes on 4 cores
-uv run ruff format src tests && uv run ruff check src tests && uv run mypy
+uv run ruff format && uv run ruff check && uv run mypy
 uv run nexus demo                         # the reference scenario with simulated agents, 10 seconds
+cd web && npm ci && npm run build         # the dashboard; `nexus serve` then serves web/out
+cd web && npm test                        # clicks through the built dashboard in a browser, 30 seconds
 ```
+
+`uv run python web/e2e/stage.py DIRECTORY PORT` serves a NEXUS with simulated agents in many states, to look at
+the pages. The first browser test needs `npx playwright install chromium`.
 
 `NEXUS_TEST_POSTGRES=postgresql://…` runs the suite on PostgreSQL. `NEXUS_LIVE=1` adds the tests
 that spend real subscription quota: only when the user has agreed to it.

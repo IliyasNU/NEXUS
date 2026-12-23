@@ -17,7 +17,12 @@ from .service import Nexus
 log = logging.getLogger("nexus.daemon")
 
 PROBE_INTERVAL = 300.0
-STATIC = [Path(__file__).parent / "static", Path(__file__).parents[2] / "web" / "out"]
+
+
+def dashboard() -> Path | None:
+    """The built dashboard, inside an installed package or next to the source code."""
+    here = Path(__file__).parent
+    return next((p for p in (here / "static", here.parents[1] / "web" / "out") if (p / "index.html").exists()), None)
 
 
 class Daemon:
@@ -71,8 +76,7 @@ def serve(nexus: Nexus, host: str, port: int) -> None:
     from .api.app import create_app
 
     daemon = Daemon(nexus)
-    static = next((path for path in STATIC if (path / "index.html").exists()), None)
-    app = create_app(nexus, {host} if host not in ("0.0.0.0", "::") else set(), static)
+    app = create_app(nexus, {host} if host not in ("0.0.0.0", "::") else set(), dashboard())
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=2))
 
     def watch() -> None:

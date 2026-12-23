@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -181,6 +180,8 @@ def demo(
 @app.command()
 def doctor() -> None:
     """Проверить, всё ли готово к работе на этом компьютере."""
+    from . import daemon
+
     home = config.load()
     problems = 0
 
@@ -188,7 +189,7 @@ def doctor() -> None:
         nonlocal problems
         problems += ok is False
         mark = {True: "[green]✓[/green]", False: "[red]✗[/red]", None: "[yellow]![/yellow]"}[ok]
-        console.print(f"{mark} {what}" + (f"  [dim]{escape(detail)}[/dim]" if detail else ""))
+        console.print(f"{mark} {what}" + (f"  [dim]{escape(detail)}[/dim]" if detail else ""), soft_wrap=True)
 
     git = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False).stdout.split()
     version = tuple(int(x) for x in git[2].split(".")[:2]) if len(git) > 2 else (0, 0)
@@ -208,7 +209,8 @@ def doctor() -> None:
     line(
         True if daemon_running(home.home) else None, "NEXUS запущен", "" if daemon_running(home.home) else "nexus serve"
     )
-    line(True if shutil.which("node") else None, "Node.js для сборки интерфейса", shutil.which("node") or "не найден")
+    built = daemon.dashboard()
+    line(True if built else None, "Интерфейс собран", "" if built else "scripts/setup.sh, нужен Node.js 22 или новее")
     for adapter in queries.adapters():
         if adapter["automated"] and adapter["name"] != "mock":
             state = adapter["probe"]["status"]

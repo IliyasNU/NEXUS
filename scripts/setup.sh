@@ -135,10 +135,10 @@ ok "NEXUS $(uv run --no-sync nexus version)"
 
 # -- dashboard -----------------------------------------------------------------------------------
 
-if [ ! -e web/package.json ]; then
-  ok "This version has no web/ directory, so there is no dashboard to build. The command line does everything."
-elif ! command -v npm >/dev/null; then
-  warn "No Node.js, so the dashboard was not built. Install a current LTS version (https://nodejs.org), then run this again."
+node_version=$(node --version 2>/dev/null || echo none) # Ubuntu's own package is too old
+if ! command -v npm >/dev/null || [ "$(printf 'v22\n%s\n' "$node_version" | sort -V | head -n 1)" != v22 ]; then
+  warn "The dashboard was not built: it needs Node.js 22 or newer, this machine has: $node_version."
+  warn "Install a current LTS version (https://nodejs.org), then run this again. The command line works without it."
 else
   (cd web && npm ci && npm run build)
   ok "Dashboard built"

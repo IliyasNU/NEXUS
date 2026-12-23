@@ -24,7 +24,7 @@ scripts/setup.sh
 ```
 
 The script reports what is missing, asks before it uses sudo or downloads uv, and can be run again at any
-time. If it installed uv, open a new terminal. Then watch a handoff with simulated agents. It takes about
+time. The dashboard is built if Node.js 22 or newer is there. If it installed uv, open a new terminal. Then watch a handoff with simulated agents. It takes about
 10 seconds, needs no account and does not touch your projects:
 
 ```bash
@@ -38,8 +38,10 @@ To work on a project of your own, sign in to at least one agent CLI, better two 
 uv run nexus doctor                       # what is ready on this machine
 uv run nexus agent detect                 # adds the CLIs that are installed and signed in
 uv run nexus project add ~/code/my-app    # the repository is only read
-uv run nexus serve                        # leave it running, continue in a second terminal
+uv run nexus serve                        # leave it running and open the link that it prints
 ```
+
+Everything from here on can be done in the dashboard. The same from a second terminal:
 
 ```bash
 uv run nexus submit my-app --title "Add a --version flag" --check "./my-app --version"
@@ -79,7 +81,7 @@ yourself, which gives better results than a title alone.
 | Agent: Google Antigravity CLI | Experimental | [providers.md](docs/providers.md) |
 | Agent: Gemini CLI | Experimental, no longer works with personal Google plans | [providers.md](docs/providers.md) |
 | Agents `alpha` and `beta` in the demo | Simulated | [mock_cli.py](src/nexus/agents/mock_cli.py) |
-| Dashboard | In progress. `nexus serve` serves it once `web/` is built, until then its address says so | [daemon.py](src/nexus/daemon.py) |
+| Dashboard | Verified in Chromium, with simulated agents | [dashboard.spec.ts](web/e2e/dashboard.spec.ts) |
 | Checks in containers, notifications, remote collaborators | Planned | [ROADMAP.md](ROADMAP.md) |
 
 ## PostgreSQL instead of SQLite
@@ -113,7 +115,8 @@ Rules and commands are in [AGENTS.md](AGENTS.md), decisions in [docs/adr](docs/a
 
 ```bash
 uv run pytest tests -n 4
-uv run ruff format --check src tests && uv run ruff check src tests && uv run mypy
+uv run ruff format --check && uv run ruff check && uv run mypy
+cd web && npm ci && npm run build && npm test
 ```
 
 Tests of the real CLIs and of the sandbox are skipped where `codex`, `claude` or bubblewrap is missing.

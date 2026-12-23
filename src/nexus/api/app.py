@@ -143,7 +143,7 @@ def create_app(nexus: Nexus, hosts: set[str] | None = None, static: Path | None 
 
         @app.get("/")
         def no_dashboard() -> PlainTextResponse:
-            return PlainTextResponse("The dashboard is not built. Run: cd web && npm ci && npm run build\n", 503)
+            return PlainTextResponse("Интерфейс не собран. Запустите в каталоге NEXUS: scripts/setup.sh\n", 503)
 
     return app
 
