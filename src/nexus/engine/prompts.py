@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from ..db import Row
 from ..plan import InvalidPlan, TaskSpec, check_graph
 from ..util import NexusError, clip
+from .handoff import one_line
 
 DIFF_LIMIT = 80_000
 
@@ -66,7 +67,8 @@ def review(packet: dict[str, Any], diff: str) -> str:
     human = [m for m in packet["memory"] if m["author"] == "human"]
     decisions = "\n".join(f"- {m['text']}" for m in human) or "- none recorded"
     # The author of the change may have written these, so they must not pass for the user's word.
-    claimed = "\n".join(f"- {m['text']} ({m['author']})" for m in packet["memory"] if m["author"] != "human")
+    agents = [m for m in packet["memory"] if m["author"] != "human"]
+    claimed = "\n".join(f"- {one_line(m['text'])} ({m['author']})" for m in agents)
     if claimed:
         claimed = f"""
 ## Claimed by agents, not verified

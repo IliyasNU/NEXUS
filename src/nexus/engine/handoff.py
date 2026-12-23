@@ -242,7 +242,7 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
         out.append("")
     if work["changes_total"]:
         out += [f"## Changes since the task began ({work['changes_total']} files)", ""]
-        out += [f"- {c['status']} {c['path']} (+{c['added']} -{c['deleted']})" for c in work["changes"][:60]]
+        out += [f"- {c['status']} {one_line(c['path'])} (+{c['added']} -{c['deleted']})" for c in work["changes"][:60]]
         out += ["", f"See them with `git diff {work['base_commit'][:12]}`.", ""]
     if work["conflicts"]:
         out += [
@@ -251,7 +251,7 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
             "Other finished work conflicts with this task. The files below contain conflict markers. "
             "Combine both sides so that both intentions survive, and remove the markers.",
             "",
-            *(f"- {path}" for path in work["conflicts"]),
+            *(f"- {one_line(path)}" for path in work["conflicts"]),
             "",
         ]
     if packet["failing_checks"]:
@@ -261,7 +261,8 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
     if packet["review_findings"]:
         out += ["## Findings of the independent review to address", ""]
         out += [
-            f"- [{f.get('severity', '?')}] {f.get('file', '')} {f.get('text', '')}" for f in packet["review_findings"]
+            one_line(f"- [{f.get('severity', '?')}] {f.get('file', '')} {f.get('text', '')}")
+            for f in packet["review_findings"]
         ]
         out.append("")
 
@@ -293,7 +294,7 @@ def _render_context(packet: dict[str, Any]) -> list[str]:
         ]
         if others:
             out += ["Decisions so far (follow them unless there is a reason not to):"]
-            out += [*(f"- ({m['kind']}) {m['text']}" for m in others), ""]
+            out += [*(f"- ({m['kind']}) {one_line(m['text'])}" for m in others), ""]
         for key in ("done", "remaining", "risks"):
             if progress.get(key):
                 out += [f"{SECTIONS[key]}, according to the last agent:", *(f"- {item}" for item in progress[key]), ""]
@@ -325,6 +326,11 @@ def _render_rules(packet: dict[str, Any], protected: list[str]) -> list[str]:
         )
     out.append("")
     return out
+
+
+def one_line(text: str) -> str:
+    """Text from an agent, kept inside its list item: on a line of its own it could pose as a heading."""
+    return " ".join(text.split())
 
 
 def _fence(text: str) -> str:
