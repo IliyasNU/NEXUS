@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: ruff and mypy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run ruff format --check src tests
+      - run: uv run ruff check src tests
+      - run: uv run mypy
+
+  tests:
+    name: tests (${{ matrix.database }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [SQLite, PostgreSQL]
+    env:
+      NEXUS_DB_PASSWORD: ci
+    steps:
+      - uses: actions/checkout@v5
+      # The way a user installs NEXUS, twice, because the script promises that this is harmless.
+      # It also gets the sandbox to work, without which its tests would be skipped.
+      - run: scripts/setup.sh --yes
+      - run: scripts/setup.sh --yes
+      - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: The sandbox works, also with another one inside, as Codex needs it
+        run: |
+          uv run python -c "from nexus import isolation; ok, why = isolation.works(); assert ok, why"
+          scripts/setup.sh | grep "✓ bubblewrap works"
+      # The real programs, driven by a scripted model on this machine: no account, no cost.
+      # The versions are the ones that docs/providers.md describes.
+      - run: npm install -g @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.357
+      - name: Start PostgreSQL from compose.yaml
+        if: matrix.database == 'PostgreSQL'
+        run: |
+          docker compose up -d --wait
+          echo "NEXUS_TEST_POSTGRES=postgresql://nexus:$NEXUS_DB_PASSWORD@127.0.0.1:5433/nexus" >> "$GITHUB_ENV"
+      - run: uv run pytest tests -n 4
+
+  web:
+    name: dashboard build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        if: hashFiles('web/package.json') != ''
+        with:
+          node-version: 24
+      - name: Build
+        if: hashFiles('web/package.json') != ''
+        working-directory: web
+        run: npm ci && npm run build

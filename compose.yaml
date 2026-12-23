@@ -1,0 +1,33 @@
+# PostgreSQL for NEXUS. Optional: without it NEXUS keeps everything in one SQLite file (ADR 0002).
+# NEXUS itself does not run in a container (ADR 0008).
+#
+#   (umask 077; mkdir -p ~/.nexus; echo "NEXUS_DB_PASSWORD=$(openssl rand -hex 24)" > ~/.nexus/postgres.env)
+#   docker compose --env-file ~/.nexus/postgres.env up -d --wait
+#
+#   NEXUS_DATABASE_URL=postgresql://nexus:PASSWORD@127.0.0.1:5433/nexus
+#
+# There is no default password: agents can reach 127.0.0.1, and this database holds the approvals.
+# README.md shows how to store the address in ~/.nexus/nexus.toml, where a sandboxed agent cannot read it.
+
+name: nexus
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: nexus
+      POSTGRES_DB: nexus
+      POSTGRES_PASSWORD: ${NEXUS_DB_PASSWORD:?see the first lines of compose.yaml}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "nexus", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  postgres:
