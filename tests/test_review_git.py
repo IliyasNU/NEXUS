@@ -9,6 +9,7 @@ import pytest
 from conftest import run_git
 from nexus.engine.handoff import write_private_files
 from nexus.git import Hub
+from nexus.util import NexusError
 
 
 @pytest.fixture
@@ -68,3 +69,10 @@ def test_links_inside_the_private_directory_are_not_written_through(tmp_path):
         (workspace / ".nexus" / name).symlink_to(outside)
     write_private_files(workspace, {"kind": "work", "criteria": []}, "brief")
     assert outside.read_text() == "precious\n"
+
+
+def test_a_branch_that_is_gone_is_an_error_and_not_an_empty_project(hub, user_repo):
+    """The user renamed the default branch. Starting from nothing would throw the whole work away."""
+    run_git(user_repo, "branch", "-m", "main", "trunk")
+    with pytest.raises(NexusError, match="has no branch main"):
+        hub.import_source(user_repo, "main")

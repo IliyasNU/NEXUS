@@ -96,7 +96,10 @@ class Hub:
         if git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=repo, ok=(0, 1)).strip():
             self._git("fetch", "-q", "--no-tags", str(repo), f"+refs/heads/{branch}:refs/nexus/source/{branch}")
             return self.resolve(f"refs/nexus/source/{branch}")
-        # A repository without commits: start from an empty root commit.
+        # Only a repository without any commit may start from nothing. A branch that was renamed or
+        # mistyped must not, or the agents would build a new project instead of changing this one.
+        if git("rev-list", "-n", "1", "--all", cwd=repo).strip():
+            raise NexusError("{repo} has no branch {branch}", repo=repo, branch=branch)
         root = self.commit(EMPTY_TREE, [], "Start of project", when="1970-01-01T00:00:00Z")
         self.set_ref(f"refs/nexus/source/{branch}", root)
         return root
