@@ -98,12 +98,14 @@ def main(root: Path, port: int) -> None:
     nexus.remember(shop["id"], "decision", "Цены храним в копейках, целым числом.")
     nexus.remember(shop["id"], "constraint", "Без внешних библиотек: сервис ставят на машину без интернета.")
 
-    # Limits as a provider would report them. The numbers are made up for this stage.
+    # Limits as a provider would report them. The numbers and the names are made up for this stage.
     windows = [
         {"name": "five_hour", "used": 0.62, "resets_at": in_seconds(7000)},
         {"name": "seven_day", "used": 0.93, "resets_at": in_seconds(3 * 86400)},
     ]
     with nexus.store.write() as tx:
+        for pool in tx.find(db.pools, db.pools.c.billing == "none"):
+            tx.update(db.pools, pool["id"], label=f"Имитация, {pool['id'].removeprefix('pool-')}")
         tx.update(db.pools, "pool-gamma", windows=windows, observed_at=now(), state="available")
     link = f"http://127.0.0.1:{port}/#token={nexus.config.token()}"
     print(json.dumps({"url": link, "objective": big["id"]}), flush=True)
