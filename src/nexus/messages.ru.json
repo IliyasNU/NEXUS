@@ -104,12 +104,6 @@
     "quota": "лимит исчерпан[ до {until:time}]",
     "busy": "занят"
   },
-  "score": {
-    "success": "успешность",
-    "headroom": "запас лимита",
-    "skills": "навыки",
-    "other_provider": "другой провайдер"
-  },
   "why_review": {
     "autonomy": "Ручной режим: каждую задачу проверяете вы.",
     "reviewer_failed": "Агент-рецензент дважды не справился.",
@@ -378,7 +372,8 @@
     "Port {port} is in use. Choose another one with --port": "Порт {port} занят другой программой. Выберите другой: --port 8788",
     "Setting {name} must be {kind}, not {value}": "Настройка {name}: нужно {kind:kind}, а указано {value}",
     "Unusable agent settings: {names}": "Такие настройки агента не подходят: {names}",
-    "The request contains text or numbers that cannot be stored": "В запросе есть символы или числа, которые нельзя сохранить"
+    "The request contains text or numbers that cannot be stored": "В запросе есть символы или числа, которые нельзя сохранить",
+    "No task is left in this plan. Ask for another one or cancel the objective": "В плане не осталось задач. Верните его с комментарием или отмените цель"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",

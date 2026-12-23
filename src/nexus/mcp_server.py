@@ -136,7 +136,7 @@ def create(nexus: Nexus, agent_id: str) -> MCPServer[Any]:
                 found = queries.objective(tx, objective_id)
                 tasks = [{k: t[k] for k in ("id", "key", "title", "state", "note")} for t in found["tasks"]]
                 return _json({k: found[k] for k in ("title", "state", "project_name")} | {"tasks": tasks})
-            rows = queries.overview(tx, finished_limit=5)["objectives"]
+            rows = queries.overview(tx, finished=5)["objectives"]
         return _json([{k: o[k] for k in ("id", "title", "state", "tasks")} for o in rows])
 
     @tool

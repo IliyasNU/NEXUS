@@ -6,7 +6,7 @@ import { Feed } from "@/components/blocks";
 import { useOverview } from "@/components/Shell";
 import { ErrorNote, Pending } from "@/components/ui";
 import { get, useAction, useApi } from "@/lib/api";
-import type { HistoryEvent } from "@/lib/types";
+import type { HistoryEvent, ObjectiveSummary } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "../pages.module.css";
 
@@ -21,6 +21,7 @@ function join(known: HistoryEvent[], newest: HistoryEvent[]): HistoryEvent[] {
 
 export default function HistoryPage() {
   const { data: state } = useOverview();
+  const { data: objectives } = useApi<ObjectiveSummary[]>("/api/objectives");
   const params = useSearchParams();
   const [project, setProject] = useState(params.get("project") ?? "");
   const [objective, setObjective] = useState(params.get("objective") ?? "");
@@ -52,8 +53,8 @@ export default function HistoryPage() {
             {t.history.objective}
             <select className="input" value={objective} onChange={(e) => setObjective(e.target.value)}>
               <option value="">{t.history.all}</option>
-              {state?.objectives
-                .filter((o) => !project || o.project_id === project)
+              {objectives
+                ?.filter((o) => !project || o.project_id === project)
                 .map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.title}

@@ -11,6 +11,7 @@ import { useOverview } from "@/components/Shell";
 import { TaskPanel } from "@/components/TaskPanel";
 import { ActionButton, Empty, Pending, Section, StateBadge, StateIcon, Switch, Time } from "@/components/ui";
 import { download, send, useApi } from "@/lib/api";
+import { upper } from "@/lib/format";
 import { label } from "@/lib/text";
 import type { Objective } from "@/lib/types";
 import { t } from "@/strings/ru";
@@ -25,7 +26,8 @@ export default function ObjectivePage() {
   const [tasksAs, setTasksAs] = useState<"graph" | "list">("graph");
   const [runsAs, setRunsAs] = useState<"relay" | "table">("relay");
   const [showDiff, setShowDiff] = useState(false);
-  if (!data || error || data.id !== id) {
+  // A refresh that fails leaves everything as it is, above all what somebody is typing.
+  if (!data || data.id !== id) {
     return (
       <div className="page">
         <Pending error={id ? error : { message: t.objective.missing }} missing={t.objective.missing} />
@@ -39,6 +41,7 @@ export default function ObjectivePage() {
   const open = !["accepted", "cancelled"].includes(data.state);
   const view = { objective: data, selected: task?.id ?? null, onSelect: select };
   const act = (action: string) => () => send(`/api/objectives/${data.id}/${action}`);
+  const waits = open && !pending.length ? data.why : "";
   return (
     <div className="page">
       <header>
@@ -74,6 +77,7 @@ export default function ObjectivePage() {
         </div>
       </header>
       {pending.length > 0 && <Approvals list={pending} pools={state?.pools} place="objective" />}
+      {waits && <p className={css.waits}>{upper(waits)}</p>}
       <div className={css.split}>
         <div className="stack" style={{ gap: 28 }}>
           <Section
@@ -90,7 +94,7 @@ export default function ObjectivePage() {
             }
           >
             {data.tasks.length === 0 ? (
-              <Empty>{data.state === "planning" ? t.objective.planning : t.overview.noTasks}</Empty>
+              <Empty>{data.state === "planning" && !waits ? t.objective.planning : t.overview.noTasks}</Empty>
             ) : tasksAs === "graph" ? (
               <TaskGraph {...view} />
             ) : (
@@ -121,7 +125,14 @@ export default function ObjectivePage() {
           </Section>
         </div>
         {task ? (
-          <TaskPanel key={task.id} task={task} objective={data} agents={state?.agents ?? []} onClose={() => select(null)} />
+          <TaskPanel
+            key={task.id}
+            task={task}
+            objective={data}
+            agents={state?.agents ?? []}
+            pools={state?.pools ?? []}
+            onClose={() => select(null)}
+          />
         ) : (
           <About objective={data} />
         )}

@@ -41,9 +41,11 @@ export function draftOf(task: Task): TaskDraft {
   };
 }
 
-/** Criteria and checks in the form of a plan. Rows without a text are dropped. */
+/** Criteria and checks in the form of a plan. A command alone says as well what has to be true. Empty rows are dropped. */
 export function criteriaOf(draft: TaskDraft) {
-  const rows = draft.criteria.filter((r) => r.text.trim()).map((r) => ({ ...r, command: r.command.trim() }));
+  const rows = draft.criteria
+    .map((r) => ({ ...r, command: r.command.trim(), text: r.text.trim() || r.command.trim() }))
+    .filter((r) => r.text);
   const checks = new Map(draft.others.map((c) => [c.id, c]));
   for (const row of rows) if (row.check?.run === row.command) checks.set(row.check.id, row.check);
   const taken = new Set(rows.map((r) => r.id));
@@ -51,7 +53,7 @@ export function criteriaOf(draft: TaskDraft) {
     let id = row.id ?? "";
     for (let n = 1; !id; n++) if (!taken.has(`c${n}`)) id = `c${n}`;
     taken.add(id);
-    if (!row.command) return { id, text: row.text.trim(), check: null };
+    if (!row.command) return { id, text: row.text, check: null };
     let check = row.check?.run === row.command ? row.check : [...checks.values()].find((c) => c.run === row.command);
     if (!check) {
       let name = id;
@@ -59,7 +61,7 @@ export function criteriaOf(draft: TaskDraft) {
       check = { id: name, run: row.command, timeout: row.check?.timeout ?? 300 };
       checks.set(name, check);
     }
-    return { id, text: row.text.trim(), check: check.id };
+    return { id, text: row.text, check: check.id };
   });
   return { criteria, checks: [...checks.values()] };
 }

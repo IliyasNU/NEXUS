@@ -30,7 +30,10 @@ function throttle(work: () => void, wait: number) {
   };
 }
 
-/** Follows the server's event stream and refreshes what is on screen. Hidden tabs disconnect. */
+/** Hidden tabs only count what waits for the user, because the title shows it. */
+const HIDDEN_INTERVAL = 30_000;
+
+/** Follows the server's event stream and refreshes what is on screen. */
 export function Live({ children }: { children: ReactNode }) {
   const [connection, setConnection] = useState<Connection>("connecting");
 
@@ -38,6 +41,7 @@ export function Live({ children }: { children: ReactNode }) {
     const everything = throttle(refresh, 250);
     const overview = throttle(() => refresh((path) => path === "/api/state"), 1000);
     let abort = new AbortController();
+    let counting: ReturnType<typeof setInterval> | undefined;
 
     const receive = (event: string, data: string) => {
       if (event === "hello") {
@@ -64,12 +68,15 @@ export function Live({ children }: { children: ReactNode }) {
     const visibility = () => {
       abort.abort();
       abort = new AbortController();
-      if (!document.hidden) void connect(abort);
+      clearInterval(counting);
+      if (document.hidden) counting = setInterval(overview.call, HIDDEN_INTERVAL);
+      else void connect(abort);
     };
     visibility();
     document.addEventListener("visibilitychange", visibility);
     return () => {
       document.removeEventListener("visibilitychange", visibility);
+      clearInterval(counting);
       abort.abort();
       everything.stop();
       overview.stop();

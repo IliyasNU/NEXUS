@@ -289,7 +289,7 @@ def status(given: Annotated[str | None, typer.Argument(metavar="[ID]")] = None) 
             _, row = resolve(tx, given)
             show_objective(queries.objective(tx, row.get("objective_id") or row["id"]))
             return
-        state = queries.overview(tx, finished_limit=5)
+        state = queries.overview(tx, finished=5)
     remind_daemon(found)
     show(
         "Цели", ("Номер", "Проект", "Цель", "Состояние", "Готово задач"),

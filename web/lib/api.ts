@@ -34,7 +34,12 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
 }
 
 export const get = async <T>(path: string): Promise<T> => (await request(path)).json();
-export const getText = async (path: string) => (await request(path)).text();
+
+/** The end of a log, and how long all of it is. */
+export async function getLog(path: string): Promise<{ text: string; size: number }> {
+  const response = await request(path);
+  return { text: await response.text(), size: Number(response.headers.get("X-Full-Size")) };
+}
 
 export async function send<T = unknown>(path: string, body: unknown = {}, method: "POST" | "PATCH" = "POST"): Promise<T> {
   const headers = { "Content-Type": "application/json" };
@@ -42,13 +47,16 @@ export async function send<T = unknown>(path: string, body: unknown = {}, method
 }
 
 /** Save a file. A plain link would not carry the key. */
-export async function download(path: string): Promise<void> {
+export async function download(path: string, called = "nexus"): Promise<void> {
   const response = await request(path);
-  const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? "nexus";
+  const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? called;
   const href = URL.createObjectURL(await response.blob());
   Object.assign(document.createElement("a"), { href, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(href), 10_000);
 }
+
+/** The server sends at least a sign of life every 15 seconds. After sleep a connection can be dead without an end. */
+const SILENCE = 40_000;
 
 /** Server-sent events, until the connection ends. The browser's own EventSource cannot send the key. */
 export async function follow(path: string, signal: AbortSignal, each: (event: string, data: string) => void) {
@@ -56,7 +64,8 @@ export async function follow(path: string, signal: AbortSignal, each: (event: st
   if (!body) return;
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   for (let rest = ""; ; ) {
-    const { value, done } = await reader.read();
+    const silence = setTimeout(() => void reader.cancel(), SILENCE);
+    const { value, done } = await reader.read().finally(() => clearTimeout(silence));
     if (done) return;
     const blocks = (rest + value).split("\n\n");
     rest = blocks.pop() ?? "";

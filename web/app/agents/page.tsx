@@ -131,7 +131,7 @@ function PoolActions({ pool }: { pool: Pool }) {
               className="input"
               type="number"
               min={0}
-              step="0.5"
+              step="any"
               required
               value={usd}
               onChange={(e) => setUsd(e.target.value)}
@@ -149,9 +149,8 @@ function PoolActions({ pool }: { pool: Pool }) {
 
 function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
   const change = (part: object) => send(`/api/agents/${agent.id}`, part, "PATCH");
-  const roles = (role: string, on: boolean) => ({
-    capabilities: ROLES.filter((r) => (r === role ? on : agent.capabilities.includes(r))),
-  });
+  const skills = agent.capabilities.filter((c) => !ROLES.includes(c));
+  const others = (role: string) => agent.capabilities.filter((c) => c !== role);
   return (
     <li className={`${css.agent} ${agent.enabled ? "" : css.off}`} data-agent={agent.id}>
       <div style={{ minWidth: 0 }}>
@@ -182,6 +181,7 @@ function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
         </Line>
         <Line name={words.pool}>{pool?.label ?? agent.pool_id}</Line>
         <Line name={words.integration}>{label("adapter_status", agent.integration)}</Line>
+        {skills.length > 0 && <Line name={t.task.needs}>{skills.join(", ")}</Line>}
         {agent.adapter === "mcp" && (
           <Line name={words.connect}>
             <code>nexus mcp --agent {agent.id}</code> <CopyButton small text={`nexus mcp --agent ${agent.id}`} />
@@ -191,7 +191,11 @@ function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
       <div className="stack" style={{ gap: 6 }}>
         <div className="row" style={{ gap: 14 }}>
           {ROLES.map((role) => (
-            <Toggle key={role} checked={agent.capabilities.includes(role)} save={(on) => change(roles(role, on))}>
+            <Toggle
+              key={role}
+              checked={agent.capabilities.includes(role)}
+              save={(on) => change({ capabilities: on ? [...others(role), role] : others(role) })}
+            >
               {label("role", role)}
             </Toggle>
           ))}
@@ -220,14 +224,15 @@ const Line = ({ name, children }: { name: string; children: ReactNode }) => (
   </div>
 );
 
-/** Saves when the user leaves the field or presses Enter. */
+/** Saves what was typed when the user leaves the field or presses Enter. Until then it shows what is stored. */
 function NumberSetting(props: { name: string; value: number; min: number; save: (value: number) => Promise<unknown> }) {
   const { run, error } = useAction();
-  const [text, setText] = useState(String(props.value));
-  const commit = () => {
+  const [text, setText] = useState<string>();
+  const commit = async () => {
     const value = Math.trunc(Number(text));
-    if (!text.trim() || !Number.isFinite(value) || value < props.min) setText(String(props.value));
-    else if (value !== props.value) void run(() => props.save(value));
+    const valid = text?.trim() && Number.isFinite(value) && value >= props.min;
+    if (valid && value !== props.value) await run(() => props.save(value));
+    setText(undefined);
   };
   return (
     <label className={css.inline} title={error}>
@@ -238,7 +243,7 @@ function NumberSetting(props: { name: string; value: number; min: number; save: 
         type="number"
         min={props.min}
         aria-invalid={Boolean(error)}
-        value={text}
+        value={text ?? props.value}
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => e.key === "Enter" && commit()}
@@ -284,13 +289,14 @@ function Adapters({ list }: { list: AdapterInfo[] }) {
 
 function System({ state }: { state: State }) {
   const { isolation, max_parallel_runs, quota_soft_limit, version } = state.system;
+  const isolated = isolation.works && isolation.mode !== "none";
   return (
     <Section title={words.system}>
       <dl className={css.facts}>
         <dt>{words.isolation}</dt>
         <dd className="row">
-          <StateIcon code={isolation.works ? "available" : "partly"} />
-          {isolation.works ? words.isolationOn : words.isolationOff(isolation.detail)}
+          <StateIcon code={isolated ? "available" : "partly"} />
+          <span>{isolated ? words.isolationOn : isolation.mode === "none" ? words.isolationNone : words.isolationOff(isolation.detail)}</span>
         </dd>
         <dt>{words.parallelRuns}</dt>
         <dd>{max_parallel_runs}</dd>

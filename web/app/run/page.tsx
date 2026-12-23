@@ -35,8 +35,8 @@ import {
   Switch,
   Time,
 } from "@/components/ui";
-import { ApiError, download, get, getText, send, useAction, useApi } from "@/lib/api";
-import { commit, count, money, percent, upper } from "@/lib/format";
+import { ApiError, download, get, getLog, send, useAction, useApi } from "@/lib/api";
+import { bytes, commit, count, money, percent, upper } from "@/lib/format";
 import { onActivity } from "@/lib/live";
 import { label } from "@/lib/text";
 import type { Handoff, RunDetail, RunEvent } from "@/lib/types";
@@ -58,12 +58,23 @@ export default function RunPage() {
     );
   }
   const adapter = state?.agents.find((a) => a.id === run.agent_id)?.adapter;
-  return <OneRun key={run.id} run={run} byHand={adapter === "manual"} asked={params.get("view") as View | null} />;
+  const settings = state?.projects.find((p) => p.id === run.project_id)?.settings;
+  return (
+    <OneRun
+      key={run.id}
+      run={run}
+      byHand={adapter === "manual"}
+      hasSetup={Boolean(settings?.setup?.length)}
+      asked={params.get("view") as View | null}
+    />
+  );
 }
 
-function OneRun({ run, byHand, asked }: { run: RunDetail; byHand: boolean; asked: View | null }) {
+function OneRun(props: { run: RunDetail; byHand: boolean; hasSetup: boolean; asked: View | null }) {
+  const { run, byHand, asked } = props;
   const isCheck = run.kind === "verify";
-  const [view, setView] = useState<View>(asked ?? "events");
+  const setupFailed = run.outcome === "setup_failed"; // the agent was never started, only this has something to tell
+  const [view, setView] = useState<View>(asked ?? (setupFailed ? "log" : "events"));
   const active = run.state !== "finished";
   const words: Partial<Record<View, string>> = isCheck
     ? { events: t.run.result, log: t.run.log }
@@ -114,8 +125,9 @@ function OneRun({ run, byHand, asked }: { run: RunDetail; byHand: boolean; asked
           </div>
           {shown === "events" && (isCheck ? <CheckResults run={run} /> : <Events run={run} />)}
           {shown === "brief" && run.handoff && <Brief id={run.handoff.id} />}
-          {shown === "changes" && <DiffView source={`run/${run.id}`} live={active} />}
-          {shown === "log" && <Log run={run} />}
+          {/* The key makes it read the changes once more when the run has ended. */}
+          {shown === "changes" && <DiffView key={run.state} source={`run/${run.id}`} live={active} />}
+          {shown === "log" && <Log run={run} setup={run.kind === "work" && (props.hasSetup || setupFailed)} />}
         </div>
         <Facts run={run} />
       </div>
@@ -176,6 +188,11 @@ function Facts({ run }: { run: RunDetail }) {
       {run.error && run.kind !== "verify" && (
         <Section title={t.run.error}>
           <p className="prose">{run.error}</p>
+          {run.outcome === "setup_failed" && (
+            <p className="hint">
+              {t.run.setupHelp} <Link href={`/projects/?id=${run.project_id}`}>{t.approval.settings}</Link>
+            </p>
+          )}
         </Section>
       )}
       {run.summary && (
@@ -201,13 +218,7 @@ function Facts({ run }: { run: RunDetail }) {
                     ) : (
                       <span className="muted">{c.why || (c.demoted ? t.run.demoted : t.run.notChosen)}</span>
                     )}
-                    {c.eligible && (
-                      <div className="hint">
-                        {Object.entries(c.parts)
-                          .map(([name, value]) => `${label("score", name)} ${percent(value)}`)
-                          .join(", ")}
-                      </div>
-                    )}
+                    {c.eligible && <div className="hint">{reasonsFor(c)}</div>}
                   </td>
                 </tr>
               ))}
@@ -217,6 +228,19 @@ function Facts({ run }: { run: RunDetail }) {
       )}
     </aside>
   );
+}
+
+/** What spoke for an agent. What NEXUS did not know then is called unknown. */
+function reasonsFor(c: RunDetail["candidates"][number]): string {
+  const words = t.run.reasons;
+  return [
+    c.tried ? words.record(c.passed, c.tried) : words.noRecord,
+    c.headroom == null ? words.noHeadroom : words.headroom(percent(c.headroom)),
+    c.skills == null ? "" : words.skills(percent(c.skills)),
+    c.other_provider ? words.otherProvider : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 function CheckResults({ run }: { run: RunDetail }) {
@@ -256,15 +280,20 @@ function Brief({ id }: { id: string }) {
   );
 }
 
-function Log({ run }: { run: RunDetail }) {
-  const [stream, setStream] = useState<"stdout" | "stderr">("stdout");
-  const [text, setText] = useState<string>();
+const STREAMS = { stdout: t.run.log, stderr: t.run.stderr };
+const TAIL = 100_000;
+
+function Log({ run, setup }: { run: RunDetail; setup: boolean }) {
+  const options: Record<string, string> = setup ? { setup: t.run.setup, ...STREAMS } : STREAMS;
+  const [stream, setStream] = useState(run.outcome === "setup_failed" ? "setup" : "stdout");
+  const [log, setLog] = useState<{ text: string; size: number }>();
+  const address = `/api/runs/${run.id}/log?stream=${stream}`;
   const seen = run.state === "finished";
   useEffect(() => {
     let current = true;
     const load = async () => {
-      const log = await getText(`/api/runs/${run.id}/log?stream=${stream}`).catch(() => "");
-      if (current) setText(log);
+      const found = await getLog(`${address}&tail=${TAIL}`).catch(() => undefined);
+      if (current && found) setLog(found);
     };
     void load();
     const timer = seen ? undefined : setInterval(load, 2000);
@@ -272,18 +301,24 @@ function Log({ run }: { run: RunDetail }) {
       current = false;
       clearInterval(timer);
     };
-  }, [run.id, stream, seen]);
+  }, [address, seen]);
   return (
     <>
       <div>
-        <Switch
-          label={t.run.log}
-          value={stream}
-          onChange={setStream}
-          options={{ stdout: t.run.log, stderr: t.run.stderr }}
-        />
+        <Switch label={t.run.log} value={stream} onChange={setStream} options={options} />
       </div>
-      {text ? <pre className={css.text}>{text}</pre> : <Empty>{t.run.noEvents}</Empty>}
+      {log && log.size > TAIL && (
+        <div className="row">
+          <span className="hint">{t.run.logCut(bytes(TAIL), bytes(log.size))}</span>
+          <ActionButton
+            className="btn small quiet"
+            action={() => download(`${address}&whole=true`, `${run.id}-${stream}.log`)}
+          >
+            {t.run.logWhole}
+          </ActionButton>
+        </div>
+      )}
+      {log?.text ? <pre className={css.text}>{log.text}</pre> : <Empty>{t.run.noEvents}</Empty>}
     </>
   );
 }

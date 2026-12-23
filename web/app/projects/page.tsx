@@ -6,10 +6,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { ObjectiveRow, Rows } from "@/components/blocks";
 import { useOverview } from "@/components/Shell";
-import { ActionButton, Dialog, Empty, ErrorNote, Field, Section, Time } from "@/components/ui";
+import { ActionButton, Dialog, Empty, ErrorNote, Field, Pending, Section, Time } from "@/components/ui";
 import { send, useAction, useApi } from "@/lib/api";
 import { codes, label } from "@/lib/text";
-import type { MemoryEntry, Project } from "@/lib/types";
+import type { MemoryEntry, ObjectiveSummary, Project } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "../pages.module.css";
 
@@ -52,22 +52,7 @@ export default function ProjectsPage() {
           <div className="stack" style={{ gap: 32 }}>
             <Settings key={JSON.stringify([project.id, project.default_branch, project.settings])} project={project} />
             <Memory project={project} />
-            <Section title={t.projects.objectives}>
-              <Rows>
-                {state?.objectives
-                  .filter((o) => o.project_id === project.id)
-                  .map((o) => (
-                    <li key={o.id}>
-                      <ObjectiveRow objective={o} />
-                    </li>
-                  ))}
-              </Rows>
-              <div>
-                <Link className="btn small" href={`/new/?project=${project.id}`}>
-                  {t.shell.newObjective}
-                </Link>
-              </div>
-            </Section>
+            <Objectives project={project} />
           </div>
         </div>
       )}
@@ -176,6 +161,33 @@ function Settings({ project }: { project: Project }) {
           </div>
         )}
       </form>
+    </Section>
+  );
+}
+
+/** All of them. The overview has only the latest ones. */
+function Objectives({ project }: { project: Project }) {
+  const { data, error } = useApi<ObjectiveSummary[]>(`/api/objectives?project_id=${project.id}`, { keepPreviousData: false });
+  return (
+    <Section
+      title={t.projects.objectives}
+      actions={
+        <Link className="btn small" href={`/new/?project=${project.id}`}>
+          {t.shell.newObjective}
+        </Link>
+      }
+    >
+      {!data && <Pending error={error} />}
+      {data?.length === 0 && <Empty>{t.projects.noObjectives}</Empty>}
+      {data && data.length > 0 && (
+        <Rows>
+          {data.map((o) => (
+            <li key={o.id}>
+              <ObjectiveRow objective={o} />
+            </li>
+          ))}
+        </Rows>
+      )}
     </Section>
   );
 }

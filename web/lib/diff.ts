@@ -1,4 +1,4 @@
-/** A small reader for `git diff` output without renames, as src/nexus/git.py produces it. */
+/** A small reader for the diff of one file, as `git diff` writes it. */
 
 export interface DiffLine {
   kind: "hunk" | "same" | "plus" | "minus";
@@ -8,17 +8,16 @@ export interface DiffLine {
 }
 
 export interface FileDiff {
-  path: string;
   binary: boolean;
+  /** Before and after, if somebody made the file executable or the other way round. */
+  modes: string[];
   lines: DiffLine[];
 }
 
-/** Git quotes names with quotes, tabs or line breaks like C strings. */
-const plain = (name: string) => (name.startsWith('"') ? (JSON.parse(name) as string) : name);
-
-export function parseDiff(text: string): FileDiff[] {
-  const files: FileDiff[] = [];
-  let file: FileDiff | undefined;
+export function readDiff(text: string): FileDiff {
+  const lines: DiffLine[] = [];
+  const modes: string[] = [];
+  let binary = false;
   let left = 0; // lines of the current hunk that are still to come
   let right = 0;
   let old = 0;
@@ -30,32 +29,30 @@ export function parseDiff(text: string): FileDiff[] {
       if (sign === "\\") continue; // "\ No newline at end of file"
       if (sign === "+") {
         right--;
-        file?.lines.push({ kind: "plus", new: current++, text: content });
+        lines.push({ kind: "plus", new: current++, text: content });
       } else if (sign === "-") {
         left--;
-        file?.lines.push({ kind: "minus", old: old++, text: content });
+        lines.push({ kind: "minus", old: old++, text: content });
       } else {
         left--;
         right--;
-        file?.lines.push({ kind: "same", old: old++, new: current++, text: content });
+        lines.push({ kind: "same", old: old++, new: current++, text: content });
       }
-    } else if (line.startsWith("diff --git ")) {
-      file = { path: "", binary: false, lines: [] };
-      files.push(file);
-    } else if (file && (line.startsWith("--- ") || line.startsWith("+++ "))) {
-      const name = plain(line.slice(4).replace(/\t$/, ""));
-      if (name !== "/dev/null") file.path = name.slice(2);
-    } else if (file && line.startsWith("Binary files ")) {
-      file.binary = true;
-    } else if (file && line.startsWith("@@ ")) {
-      const range = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/.exec(line);
-      if (!range) continue;
+      continue;
+    }
+    const range = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/.exec(line);
+    const mode = /^(?:old|new) mode (\d+)$/.exec(line);
+    if (range) {
       old = Number(range[1]);
       left = Number(range[2] ?? 1);
       current = Number(range[3]);
       right = Number(range[4] ?? 1);
-      file.lines.push({ kind: "hunk", text: range[5] ?? "" });
+      lines.push({ kind: "hunk", text: range[5] ?? "" });
+    } else if (mode) {
+      modes.push(mode[1] as string);
+    } else if (line.startsWith("Binary files ")) {
+      binary = true;
     }
   }
-  return files;
+  return { binary, modes, lines };
 }

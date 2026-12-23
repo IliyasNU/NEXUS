@@ -190,8 +190,9 @@ def test_preference_goes_to_priority_then_skills_then_headroom(lab, user_repo):
     [run] = lab.runs()
     assert run["agent_id"] == "skilled"
     [created] = [e for e in lab.events("run.created") if e["data"]["kind"] == "work"]
-    scores = {c["agent_id"]: c["score"] for c in created["data"]["candidates"]}
-    assert scores["skilled"] > scores["plain"]
+    plain, skilled = sorted(created["data"]["candidates"], key=lambda c: c["agent_id"])
+    assert skilled["score"] > plain["score"] and (plain["skills"], skilled["skills"]) == (0, 1)
+    assert (skilled["passed"], skilled["tried"], skilled["headroom"]) == (0, 0, None)  # not known yet, so not a number
 
 
 def test_an_agent_that_failed_twice_is_not_asked_again_first(lab, user_repo):

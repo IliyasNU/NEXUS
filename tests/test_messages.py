@@ -13,7 +13,7 @@ from nexus import messages, plan
 from nexus.agents.registry import ADAPTERS
 from nexus.db import runs
 from nexus.engine import runs as engine_runs
-from nexus.engine import selection, states
+from nexus.engine import states
 from nexus.messages import TEXTS
 from nexus.util import NexusError
 
@@ -68,7 +68,6 @@ def test_codes():
     assert len(codes) > 8 and codes <= set(TEXTS["reason"]) | set(TEXTS["why_review"]), codes
     chosen = set(re.findall(r'c\.reason = "(\w+)"', (ROOT / "engine" / "selection.py").read_text()))
     assert {*chosen, "quota", "needs_authorization"} == set(TEXTS["candidate"])
-    assert set(selection.WEIGHTS) <= set(TEXTS["score"])
     assert set(ADAPTERS) == set(TEXTS["adapter_note"])
     assert {a.capabilities.status for a in ADAPTERS.values()} <= set(TEXTS["adapter_status"])
     assert "stop_intent" in runs.c and set(engine_runs.INTENT_OUTCOME) == set(TEXTS["stop_intent"])

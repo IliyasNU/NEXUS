@@ -7,9 +7,9 @@ import { send, useAction, useApi } from "@/lib/api";
 import { criteriaOf, draftOf } from "@/lib/draft";
 import { between, upper } from "@/lib/format";
 import { label } from "@/lib/text";
-import type { Agent, CheckResult, Objective, Review, Run, Task, TaskHistory } from "@/lib/types";
+import type { Agent, CheckResult, Objective, Pool, Review, Run, Task, TaskHistory } from "@/lib/types";
 import { t } from "@/strings/ru";
-import { Approvals, actorOf, runUrl } from "./blocks";
+import { Approvals, actorOf, runUrl, WorkerOptions } from "./blocks";
 import { DiffDialog } from "./Diff";
 import { runResult } from "./Relay";
 import { TaskEditor } from "./TaskEditor";
@@ -20,10 +20,11 @@ interface Props {
   task: Task;
   objective: Objective;
   agents: Agent[];
+  pools: Pool[];
   onClose: () => void;
 }
 
-export function TaskPanel({ task, objective, agents, onClose }: Props) {
+export function TaskPanel({ task, objective, agents, pools, onClose }: Props) {
   const { data: history } = useApi<TaskHistory>(`/api/tasks/${task.id}`);
   const [showing, setShowing] = useState<"diff" | "editor">();
   const pending = objective.approvals.filter((a) => a.task_id === task.id && a.state === "pending");
@@ -50,7 +51,7 @@ export function TaskPanel({ task, objective, agents, onClose }: Props) {
       </header>
 
       {pending.length > 0 ? (
-        <Approvals list={pending} place="task" />
+        <Approvals list={pending} pools={pools} place="task" />
       ) : (
         open && task.why && <p className={css.why}>{upper(task.why)}</p>
       )}
@@ -62,22 +63,20 @@ export function TaskPanel({ task, objective, agents, onClose }: Props) {
               {t.common.edit}
             </button>
           ) : (
-            <>
-              <ActionButton
-                className="btn small"
-                action={() => send(`/api/tasks/${task.id}/${task.held ? "resume" : "pause"}`)}
-              >
-                {task.held ? t.task.resume : t.task.pause}
-              </ActionButton>
-              <ActionButton
-                className="btn small"
-                action={() => send(`/api/tasks/${task.id}/cancel`)}
-                confirm={{ title: t.task.cancelTitle, text: t.task.cancelText, danger: true }}
-              >
-                {t.task.cancel}
-              </ActionButton>
-            </>
+            <ActionButton
+              className="btn small"
+              action={() => send(`/api/tasks/${task.id}/${task.held ? "resume" : "pause"}`)}
+            >
+              {task.held ? t.task.resume : t.task.pause}
+            </ActionButton>
           )}
+          <ActionButton
+            className="btn small"
+            action={() => send(`/api/tasks/${task.id}/cancel`)}
+            confirm={{ title: t.task.cancelTitle, text: t.task.cancelText, danger: true }}
+          >
+            {t.task.cancel}
+          </ActionButton>
           {task.head_commit && task.head_commit !== task.base_commit && (
             <button type="button" className="btn small" onClick={() => setShowing("diff")}>
               {t.task.changes}
@@ -172,14 +171,7 @@ function Assignee({ task, agents }: { task: Task; agents: Agent[] }) {
           value={task.pinned_agent ?? ""}
           onChange={(e) => choose(e.target.value)}
         >
-          <option value="">{t.task.anyAgent}</option>
-          {agents
-            .filter((a) => a.enabled && a.capabilities.includes("work"))
-            .map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.id}
-              </option>
-            ))}
+          <WorkerOptions agents={agents} current={task.pinned_agent ?? ""} />
         </select>
       </label>
       {(wanted || error) && (

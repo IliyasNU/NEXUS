@@ -630,7 +630,10 @@ def install_plan(tx: Tx, objective: Row, specs: list[TaskSpec], planned_by: str)
 
 
 def activate(tx: Tx, objective: Row, actor: str) -> None:
-    for task in tx.find(db.tasks, db.tasks.c.objective_id == objective["id"], db.tasks.c.state == "draft"):
+    drafts = tx.find(db.tasks, db.tasks.c.objective_id == objective["id"], db.tasks.c.state == "draft")
+    if not drafts:
+        raise Conflict("No task is left in this plan. Ask for another one or cancel the objective")
+    for task in drafts:
         move_task(tx, task, "pending", actor=actor)
     move_objective(tx, objective, "active", actor=actor)
 

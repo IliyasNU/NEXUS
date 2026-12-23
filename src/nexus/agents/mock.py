@@ -32,4 +32,4 @@ class MockAdapter(Adapter):
             return [Event("note", line)] if line.strip() else []
 
     def probe(self) -> Probe:
-        return Probe("ready", version="simulated")
+        return Probe("ready")

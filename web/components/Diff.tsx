@@ -3,16 +3,16 @@
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useApi } from "@/lib/api";
-import { type FileDiff, parseDiff } from "@/lib/diff";
-import type { Changes } from "@/lib/types";
+import { readDiff } from "@/lib/diff";
+import type { ChangedFile, Changes } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "./diff.module.css";
 import { Dialog, Empty, Pending } from "./ui";
 
-const LARGE = 600;
-type File = Changes["files"][number];
+const LARGE = 600; // lines that are shown without asking
+const STEP = 5_000; // and how many more with every click, so that the browser keeps up
 
-const Numbers = ({ file }: { file: File }) => (
+const Numbers = ({ file }: { file: ChangedFile }) => (
   <>
     <span className={`num ${css.added}`}>+{file.added}</span>
     <span className={`num ${css.deleted}`}>−{file.deleted}</span>
@@ -23,49 +23,50 @@ const Numbers = ({ file }: { file: File }) => (
 export function DiffView({ source, live }: { source: string; live?: boolean }) {
   // Finished work never changes, so it is read once.
   const { data, error } = useApi<Changes>(`/api/diff/${source}`, live ? { refreshInterval: 5000 } : undefined);
-  const parsed = useMemo(() => new Map(parseDiff(data?.diff ?? "").map((f) => [f.path, f])), [data?.diff]);
   if (!data) return <Pending error={error} />;
-  if (!data.files.length) return <Empty>{t.diff.none}</Empty>;
+  if (!data.files.length) return <Empty>{live ? t.diff.noneYet : t.diff.none}</Empty>;
   return (
     <div className="stack">
       {data.files.length > 1 && (
         <nav className={css.files} aria-label={t.diff.title}>
-          {data.files.map((f) => (
-            <a key={f.path} href={`#file-${f.path}`}>
+          {data.files.map((f, i) => (
+            <a key={f.path} href={`#file-${i}`}>
               <code className="clip">{f.path}</code>
               <Numbers file={f} />
             </a>
           ))}
         </nav>
       )}
-      {data.files.map((f) => (
-        <OneFile key={f.path} file={f} diff={parsed.get(f.path)} />
+      {data.files.map((f, i) => (
+        <OneFile key={f.path} id={`file-${i}`} file={f} source={source} live={live} />
       ))}
-      {data.truncated && <p className="hint">{t.diff.truncated}</p>}
     </div>
   );
 }
 
-function OneFile({ file, diff }: { file: File; diff?: FileDiff }) {
-  const size = diff?.lines.length ?? 0;
-  const [all, setAll] = useState(size <= LARGE);
+function OneFile({ id, file, source, live }: { id: string; file: ChangedFile; source: string; live?: boolean }) {
+  const [whole, setWhole] = useState(false);
+  const [asked, setAsked] = useState(0);
+  const alone = whole ? `/api/diff/${source}?path=${encodeURIComponent(file.path)}` : null;
+  const { data, error } = useApi<Changes>(alone, live ? { refreshInterval: 5000 } : undefined);
+  const { diff, cut } = data?.files[0] ?? file;
+  const { binary, modes, lines } = useMemo(() => readDiff(diff), [diff]);
+  const limit = Math.max(asked, lines.length <= LARGE ? LARGE : 0);
+  const note = binary ? t.diff.binary : lines.length || cut ? "" : modes.length ? t.diff.modes(modes) : t.diff.empty;
   return (
-    <details className={css.file} id={`file-${file.path}`} open>
+    <details className={css.file} id={id} open>
       <summary>
         <ChevronRight size={14} aria-hidden />
         <code className="grow clip">{file.path}</code>
         <span className="faint">{t.diff.status[file.status] ?? file.status}</span>
         <Numbers file={file} />
       </summary>
-      {diff?.binary ? (
-        <p className="hint" style={{ padding: 12 }}>
-          {t.diff.binary}
-        </p>
-      ) : all ? (
+      {note && <p className={`hint ${css.note}`}>{note}</p>}
+      {limit > 0 && lines.length > 0 && (
         <div className={css.lines}>
           <table>
             <tbody>
-              {diff?.lines.map((line, i) =>
+              {lines.slice(0, limit).map((line, i) =>
                 line.kind === "hunk" ? (
                   <tr key={i} className={css.hunk}>
                     <td colSpan={4}>{line.text || "⋯"}</td>
@@ -82,11 +83,21 @@ function OneFile({ file, diff }: { file: File; diff?: FileDiff }) {
             </tbody>
           </table>
         </div>
-      ) : (
-        <button type="button" className="btn quiet" onClick={() => setAll(true)}>
-          {t.diff.large(size)}
-        </button>
       )}
+      {lines.length > limit ? (
+        <button type="button" className="btn quiet" onClick={() => setAsked(limit + STEP)}>
+          {limit ? t.diff.more(lines.length - limit) : t.diff.large(file.added + file.deleted)}
+        </button>
+      ) : cut && data ? (
+        <p className={`hint ${css.note}`}>{t.diff.cut}</p>
+      ) : (
+        cut && (
+          <button type="button" className="btn quiet" disabled={whole && !error} onClick={() => setWhole(true)}>
+            {t.diff.whole}
+          </button>
+        )
+      )}
+      {error && <Pending error={error} />}
     </details>
   );
 }

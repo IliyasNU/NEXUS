@@ -27,6 +27,7 @@ function signInFromLink(): void {
   if (!key) return;
   history.replaceState(null, "", location.pathname + location.search);
   signIn(key);
+  refresh();
 }
 
 export function Shell({ children }: { children: ReactNode }) {
@@ -34,6 +35,9 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     signInFromLink();
     setReady(true);
+    // In a tab that shows NEXUS already, the link changes only the part after #, and the page stays.
+    addEventListener("hashchange", signInFromLink);
+    return () => removeEventListener("hashchange", signInFromLink);
   }, []);
   return ready ? (
     <Suspense>

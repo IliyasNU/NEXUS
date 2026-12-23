@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 
 const link = () => process.env.NEXUS_LINK ?? "";
 const base = () => link().split("/#")[0] ?? "";
@@ -47,6 +47,14 @@ const task = (page: Page, title: string) => page.locator(".react-flow").getByRol
 /** Next.js has an alert of its own for screen readers. */
 const refusal = (page: Page) => page.locator("p[role=alert]");
 const panel = (page: Page, key: string) => page.locator(`[data-task="${key}"]`);
+const signedIn = () => ({ Authorization: `Bearer ${link().split("token=")[1]}` });
+
+/** Something that happens without the page: another tab, the command line, an agent. */
+async function call(request: APIRequestContext, method: "GET" | "POST" | "PATCH", address: string, data?: object) {
+  const answer = await request.fetch(`${base()}/api${address}`, { method, data, headers: signedIn() });
+  expect(answer.ok(), await answer.text()).toBe(true);
+  return answer.json();
+}
 
 test("strangers have to sign in", async ({ page }) => {
   await page.goto(base());
@@ -56,6 +64,14 @@ test("strangers have to sign in", async ({ page }) => {
   await page.getByLabel("Ключ доступа").fill(link()); // the whole link is fine as well
   await page.getByRole("button", { name: "Войти" }).click();
   await expect(page.getByRole("heading", { name: "Обзор" })).toBeVisible();
+});
+
+test("strangers can use the link in a tab that is already open", async ({ page }) => {
+  await page.goto(base());
+  await expect(page.getByLabel("Ключ доступа")).toBeVisible();
+  await page.evaluate((address) => location.assign(address), link()); // only the part after # is different
+  await expect(page.getByRole("heading", { name: "Обзор" })).toBeVisible();
+  expect(page.url()).not.toContain("token");
 });
 
 test("other programs on this computer do not get the key", async ({ page, context }) => {
@@ -109,12 +125,40 @@ test("the timeline and the packet show how beta took over from alpha", async ({ 
   await expect(page.getByText("(имитация)")).toBeVisible();
 });
 
+test("a plan goes back to the agent with a comment, and another one comes", async ({ page }) => {
+  await open(page, PLAN);
+  const request = page.locator("[data-approval=plan]");
+  await expect(request).toContainText("2 задачи");
+  await task(page, "Понятные ответы при превышении").click();
+  await panel(page, "errors").getByRole("button", { name: "Отменить" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Отменить" }).click();
+  await expect(request).toContainText("1 задача");
+
+  await request.getByRole("button", { name: "Вернуть план" }).click();
+  await expect(request.getByRole("button", { name: "Вернуть план" })).toBeDisabled();
+  await request.getByLabel("Что изменить?").fill("Ответы при превышении всё-таки нужны.");
+  await request.getByRole("button", { name: "Вернуть план" }).click();
+  await expect(request).toContainText("2 задачи");
+  await expect(page.locator("[data-relay]").getByRole("link", { name: /планирование/ })).toHaveCount(2);
+  await nav(page, "Согласования").click();
+  await expect(page.getByRole("row", { name: /отклонено.*Согласовать план.*всё-таки нужны/ })).toBeVisible();
+});
+
 test("a plan can be changed before it is approved, and then runs", async ({ page }) => {
   await open(page, PLAN);
   await task(page, "Понятные ответы при превышении").click();
   await panel(page, "errors").getByRole("button", { name: "Изменить" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Название").fill("Ответы с кодом 429");
+
+  // Neither a selection that ends beside the dialog nor a click there throws away what was typed.
+  const box = (await dialog.getByLabel("Название").boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 };
+  await page.mouse.move(box.x + 60, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(4, 4, { steps: 3 });
+  await page.mouse.up();
+  await page.mouse.click(4, 4);
+  await expect(dialog.getByLabel("Название")).toHaveValue("Ответы с кодом 429");
   await dialog.getByLabel("Что должно быть верно").first().fill("Модуль errors.py не пустой");
   await dialog.getByLabel("Команда проверки").first().fill("test -s errors.py && true");
   await dialog.getByRole("button", { name: "Сохранить задачу" }).click();
@@ -132,7 +176,9 @@ test("a result is looked at, sent back only with a reason, and accepted", async 
   const request = page.locator("[data-approval=accept]");
   await request.getByRole("button", { name: "Посмотреть изменения" }).click();
   await expect(page.getByRole("dialog").getByText("todo/store.py").first()).toBeVisible();
-  await page.getByRole("button", { name: "Закрыть" }).click();
+  await page.mouse.click(4, 4); // beside the dialog, which has nothing to lose
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(request.getByRole("button", { name: "Посмотреть изменения" })).toBeFocused();
 
   await request.getByRole("button", { name: "Нужны правки" }).click();
   await expect(request.getByRole("button", { name: "Нужны правки" })).toBeDisabled();
@@ -159,13 +205,27 @@ test("somebody outside of NEXUS gets the files and brings back a patch", async (
   expect(names).toContain("catalog.py");
 
   const patch = stage("export.patch");
-  writeFileSync(patch, "--- /dev/null\n+++ b/export.py\n@@ -0,0 +1 @@\n+READY = True\n");
+  const rows = Array.from({ length: 700 }, (_, i) => `+товар ${i + 1}\n`).join("");
+  writeFileSync(
+    patch,
+    `--- /dev/null\n+++ b/export.py\n@@ -0,0 +1 @@\n+READY = True\n` +
+      `--- /dev/null\n+++ "b/товары \\"новые\\".csv"\n@@ -0,0 +1,700 @@\n${rows}`,
+  );
   await page.getByLabel("Что сделано и что осталось").fill("Выгрузка готова.");
   await page.getByLabel(/Архив с изменёнными файлами/).setInputFiles(patch);
   await page.getByRole("button", { name: "Сдать результат" }).click();
   await expect(page.getByRole("heading", { name: "Эту задачу выполняет кто-то вне NEXUS" })).toBeHidden();
   await open(page, SHOP);
   await expect(task(page, "Выгрузка каталога в CSV")).toContainText("готова");
+
+  await task(page, "Выгрузка каталога в CSV").click();
+  await panel(page, "export").getByRole("button", { name: "Показать изменения" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("row", { name: "+ READY = True" })).toBeVisible();
+  const long = dialog.locator("details").filter({ hasText: 'товары "новые".csv' });
+  await expect(long.getByRole("row")).toHaveCount(0);
+  await long.getByRole("button", { name: "Много изменений: 700 строк. Показать" }).click();
+  await expect(long.getByRole("row", { name: "+ товар 700" })).toBeVisible();
 });
 
 test("changes appear without reloading: a running agent loses its limit", async ({ page, context }) => {
@@ -188,11 +248,16 @@ test("changes appear without reloading: a running agent loses its limit", async 
 
 test("a blocked task shows what failed", async ({ page }) => {
   await open(page, SHOP);
+  const hint = "Подсказка агенту, если она нужна";
+  await page.getByLabel(hint).fill("Закройте скобку.");
   await task(page, "Поиск по названию и артикулу").click();
   const details = panel(page, "search");
+  await expect(details.getByLabel(hint)).toHaveValue("Закройте скобку."); // the request has moved, the text as well
   await expect(details.locator("[data-approval=blocked]")).toContainText("Слишком много неудачных попыток");
   await details.getByText("Вывод проверки").click();
   await expect(details.locator("pre")).toContainText("SyntaxError");
+  await details.getByRole("button", { name: "Закрыть задачу" }).click();
+  await expect(page.getByLabel(hint)).toHaveValue("Закройте скобку.");
 });
 
 test("shared memory can be corrected", async ({ page }) => {
@@ -210,15 +275,22 @@ test("shared memory can be corrected", async ({ page }) => {
   await expect(page.getByText("Убранные: 1")).toBeVisible();
 });
 
-test("agents and resources can be set up", async ({ page }) => {
+test("agents and resources can be set up", async ({ page, request }) => {
   await nav(page, "Агенты и ресурсы").click();
   await expect(page.getByRole("row", { name: /beta 1 .*имитация/ })).toBeVisible(); // what it used this week
   const beta = page.locator('[data-agent="beta"]');
   await beta.getByLabel("Приоритет").fill("7");
   await beta.getByLabel("Приоритет").press("Enter");
   await expect(page.locator("[data-agent]").first()).toHaveAttribute("data-agent", "beta"); // sorted by priority
+  await expect(beta).toContainText("Навыки: python");
   await beta.getByLabel("ревью").check();
   await expect(beta.getByLabel("ревью")).toBeChecked();
+  await expect(beta).toContainText("Навыки: python"); // a role is not everything an agent can do
+  await call(request, "PATCH", "/agents/beta", { priority: 8 });
+  await expect(beta.getByLabel("Приоритет")).toHaveValue("8");
+  await beta.getByLabel("Приоритет").focus();
+  await page.keyboard.press("Tab");
+  await expect.poll(async () => (await call(request, "GET", "/state")).agents[0].priority).toBe(8);
 
   const dialog = page.getByRole("dialog");
   await page.getByRole("button", { name: "Добавить ресурс" }).click();
@@ -229,9 +301,9 @@ test("agents and resources can be set up", async ({ page }) => {
   await dialog.getByRole("button", { name: "Добавить ресурс" }).click();
   const pool = page.locator('[data-pool="claude-api"]');
   await expect(pool).toContainText("Траты не разрешены");
-  await pool.getByLabel("Разрешить всего, $").fill("3");
+  await pool.getByLabel("Разрешить всего, $").fill("8.72"); // what is left of an amount is seldom round
   await pool.getByRole("button", { name: "Разрешить" }).click();
-  await expect(pool).toContainText("Потрачено $0.00 из $3.00");
+  await expect(pool).toContainText("Потрачено $0.00 из $8.72");
 
   // Codex reports no costs, so an amount could not be enforced.
   await page.getByRole("button", { name: "Добавить агента" }).click();
@@ -264,6 +336,64 @@ test("an objective with tasks of one's own runs to the end", async ({ page }) =>
   await expect(page.getByRole("heading", { level: 1, name: "Две заметки" })).toBeVisible();
   await expect(page.locator("[data-approval=accept]")).toContainText("nexus/dve-zametki");
   await expect(page.getByText("test -s catalog.py")).toBeVisible();
+});
+
+test("a setup that fails can be found and repaired", async ({ page, request }) => {
+  const { id } = (await call(request, "GET", "/state")).projects.find((p: { name: string }) => p.name === "shop-api");
+  await page.goto(`${base()}/projects/?id=${id}`);
+  await page.getByLabel("Подготовка копии").fill("echo there is no package.json; exit 3");
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(page.getByRole("button", { name: "Сохранить" })).toBeHidden();
+  const tasks = [{ key: "schema", title: "Схема", agent: "gamma", checks: [{ id: "there", run: "test -s schema.py" }] }];
+  const spec = { title: "Подготовка", tasks: [{ ...tasks[0], criteria: [{ id: "there", text: "Файл есть", check: "there" }] }] };
+  await call(request, "POST", `/projects/${id}/objectives`, { spec });
+
+  await open(page, "Подготовка");
+  const blocked = page.locator("[data-approval=blocked]");
+  await expect(blocked).toContainText("Не проходит подготовка копии");
+  await page.locator("[data-relay]").getByRole("link", { name: /работа/ }).last().click();
+  await expect(page.getByRole("button", { name: "Подготовка копии" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("pre")).toHaveText("there is no package.json\n");
+  await page.getByRole("complementary").getByRole("link", { name: "Настройки проекта" }).click();
+  await page.getByLabel("Подготовка копии").fill("");
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(page.getByRole("button", { name: "Сохранить" })).toBeHidden();
+  await open(page, "Подготовка");
+  await blocked.getByRole("button", { name: "Попробовать снова" }).click();
+  await expect(page.locator("[data-approval=accept]")).toBeVisible();
+});
+
+test("a hidden tab still counts what waits, and a dead connection is noticed", async ({ page, request }) => {
+  const streams: string[] = [];
+  page.on("request", (r) => void (r.url().endsWith("/api/stream") && streams.push(r.url())));
+  await page.clock.install();
+  await page.goto(`${base()}/`);
+  await expect.poll(() => streams.length).toBe(1);
+  await expect(page).toHaveTitle(/^\(\d+\) NEXUS$/);
+  await page.clock.fastForward(41_000); // longer than the server is ever silent
+  await expect(page.getByText("Нет связи, переподключаемся")).toBeVisible();
+  await page.clock.fastForward(2_000);
+  await expect(page.getByText("Нет связи, переподключаемся")).toBeHidden();
+  expect(streams.length).toBe(2);
+
+  const hide = (hidden: boolean) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { value, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  const state = await call(request, "GET", "/state");
+  const count = state.approvals.length;
+  await expect(page).toHaveTitle(`(${count}) NEXUS`);
+  await hide(true);
+  const spec = { title: "Ещё одна", autonomy: "manual", tasks: [{ key: "a", title: "A" }] };
+  const { id } = await call(request, "POST", `/projects/${state.projects[0].id}/objectives`, { spec });
+  await page.clock.fastForward(31_000);
+  await page.clock.fastForward(2_000);
+  await expect(page).toHaveTitle(`(${count + 1}) NEXUS`);
+  expect(streams.length).toBe(2);
+  await hide(false);
+  await call(request, "POST", `/objectives/${id}/cancel`, {});
+  await expect(page).toHaveTitle(`(${count}) NEXUS`);
 });
 
 test("mistakes in a plan are explained in Russian", async ({ page }) => {

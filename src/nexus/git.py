@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -77,6 +78,20 @@ class Change:
     status: str
     added: int
     deleted: int
+
+
+ESCAPES = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r"}
+
+
+def _path_in(header: str) -> str:
+    """The path in `diff --git a/x b/x`. Both halves are equal, which settles where a name with spaces ends."""
+    names = header.removeprefix("diff --git ")
+    first = names[: len(names) // 2]
+    if not first.startswith('"'):
+        return first[2:]
+    return re.sub(
+        r"\\([0-7]{3}|.)", lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else ESCAPES.get(m[1], m[1]), first[3:-1]
+    )
 
 
 class Hub:
@@ -287,10 +302,18 @@ class Hub:
             for status, path in zip(parts[::2], parts[1::2], strict=True)
         ]
 
-    def diff(self, old: str, new: str, path: str | None = None) -> str:
-        return self._git(
-            "diff", "--no-color", "--no-ext-diff", "--no-textconv", old, new, *(["--", path] if path else [])
-        )
+    def diff(self, old: str, new: str, path: str | None = None, *options: str) -> str:
+        only = ["--", f":(literal){path}"] if path else []
+        return self._git("diff", "--no-color", "--no-ext-diff", "--no-textconv", *options, old, new, *only)
+
+    def diffs(self, old: str, new: str, path: str | None = None) -> dict[str, str]:
+        """The diff of each file. Without renames, so that every path in `changes` has one."""
+        found: dict[str, str] = {}
+        for part in re.split(r"^(?=diff --git )", self.diff(old, new, path, "--no-renames"), flags=re.MULTILINE):
+            if part:
+                name = _path_in(part.partition("\n")[0])
+                found[name] = found.get(name, "") + part  # a file that turns into a link has two parts
+        return found
 
     def _entries(self, commit: str) -> dict[str, str]:
         """Path -> "mode type object" of everything in a commit or tree."""

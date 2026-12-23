@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
@@ -254,6 +254,12 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
         }
         return found
 
+    @api.get("/objectives")
+    def objectives(project_id: str | None = None) -> list[dict[str, Any]]:
+        """All of them, also those that finished long ago and are no longer in `/state`."""
+        with store.read() as tx:
+            return queries.objectives(tx, *([db.objectives.c.project_id == project_id] if project_id else []))
+
     @api.get("/objectives/{objective_id}")
     def objective(objective_id: str) -> dict[str, Any]:
         with store.read() as tx:
@@ -287,13 +293,16 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
         run_id: str,
         stream: Literal["stdout", "stderr", "setup"] = "stdout",
         tail: int = Query(100_000, ge=1, le=5_000_000),
-    ) -> PlainTextResponse:
-        """The end of what the program has printed. `X-Full-Size` tells how much there is altogether."""
+        whole: bool = False,
+    ) -> Response:
+        """The end of what the program has printed, or all of it. `X-Full-Size` tells how much there is altogether."""
         with store.read() as tx:
             tx.get(db.runs, run_id)
         path = nexus.config.runs / run_id / f"{stream}.log"
         if not path.exists():
             return PlainTextResponse("", headers={"X-Full-Size": "0"})
+        if whole:
+            return FileResponse(path, media_type="text/plain; charset=utf-8")
         with open(path, "rb") as handle:
             size = path.stat().st_size
             handle.seek(max(0, size - tail))

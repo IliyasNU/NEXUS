@@ -91,6 +91,12 @@ function TaskBox({ data: { task, agent, direction, onSelect }, selected }: NodeP
 }
 
 const nodeTypes = { task: TaskBox };
+const WORDS = {
+  "controls.ariaLabel": t.graph.controls,
+  "controls.zoomIn.ariaLabel": t.graph.zoomIn,
+  "controls.zoomOut.ariaLabel": t.graph.zoomOut,
+  "controls.fitView.ariaLabel": t.graph.fit,
+};
 const FIT = { maxZoom: 1, padding: `${MARGIN}px` } as const;
 
 /** Brings everything into view again when the plan or the size of the area changes. */
@@ -135,6 +141,7 @@ export function TaskGraph({ objective, selected, onSelect }: Props) {
         preventScrolling={false}
         zoomOnScroll={false}
         onPaneClick={() => onSelect(null)}
+        ariaLabelConfig={WORDS}
         proOptions={{ hideAttribution: true }}
       >
         {nodes.length > 4 && <Controls showInteractive={false} position="bottom-right" />}

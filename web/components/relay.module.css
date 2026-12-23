@@ -94,7 +94,11 @@
 }
 
 .run.quiet {
-  opacity: 0.3;
+  color: var(--ink-3);
+}
+
+.run.quiet .mark {
+  opacity: 0.35;
 }
 
 .active .mark {

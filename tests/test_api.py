@@ -135,8 +135,8 @@ def test_from_project_to_accepted_result(api, lab, user_repo):
     assert api.get(f"/api/runs/{work[1]['id']}/events", params={"after": events[-2]["seq"]}).json() == events[-1:]
     assert '"kind": "final"' in api.get(f"/api/runs/{work[1]['id']}/log").text
     for kind, row in (("objective", objective_id), ("task", task["id"]), ("run", work[1]["id"])):
-        changes = api.get(f"/api/diff/{kind}/{row}").json()
-        assert "todo/store.py" in {f["path"] for f in changes["files"]} and "+++ b/todo/store.py" in changes["diff"]
+        files = {f["path"]: f for f in api.get(f"/api/diff/{kind}/{row}").json()["files"]}
+        assert "+++ b/todo/store.py" in files["todo/store.py"]["diff"] and not files["todo/store.py"]["cut"]
     checkpoint = detail["checkpoints"][0]["id"]
     assert api.get(f"/api/diff/checkpoint/{checkpoint}").json()["files"]
     history = api.get("/api/events", params={"objective_id": objective_id, "limit": 500}).json()
@@ -285,7 +285,23 @@ def test_the_output_of_a_run(api, lab, user_repo):
     whole = api.get(f"{log}setup")
     assert (whole.text, whole.headers["x-full-size"]) == ("x" * 50 + "\n", "51")
     assert api.get(f"{log}setup&tail=11").text == "x" * 10 + "\n"
+    assert api.get(f"{log}setup&tail=11&whole=true").text == whole.text
     assert api.get(f"{log}stdout").headers["x-full-size"] == "0"
+
+
+def test_tasks_can_be_taken_out_of_a_plan(api, lab, user_repo):
+    lab.agent("solo", recipe="files")
+    project = lab.nexus.add_project(user_repo)
+    tasks = [{"key": k, "title": k, "depends_on": d} for k, d in (("a", []), ("b", ["a"]), ("c", []))]
+    lab.nexus.create_objective(project["id"], {"title": "Plan", "autonomy": "manual", "tasks": tasks})
+    asked = lambda: api.get("/api/approvals").json()[0]  # noqa: E731
+    assert asked()["detail"]["tasks"] == 3
+    assert api.post(f"/api/tasks/{lab.task('a')['id']}/cancel", json={}).status_code == 200
+    assert asked()["detail"]["tasks"] == 1  # b cannot be done without a
+    api.post(f"/api/tasks/{lab.task('c')['id']}/cancel", json={})
+    answer = api.post(f"/api/approvals/{asked()['id']}", json={"approve": True})
+    assert (answer.status_code, answer.json()["error"]["message"].split(".")[0]) == (409, "В плане не осталось задач")
+    assert (asked()["state"], lab.objective(asked()["objective_id"])["state"]) == ("pending", "plan_review")
 
 
 def test_the_branch_of_a_project(api, lab, user_repo):

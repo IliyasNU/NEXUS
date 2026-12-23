@@ -73,6 +73,11 @@
   min-width: 0;
 }
 
+.waits {
+  display: block;
+  color: var(--warn-ink);
+}
+
 .progress {
   display: grid;
   gap: 5px;

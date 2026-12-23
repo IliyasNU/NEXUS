@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import type { TaskDraft } from "@/lib/draft";
 import type { Agent } from "@/lib/types";
 import { t } from "@/strings/ru";
+import { WorkerOptions } from "./blocks";
 import css from "./task.module.css";
 import { Field } from "./ui";
 
@@ -110,14 +111,7 @@ export function TaskEditor(props: {
         <label className={css.pick}>
           {t.editor.agent}
           <select className="input" value={value.agent} onChange={(e) => set({ agent: e.target.value })}>
-            <option value="">{t.task.anyAgent}</option>
-            {agents
-              .filter((a) => a.capabilities.includes("work"))
-              .map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.id}
-                </option>
-              ))}
+            <WorkerOptions agents={agents} current={value.agent} />
           </select>
         </label>
         <label className="check">

@@ -7,7 +7,7 @@ The full evaluation is stored with the run, so "why this agent?" always has an a
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -18,8 +18,7 @@ from ..config import Config
 from ..db import Row, Tx
 from ..util import age_seconds, now
 
-NEUTRAL = 0.5
-WEIGHTS = {"success": 0.4, "headroom": 0.3, "skills": 0.3}
+NEUTRAL = 0.5  # stands in for what is not known
 
 
 @dataclass
@@ -29,7 +28,12 @@ class Candidate:
     reason: str = ""  # a code; the dashboard translates it
     until: str | None = None
     score: float = 0.0
-    parts: dict[str, float] = field(default_factory=dict)
+    # What the score is made of. None is unknown, and is shown as unknown.
+    passed: int = 0
+    tried: int = 0
+    headroom: float | None = None
+    skills: float | None = None
+    other_provider: bool = False
     demoted: bool = False
     priority: int = 0
 
@@ -87,8 +91,8 @@ def pool_block(pool: Row, soft_limit: float) -> tuple[str, str | None] | None:
     return None
 
 
-def success_rate(tx: Tx, agent_id: str) -> float:
-    """Share of recent attempts whose result passed the checks, smoothed towards one half."""
+def track_record(tx: Tx, agent_id: str) -> tuple[int, int]:
+    """How many of the recent attempts passed the checks, and how many there were."""
     r, v = db.runs.c, db.verifications.c
     recent = tx.find(
         db.runs,
@@ -100,7 +104,11 @@ def success_rate(tx: Tx, agent_id: str) -> float:
     )
     commits = [run["end_commit"] for run in recent if run["outcome"] == "completed"]
     passed = set(tx.connection.execute(select(v.commit_sha).where(v.commit_sha.in_(commits), v.passed)).scalars())
-    return (sum(c in passed for c in commits) + 1) / (len(recent) + 2)
+    return sum(c in passed for c in commits), len(recent)
+
+
+def _or_neutral(value: float | None) -> float:
+    return NEUTRAL if value is None else value
 
 
 def failures_on(tx: Tx, agent_id: str, task_id: str) -> int:
@@ -156,16 +164,14 @@ def choose(tx: Tx, config: Config, task: Row, kind: str, unsuited: Collection[st
         c.eligible = not c.reason
         if not c.eligible:
             continue
-        used = utilisation(pool)
-        needs = task["needs"]
-        c.parts = {
-            "success": success_rate(tx, agent["id"]),
-            "headroom": NEUTRAL if used is None else 1 - used,
-            "skills": sum(n in agent["capabilities"] for n in needs) / len(needs) if needs else NEUTRAL,
-        }
-        c.score = sum(WEIGHTS[k] * v for k, v in c.parts.items())
-        if kind == "review" and pool["provider"] not in author_providers:
-            c.parts["other_provider"] = 1.0
+        used, needs = utilisation(pool), task["needs"]
+        c.passed, c.tried = track_record(tx, agent["id"])
+        c.headroom = None if used is None else 1 - used
+        c.skills = sum(n in agent["capabilities"] for n in needs) / len(needs) if needs else None
+        success = (c.passed + 1) / (c.tried + 2)  # a single attempt proves little
+        c.score = 0.4 * success + 0.3 * _or_neutral(c.headroom) + 0.3 * _or_neutral(c.skills)
+        c.other_provider = kind == "review" and pool["provider"] not in author_providers
+        if c.other_provider:
             c.score += 1.0  # a different model family is worth more than any other signal
         # After two bad attempts by the same agent, somebody else should look at it.
         c.demoted = agent["id"] in unsuited or (kind == "work" and failures_on(tx, agent["id"], task["id"]) >= 2)

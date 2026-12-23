@@ -276,7 +276,11 @@ export interface RunDetail extends Run {
     eligible: boolean;
     why: string;
     score: number;
-    parts: Record<string, number>;
+    passed: number;
+    tried: number;
+    headroom: number | null;
+    skills: number | null;
+    other_provider: boolean;
     demoted: boolean;
     priority: number;
   }[];
@@ -306,12 +310,20 @@ export interface Handoff {
   created_at: string;
 }
 
+export interface ChangedFile {
+  path: string;
+  status: string;
+  added: number;
+  deleted: number;
+  diff: string;
+  /** Only the beginning was sent. The rest comes when somebody asks for this file alone. */
+  cut: boolean;
+}
+
 export interface Changes {
   old: string;
   new: string;
-  files: { path: string; status: string; added: number; deleted: number }[];
-  diff: string;
-  truncated: boolean;
+  files: ChangedFile[];
 }
 
 export interface HistoryEvent {

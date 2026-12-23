@@ -1,6 +1,6 @@
 /** All texts of the dashboard. States, events and reasons come from src/nexus/messages.ru.json. */
 
-import { plural } from "@/lib/format";
+import { count, plural } from "@/lib/format";
 
 export const t = {
   errors: {
@@ -60,6 +60,7 @@ export const t = {
     objectives: "Цели",
     noObjectives: "Целей пока нет.",
     finished: "Завершённые",
+    olderFinished: (n: number) => `Здесь последние ${n}. Все цели есть на страницах проектов.`,
     resources: "Ресурсы",
     noResources: "Ресурсы появятся вместе с агентами.",
     feed: "Последние события",
@@ -84,11 +85,13 @@ export const t = {
   approval: {
     open: "Открыть цель",
     changes: "Посмотреть изменения",
+    settings: "Настройки проекта",
     plan: {
       text: (n: number, author: string | null) =>
         `${plural(n, "задача", "задачи", "задач")}. ${author ? `План составил агент ${author}.` : "План составили вы."} Пока вы не согласны, ничего не запускается.`,
       yes: "Согласовать план",
-      no: "Отклонить",
+      no: "Вернуть план",
+      need: "Что изменить? Агент составит другой план.",
     },
     review: {
       yes: "Одобрить",
@@ -179,10 +182,22 @@ export const t = {
     changes: "Изменения",
     log: "Исходный вывод",
     stderr: "Поток ошибок",
+    setup: "Подготовка копии",
+    setupHelp: "Агент не начинал: сначала должны пройти команды подготовки.",
+    logCut: (shown: string, all: string) => `Показаны последние ${shown} из ${all}`,
+    logWhole: "Скачать целиком",
     choice: "Почему этот агент",
     chosen: "выбран",
     notChosen: "мог бы",
     demoted: "дважды не справился",
+    reasons: {
+      record: (passed: number, tried: number) => `проверки прошли ${passed} из ${tried} последних попыток`,
+      noRecord: "попыток ещё не было",
+      headroom: (share: string) => `свободно ${share} лимита`,
+      noHeadroom: "остаток лимита неизвестен",
+      skills: (share: string) => `нужные навыки: ${share}`,
+      otherProvider: "другой провайдер, чем у автора",
+    },
     from: "Продолжает после",
     commits: "Состояние кода",
     tokens: "Токены",
@@ -228,12 +243,19 @@ export const t = {
     cancelText: "Вместе с ней отменятся задачи, которые от неё зависят.",
     agent: "Исполнитель",
     anyAgent: "выбирает NEXUS",
+    switchedOff: (agent: string) => `${agent}, выключен`,
     reassign: "Передать",
     reassignText: (agent: string) => `Текущий агент остановится, NEXUS сохранит его работу и передаст её агенту ${agent}.`,
     needs: "Навыки",
     paths: "Файлы",
     dependsOn: "После",
     deselect: "Закрыть задачу",
+  },
+  graph: {
+    controls: "Масштаб графа",
+    zoomIn: "Крупнее",
+    zoomOut: "Мельче",
+    fit: "Показать весь граф",
   },
   editor: {
     key: "Ключ",
@@ -301,6 +323,7 @@ export const t = {
     retired: "Убранные",
     human: "вы",
     objectives: "Цели проекта",
+    noObjectives: "Целей ещё не было.",
   },
   agents: {
     title: "Агенты и ресурсы",
@@ -344,8 +367,11 @@ export const t = {
     onThisMachine: "На этом компьютере",
     system: "Система",
     isolation: "Изоляция агентов",
-    isolationOn: "работает: агент видит только свою рабочую копию",
-    isolationOff: (why: string) => `не работает${why ? `: ${why}` : ""}`,
+    isolationOn:
+      "Работает. Агент меняет только свою копию проекта, кэши и собственные служебные файлы. Каталог NEXUS, известные хранилища паролей и входы других агентов ему не видны. Остальное на компьютере он может прочитать, сеть открыта.",
+    isolationNone: "Выключена в настройках. Агент может прочитать и изменить всё, что доступно вам.",
+    isolationOff: (why: string) =>
+      `Не работает${why ? `: ${why}` : ""}. Агент может прочитать и изменить всё, что доступно вам.`,
     parallelRuns: "Запусков одновременно",
     softLimit: "Не начинать, если израсходовано",
     version: "Версия",
@@ -359,11 +385,15 @@ export const t = {
   },
   diff: {
     title: "Изменения",
-    files: (n: number) => plural(n, "файл", "файла", "файлов"),
     none: "Изменений нет.",
-    truncated: "Показана только часть: изменений слишком много.",
+    noneYet: "Изменений пока нет.",
     binary: "Двоичный файл.",
-    large: (n: number) => `Большой файл, ${plural(n, "строка", "строки", "строк")}. Показать`,
+    empty: "Пустой файл.",
+    modes: (modes: string[]) => `Содержимое то же, изменились права: ${modes.join(" → ")}`,
+    large: (n: number) => `Много изменений: ${plural(n, "строка", "строки", "строк")}. Показать`,
+    more: (n: number) => `Показать ещё, осталось строк: ${count(n)}`,
+    whole: "Показать файл до конца",
+    cut: "Это начало файла. Целиком его покажет команда nexus diff с номером задачи или запуска.",
     status: { A: "новый", M: "изменён", D: "удалён", T: "изменён" } as Record<string, string>,
   },
 };

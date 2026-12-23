@@ -35,6 +35,7 @@ export const between = (from: string | null, to: string | null) =>
 export const count = (value: number) => integer.format(value);
 export const compact = (value: number) => (value < 10_000 ? integer.format(value) : compactNumber.format(value));
 export const percent = (value: number) => percentage.format(value);
+export const bytes = (value: number) => (value < 1e6 ? `${count(Math.round(value / 1e3))} КБ` : `${count(Math.round(value / 1e5) / 10)} МБ`);
 export const money = (value: number) => `$${value.toFixed(value && value < 0.1 ? 4 : 2)}`;
 export const commit = (sha: string | null | undefined) => sha?.slice(0, 10) ?? "";
 

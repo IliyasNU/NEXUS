@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import run_git
+from nexus import queries
 from nexus.git import Hub, identity_of, inspect_repository
 from nexus.util import Conflict, NexusError
 
@@ -144,6 +145,64 @@ def test_files_can_be_put_back(hub, tmp_path):
     assert {p: hub.read_file(tree, p) for p in hub.files(tree)} == {
         ".codex": "a file\n", "A.md": "old\n", "README.md": "# Sample\n", "b.py": "x\n"
     }  # fmt: skip
+
+
+def test_every_changed_file_has_its_own_diff(hub, tmp_path):
+    """Whatever it is called. Git writes unusual names in a notation of its own and sees renames that are none."""
+    names = [
+        "with space b/x.py",
+        'say "hi".py',
+        "tab\tand\\back.py",
+        "bell\x07\x01.py",
+        "Привет, мир.py",
+        ":(exclude)a",
+        "*.py",
+    ]
+    names.append("-- x")
+    before = {
+        **{name: "old line\n" for name in names},
+        "moved.txt": "a\nb\nc\nd\n",
+        "link": "target\n",
+        "tool": "#!/bin/sh\n",
+    }
+    first = edit(hub, tmp_path, hub.resolve("refs/nexus/source/main"), before, "first")
+    ws = tmp_path / "second"
+    hub.create_workspace(first, ws)
+    for name in names:
+        (ws / name).write_text(f"new line in {names.index(name)}\n")
+    (ws / "moved.txt").rename(ws / "elsewhere.txt")
+    (ws / "link").unlink()
+    (ws / "link").symlink_to("target")
+    (ws / "tool").chmod(0o755)
+    (ws / "picture.png").write_bytes(b"\x89PNG\x00\x01")
+    (ws / "empty.txt").touch()
+    second = hub.commit(hub.snapshot(ws, tmp_path / "second.idx", first), [first], "second")
+
+    files = {f["path"]: f for f in queries.changes(hub, first, second)["files"]}
+    assert set(files) == {*names, "moved.txt", "elsewhere.txt", "link", "tool", "picture.png", "empty.txt"}
+    for number, name in enumerate(names):
+        assert f"-old line\n+new line in {number}\n" in files[name]["diff"], name
+        [alone] = queries.changes(hub, first, second, name)["files"]
+        assert alone == files[name]
+    assert (files["moved.txt"]["status"], files["elsewhere.txt"]["status"]) == ("D", "A")
+    assert "+a\n+b\n" in files["elsewhere.txt"]["diff"]
+    assert "deleted file" in files["link"]["diff"] and "new file mode 120000" in files["link"]["diff"]
+    assert "new mode 100755" in files["tool"]["diff"] and "Binary files" in files["picture.png"]["diff"]
+    assert "new file" in files["empty.txt"]["diff"]
+
+
+def test_a_long_file_does_not_hide_the_ones_after_it(hub, tmp_path, monkeypatch):
+    base = hub.resolve("refs/nexus/source/main")
+    long = "".join(f"line {i}\n" for i in range(20_000))
+    commit = edit(hub, tmp_path, base, {"a.lock": long, "b.py": "print()\n", "c.py": "print()\n"}, "long")
+    lock, b, c = queries.changes(hub, base, commit)["files"]
+    assert lock["cut"] and lock["added"] == 20_000 and len(lock["diff"]) <= queries.EACH
+    assert lock["diff"].rpartition("\n")[2].startswith("+line ")  # ends with a whole line
+    assert not b["cut"] and not c["cut"] and "+print()" in c["diff"]
+    [whole] = queries.changes(hub, base, commit, "a.lock")["files"]
+    assert not whole["cut"] and whole["diff"].endswith("+line 19999\n")
+    monkeypatch.setattr(queries, "TOGETHER", len(lock["diff"]))
+    assert [f["cut"] for f in queries.changes(hub, base, commit)["files"]] == [True, True, True]
 
 
 def test_merge_clean_and_conflicting(hub, tmp_path):

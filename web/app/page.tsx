@@ -11,6 +11,7 @@ import { t } from "@/strings/ru";
 import css from "./pages.module.css";
 
 const FINISHED = ["accepted", "cancelled"];
+const LATEST = 40; // how many finished objectives /api/state has
 
 export default function Overview() {
   const { data: state } = useOverview();
@@ -85,6 +86,7 @@ export default function Overview() {
                     </li>
                   ))}
                 </Rows>
+                {finished.length >= LATEST && <p className="hint">{t.overview.olderFinished(finished.length)}</p>}
               </Section>
             )}
           </div>

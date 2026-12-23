@@ -5,7 +5,7 @@ import { Fragment, type ReactNode, useState } from "react";
 import { send, useAction } from "@/lib/api";
 import { compact, count, dayOf, fullTime, money, percent, timeOf, upper } from "@/lib/format";
 import { label } from "@/lib/text";
-import type { ActiveRun, AgentUsage, Approval, HistoryEvent, ObjectiveSummary, Pool, Run } from "@/lib/types";
+import type { ActiveRun, Agent, AgentUsage, Approval, HistoryEvent, ObjectiveSummary, Pool, Run } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "./blocks.module.css";
 import { DiffDialog } from "./Diff";
@@ -24,22 +24,29 @@ export function Rows({ children }: { children: ReactNode }) {
 /** Where a request is shown. It names only what is not already on the page. */
 type Place = "list" | "objective" | "task";
 
+/** What was typed for each request. The card moves when its task is opened, and the text has to come along. */
+const typed = new Map<string, string>();
+
 /** The only place where a request is decided. Agents have no way to call this. */
 export function ApprovalCard({ approval, pool, place }: { approval: Approval; pool?: Pool; place: Place }) {
   const { run, busy, error } = useAction();
-  const [comment, setComment] = useState("");
-  const [returning, setReturning] = useState(false);
-  const [looking, setLooking] = useState(false);
   const { kind, detail } = approval;
-  const words = t.approval[kind];
+  const [comment, setText] = useState(typed.get(approval.id) ?? "");
+  const [returning, setReturning] = useState(kind !== "blocked" && comment !== "");
+  const [looking, setLooking] = useState(false);
+  const setComment = (value: string) => {
+    typed.set(approval.id, value);
+    setText(value);
+  };
   const decide = (approve: boolean) => send(`/api/approvals/${approval.id}`, { approve, comment });
   const target = objectiveUrl(approval.objective_id ?? "", approval.task_id);
   const changes = { review: `task/${approval.task_id}`, accept: `objective/${approval.objective_id}` }[kind as string];
   const usd = money(Number(detail.usd ?? 0));
+  const planner = detail.planned_by === "human" ? null : String(detail.planned_by);
 
   let text = approval.why;
   if (kind === "plan") {
-    text = t.approval.plan.text(Number(detail.tasks), detail.planned_by === "human" ? null : String(detail.planned_by));
+    text = t.approval.plan.text(Number(detail.tasks), planner);
   } else if (kind === "accept") {
     text = t.approval.accept.text(String(detail.branch));
   } else if (kind === "spend") {
@@ -47,9 +54,16 @@ export function ApprovalCard({ approval, pool, place }: { approval: Approval; po
   }
 
   const yes = kind === "spend" ? t.approval.spend.yes(usd) : t.approval[kind].yes;
-  const no = kind === "blocked" ? (approval.task_id ? t.approval.blocked.noTask : t.approval.blocked.noObjective) : t.approval[kind].no;
-  const needsReason = kind === "review" || kind === "accept";
-  const cancels = kind === "plan" || kind === "blocked";
+  // Somebody has to say what should be different, or the work would come back unchanged.
+  const reason = { plan: planner ? t.approval.plan.need : "", review: t.approval.review.need, accept: t.approval.accept.need }[
+    kind as string
+  ];
+  const cancels = !reason && kind !== "spend";
+  const no = cancels
+    ? approval.task_id
+      ? t.approval.blocked.noTask
+      : t.approval.blocked.noObjective
+    : t.approval[kind as "plan" | "review" | "accept" | "spend"].no;
 
   return (
     <article className={css.approval} data-approval={kind}>
@@ -72,8 +86,8 @@ export function ApprovalCard({ approval, pool, place }: { approval: Approval; po
           </Field>
         </div>
       )}
-      {returning && (
-        <Field name={(words as { need: string }).need}>
+      {returning && reason && (
+        <Field name={reason}>
           <textarea
             className="input"
             value={comment}
@@ -84,7 +98,7 @@ export function ApprovalCard({ approval, pool, place }: { approval: Approval; po
       )}
       <ErrorNote>{error}</ErrorNote>
       <div className={css.actions}>
-        {returning ? (
+        {returning && reason ? (
           <>
             <button
               type="button"
@@ -115,7 +129,7 @@ export function ApprovalCard({ approval, pool, place }: { approval: Approval; po
                 type="button"
                 className="btn"
                 disabled={busy}
-                onClick={() => (needsReason ? setReturning(true) : run(() => decide(false)))}
+                onClick={() => (reason ? setReturning(true) : run(() => decide(false)))}
               >
                 {no}
               </button>
@@ -124,6 +138,11 @@ export function ApprovalCard({ approval, pool, place }: { approval: Approval; po
               <button type="button" className="btn quiet" onClick={() => setLooking(true)}>
                 {t.approval.changes}
               </button>
+            )}
+            {detail.code === "setup_broken" && (
+              <Link className="btn quiet" href={`/projects/?id=${approval.project_id}`}>
+                {t.approval.settings}
+              </Link>
             )}
             {place === "list" && (
               <Link className="btn quiet" href={target}>
@@ -154,7 +173,6 @@ export function Approvals({ list, pools, place = "list" }: { list: Approval[]; p
   );
 }
 
-/** How far the tasks of an objective are, as one bar and in words. */
 /** What agents used, as far as their programs report it. */
 export function UsageTable({ rows }: { rows: AgentUsage[] }) {
   const priced = rows.some((u) => u.cost_usd !== null);
@@ -195,6 +213,7 @@ export function UsageTable({ rows }: { rows: AgentUsage[] }) {
   );
 }
 
+/** How far the tasks of an objective are, as one bar and in words. */
 export function TaskProgress({ counts }: { counts: Record<string, number> }) {
   const sum = (...states: string[]) => states.reduce((n, state) => n + (counts[state] ?? 0), 0);
   const parts = {
@@ -226,6 +245,7 @@ export function ObjectiveRow({ objective, project }: { objective: ObjectiveSumma
           {objective.title}
         </span>
         {project && <span className="faint">{project}</span>}
+        {objective.why && <span className={css.waits}>{upper(objective.why)}</span>}
       </span>
       <TaskProgress counts={objective.tasks} />
       <span className="faint" style={{ textAlign: "right" }}>
@@ -252,6 +272,22 @@ export function ActiveRunRow({ run }: { run: ActiveRun }) {
         <Elapsed from={run.started_at ?? run.created_at} to={null} />
       </span>
     </Link>
+  );
+}
+
+/** Everybody who can take a task. Whoever has it stays in the list, even when switched off since. */
+export function WorkerOptions({ agents, current }: { agents: Agent[]; current: string }) {
+  return (
+    <>
+      <option value="">{t.task.anyAgent}</option>
+      {agents
+        .filter((a) => a.id === current || (a.enabled && a.capabilities.includes("work")))
+        .map((a) => (
+          <option key={a.id} value={a.id}>
+            {a.enabled ? a.id : t.task.switchedOff(a.id)}
+          </option>
+        ))}
+    </>
   );
 }
 

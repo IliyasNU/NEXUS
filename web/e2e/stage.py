@@ -69,7 +69,7 @@ def main(root: Path, port: int) -> None:
     modules = {t["key"]: {f"{t['key']}.py": f'"""{t["title"]}."""\n\nREADY = True\n'} for t in SHOP + PLAN["tasks"]}
     todo_agents = {"capabilities": ["work"], "delay": 0.1}
     lab.agent("alpha", stop={"after": 2, "how": "quota"}, resets_in=5400, priority=1, **todo_agents)
-    lab.agent("beta", **todo_agents)
+    lab.agent("beta", capabilities=["work", "python"], delay=0.1)
 
     todo = nexus.add_project(repository(root / "todo-app", {"README.md": "# Список дел\n"}))
     plan = yaml.safe_load(TODO.read_text())

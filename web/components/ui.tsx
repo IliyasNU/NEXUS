@@ -22,6 +22,7 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -60,12 +61,15 @@ export function StateIcon({ code, size = 14 }: { code: string; size?: number }) 
   );
 }
 
+const OVER = ["done", "accepted", "cancelled"];
+
 export function StateBadge(props: { section: Parameters<typeof label>[0]; code: string; held?: boolean }) {
-  const code = props.held ? "paused" : props.code;
+  const held = props.held && !OVER.includes(props.code); // what was cancelled during a pause is no longer paused
+  const code = held ? "paused" : props.code;
   return (
     <span className={css.state} data-state={code}>
       <StateIcon code={code} />
-      {props.held ? label("task_state", "paused") : label(props.section, code)}
+      {held ? label("task_state", "paused") : label(props.section, code)}
     </span>
   );
 }
@@ -127,8 +131,10 @@ export function Elapsed({ from, to }: { from: string | null; to: string | null }
 
 export function Dialog(props: { title: ReactNode; onClose: () => void; wide?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const pressedOutside = useRef(false);
   const id = useId();
-  useEffect(() => {
+  // Closed while it is still in the page, a dialog gives the focus back to the button that opened it.
+  useLayoutEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
     return () => dialog?.close();
@@ -142,7 +148,14 @@ export function Dialog(props: { title: ReactNode; onClose: () => void; wide?: bo
         event.preventDefault();
         props.onClose();
       }}
-      onClick={(event) => event.target === ref.current && props.onClose()}
+      onPointerDown={(event) => {
+        pressedOutside.current = event.target === ref.current;
+      }}
+      onClick={(event) => {
+        // Selecting text can end outside as well. And a form would lose what was typed.
+        const outside = pressedOutside.current && event.target === ref.current;
+        if (outside && !ref.current?.querySelector("form")) props.onClose();
+      }}
     >
       <header>
         <h2 id={id}>{props.title}</h2>
@@ -178,7 +191,13 @@ export function ActionButton({
   };
   return (
     <>
-      <button type="button" className={className} disabled={busy} {...rest} onClick={() => (confirm ? setAsking(true) : go())}>
+      <button
+        type="button"
+        className={className}
+        disabled={busy && !asking}
+        {...rest}
+        onClick={() => (confirm ? setAsking(true) : go())}
+      >
         {children}
       </button>
       {error && !asking && (

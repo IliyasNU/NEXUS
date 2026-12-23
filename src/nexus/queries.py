@@ -19,27 +19,40 @@ RUN_SUMMARY = [
 ]  # fmt: skip
 
 
+OBJECTIVE_SUMMARY = [c for c in db.objectives.c if c.name not in ("protected", "checks", "base_commit", "head_commit")]
+# How many characters of a diff are sent: of each file, of all files together, and of a file somebody asks for.
+EACH, TOGETHER, ALONE = 50_000, 1_000_000, 5_000_000
+
+
 def _runs(tx: Tx, *conditions: Any) -> list[Row]:
     r = db.runs.c
     rows = tx.all(select(*RUN_SUMMARY).where(*conditions).order_by(r.created_at, r.id))
     return [{**row, "error": messages.detail(row["error"] or "")} for row in rows]
 
 
-def overview(tx: Tx, finished_limit: int = 40) -> dict[str, Any]:
-    """Everything the main screen shows."""
-    o = db.objectives.c
-    objectives = tx.find(db.objectives, o.state.not_in(OBJECTIVE_FINAL), order=o.created_at.desc())
-    objectives += tx.find(db.objectives, o.state.in_(OBJECTIVE_FINAL), order=o.updated_at.desc(), limit=finished_limit)
-    t = db.tasks.c
+def objectives(tx: Tx, *conditions: Any, order: Any = None, limit: int = 1000) -> list[Row]:
+    """What a list shows of each objective, newest first."""
+    o, t = db.objectives.c, db.tasks.c
+    order = o.created_at.desc() if order is None else order
+    rows = tx.all(select(*OBJECTIVE_SUMMARY).where(*conditions).order_by(order, o.id).limit(limit))
+    states = select(t.objective_id, t.state, func.count().label("n")).where(t.objective_id.in_([x["id"] for x in rows]))
     counts: dict[str, dict[str, int]] = {}
-    rows = tx.all(select(t.objective_id, t.state, func.count().label("n")).group_by(t.objective_id, t.state))
-    for row in rows:
+    for row in tx.all(states.group_by(t.objective_id, t.state)):
         counts.setdefault(row["objective_id"], {})[row["state"]] = row["n"]
+    return [{**x, "tasks": counts.get(x["id"], {}), "why": messages.note(x["note"])} for x in rows]
+
+
+def overview(tx: Tx, finished: int = 40) -> dict[str, Any]:
+    """Everything the main screen shows. Of the finished objectives only the latest: see `objectives` for all."""
+    o = db.objectives.c
     return {
         "projects": [project(tx, p) for p in tx.find(db.projects, order=db.projects.c.name)],
         "agents": [agent(a) for a in tx.find(db.agents, order=(db.agents.c.priority.desc(), db.agents.c.id))],
         "pools": [pool(p) for p in tx.find(db.pools, order=db.pools.c.id)],
-        "objectives": [{**x, "tasks": counts.get(x["id"], {}), "why": messages.note(x["note"])} for x in objectives],
+        "objectives": [
+            *objectives(tx, o.state.not_in(OBJECTIVE_FINAL)),
+            *objectives(tx, o.state.in_(OBJECTIVE_FINAL), order=o.updated_at.desc(), limit=finished),
+        ],
         "approvals": approvals(tx),
         "active_runs": active_runs(tx),
         "cursor": last_event(tx),
@@ -91,8 +104,12 @@ def approvals(tx: Tx, state: str = "pending", limit: int = 100) -> list[Row]:
 
 def _explained(tx: Tx, approvals: list[Row]) -> list[Row]:
     """Requests with the names of what they are about, and in words what led to them."""
+    t = db.tasks.c
     for row in approvals:
         kind, detail = row["kind"], row["detail"]
+        if kind == "plan" and row["state"] == "pending":  # tasks can be taken out of a plan
+            left = select(func.count()).where(t.objective_id == row["objective_id"], t.state == "draft")
+            row["detail"] = {**detail, "tasks": tx.scalar(left)}
         row["why"] = messages.label("why_review", detail["why"]) if kind == "review" else ""
         if kind == "blocked":
             row["why"] = messages.note(detail)
@@ -284,16 +301,19 @@ def change_range(tx: Tx, kind: str, row_id: str) -> tuple[str, str, str]:
     return objective_row["project_id"], old, row["head_commit"] or old
 
 
-def changes(hub: Hub, old: str, new: str, path: str | None = None, limit: int = 400_000) -> dict[str, Any]:
-    """Changed files with statistics, and the diff as text."""
-    text = hub.diff(old, new, path) if old != new else ""
-    return {
-        "old": old,
-        "new": new,
-        "files": [vars(c) for c in hub.changes(old, new)] if old != new else [],
-        "diff": text[:limit],
-        "truncated": len(text) > limit,
-    }
+def changes(hub: Hub, old: str, new: str, path: str | None = None) -> dict[str, Any]:
+    """Changed files with statistics and their diffs. `cut` marks those that are longer than what is sent."""
+    changed = [c for c in hub.changes(old, new) if path in (None, c.path)] if old != new else []
+    diffs = hub.diffs(old, new, path) if changed else {}
+    each, room = (ALONE, ALONE) if path else (EACH, TOGETHER)
+    files = []
+    for change in changed:
+        text = diffs.get(change.path, "")
+        limit = min(each, room)
+        shown = text if len(text) <= limit else text[:limit].rpartition("\n")[0]
+        room -= len(shown)
+        files.append({**vars(change), "diff": shown, "cut": len(shown) < len(text)})
+    return {"old": old, "new": new, "files": files}
 
 
 def _with_names(tx: Tx, rows: list[Row]) -> list[Row]:
