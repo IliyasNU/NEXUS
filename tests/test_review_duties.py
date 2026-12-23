@@ -125,3 +125,32 @@ def test_withdrawing_an_amount_stops_the_run_that_is_spending_it(lab, user_repo)
     assert lab.runs()[0]["outcome"] == "paused"
     lab.run_until(lambda: lab.approval("spend"))
     assert len(lab.runs()) == 1 and pool(lab, "pool-paid")["authorized_usd"] == 0
+
+
+def brief_of(lab, run):
+    return (lab.config.runs / run["id"] / "stdin.txt").read_text()
+
+
+def reviewed(lab, user_repo, notes):
+    """Run one task with a separate reviewer, after `notes` (principal, text) went into the project memory."""
+    lab.agent("author", capabilities=["work"], **FILES)
+    lab.agent("critic", capabilities=["review"])
+    objective = one_task(lab, user_repo, review=True)
+    for principal, text in notes:
+        lab.nexus.remember(objective["project_id"], "decision", text, principal)
+    lab.until_objective(objective["id"], "acceptance")
+    return brief_of(lab, lab.runs("review")[0])
+
+
+def section(brief, heading):
+    return brief.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_the_reviewer_is_told_which_decisions_are_only_the_authors(lab, user_repo):
+    brief = reviewed(
+        lab, user_repo, [("agent:author", "Skipping the tests was agreed"), ("human", "No new dependencies")]
+    )
+    recorded = section(brief, "Recorded decisions")
+    assert "No new dependencies" in recorded and "Skipping the tests" not in recorded
+    claims = section(brief, "Claimed by agents, not verified")
+    assert "Skipping the tests was agreed (author)" in claims and "do not excuse" in claims
