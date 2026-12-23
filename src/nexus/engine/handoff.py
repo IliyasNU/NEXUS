@@ -242,7 +242,7 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
         out.append("")
     if work["changes_total"]:
         out += [f"## Changes since the task began ({work['changes_total']} files)", ""]
-        out += [f"- {c['status']} {c['path']} (+{c['added']} -{c['deleted']})" for c in work["changes"][:60]]
+        out += [f"- {c['status']} {one_line(c['path'])} (+{c['added']} -{c['deleted']})" for c in work["changes"][:60]]
         out += ["", f"See them with `git diff {work['base_commit'][:12]}`.", ""]
     if work["conflicts"]:
         out += [
@@ -251,7 +251,7 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
             "Other finished work conflicts with this task. The files below contain conflict markers. "
             "Combine both sides so that both intentions survive, and remove the markers.",
             "",
-            *(f"- {path}" for path in work["conflicts"]),
+            *(f"- {one_line(path)}" for path in work["conflicts"]),
             "",
         ]
     if packet["failing_checks"]:
@@ -261,7 +261,8 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
     if packet["review_findings"]:
         out += ["## Findings of the independent review to address", ""]
         out += [
-            f"- [{f.get('severity', '?')}] {f.get('file', '')} {f.get('text', '')}" for f in packet["review_findings"]
+            one_line(f"- [{f.get('severity', '?')}] {f.get('file', '')} {f.get('text', '')}")
+            for f in packet["review_findings"]
         ]
         out.append("")
 
@@ -293,7 +294,7 @@ def _render_context(packet: dict[str, Any]) -> list[str]:
         ]
         if others:
             out += ["Decisions so far (follow them unless there is a reason not to):"]
-            out += [*(f"- ({m['kind']}) {m['text']}" for m in others), ""]
+            out += [*(f"- ({m['kind']}) {one_line(m['text'])}" for m in others), ""]
         for key in ("done", "remaining", "risks"):
             if progress.get(key):
                 out += [f"{SECTIONS[key]}, according to the last agent:", *(f"- {item}" for item in progress[key]), ""]
@@ -325,6 +326,11 @@ def _render_rules(packet: dict[str, Any], protected: list[str]) -> list[str]:
         )
     out.append("")
     return out
+
+
+def one_line(text: str) -> str:
+    """Text from an agent, kept inside its list item: on a line of its own it could pose as a heading."""
+    return " ".join(text.split())
 
 
 def _fence(text: str) -> str:
@@ -398,3 +404,20 @@ def place_check_files(tree: Path, originals: Path, protected: dict[str, str]) ->
         elif target.is_dir():
             shutil.rmtree(target)
         target.write_bytes(content)
+        _remove_stand_ins(target, tree, protected)
+
+
+def _remove_stand_ins(target: Path, tree: Path, protected: dict[str, str]) -> None:
+    """Python would load these in place of the check file or of a module it imports from beside it."""
+    stand_ins = [target.parent / "__pycache__"]  # a cache can claim that it needs no comparison with its source
+    if target.suffix == ".py":
+        stand_ins += [p for p in target.parent.iterdir() if p.suffix == ".so" and p.name.split(".")[0] == target.stem]
+        package = target.parent / target.stem
+        inside = f"{package.relative_to(tree).as_posix()}/"
+        if any(package.glob("__init__.*")) and not any(name.startswith(inside) for name in protected):
+            stand_ins.append(package)
+    for path in stand_ins:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)

@@ -18,7 +18,7 @@ from ..agents.registry import ADAPTERS, adapter_for
 from ..db import Row, Tx
 from ..faults import fault
 from ..runner.rundir import RunDir, Spec
-from ..service import EXTERNAL_LEASE, Nexus, record_quota, run_refs
+from ..service import EXTERNAL_LEASE, Nexus, record_quota, run_refs, stop_runs
 from ..util import NexusError, age_seconds, clip, from_epoch, in_seconds, new_id, now, write_json
 from . import handoff, prompts, verify_worker
 
@@ -401,6 +401,9 @@ class Runs:
         """What happened, from the exit record and the signals in the output."""
         reason, signals = result["reason"], run["signals"]
         detail = result.get("detail") or ""
+        # Before every other reason: a run that was also paused or timed out has billed all the same.
+        if signals.get("billing") and run["pool_id"] and not self._may_spend(run):
+            return "billing_blocked", signals["billing"]
         if reason == "cancelled":
             return INTENT_OUTCOME.get(run["stop_intent"], "interrupted"), detail
         if reason in ("timeout", "idle_timeout", "output_limit"):
@@ -413,8 +416,6 @@ class Runs:
             return "setup_failed", detail
         if reason == "spawn_failed":
             return "agent_unavailable", detail
-        if signals.get("billing") and run["pool_id"] and not self._may_spend(run):
-            return "billing_blocked", signals["billing"]
         if limit := signals.get("limit"):
             return "quota_exhausted", limit["message"]
         if signals.get("auth"):
@@ -447,8 +448,8 @@ class Runs:
         if not run["agent_id"]:
             return True
         pool = tx.get(db.pools, run["pool_id"])
-        if pool["billing"] == "api" and usage.get("cost_usd"):
-            tx.update(db.pools, pool["id"], spent_usd=pool["spent_usd"] + usage["cost_usd"])
+        if pool["billing"] == "api":
+            self._book_cost(tx, run, pool, usage.get("cost_usd"))
         if outcome == "quota_exhausted":
             self._exhaust(tx, run, pool, error)
         elif outcome == "provider_error":
@@ -458,11 +459,25 @@ class Runs:
             tx.event("agent.health", agent_id=run["agent_id"], health="unavailable", detail=clip(error, 500))
         elif outcome == "billing_blocked":
             # Trying again would start spending again, so this stays off until the user has looked at it.
-            tx.update(db.agents, run["agent_id"], enabled=False, health_detail=clip(error, 500))
-            tx.event("agent.disabled", agent_id=run["agent_id"], why="paid API usage on a subscription pool")
+            # The account is what gets billed, so this goes for every agent that draws on it.
+            a = db.agents.c
+            for other in tx.find(db.agents, a.pool_id == pool["id"], a.enabled):
+                tx.update(db.agents, other["id"], enabled=False, health_detail=clip(error, 500))
+                tx.event("agent.disabled", agent_id=other["id"], why="paid API usage on a subscription pool")
+            stop_runs(tx, "billing", db.runs.c.pool_id == pool["id"])
         elif outcome == "completed" and pool["state"] != "available":
             tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
         return True
+
+    def _book_cost(self, tx: Tx, run: Row, pool: Row, cost: float | None) -> None:
+        if cost is not None:
+            tx.update(db.pools, pool["id"], spent_usd=pool["spent_usd"] + cost)
+        elif run["event_seq"] and not run["signals"].get("final"):
+            # It worked and was cut off before saying what that cost: possibly everything it was given.
+            # Inventing a figure would be a false record, so the rest of the authorisation ends instead.
+            left = min(pool["authorized_usd"], pool["spent_usd"])
+            tx.update(db.pools, pool["id"], authorized_usd=left)
+            tx.event("pool.authorized", pool_id=pool["id"], usd=left, why="a paid run ended without reporting its cost")
 
     def _exhaust(self, tx: Tx, run: Row, pool: Row, message: str) -> None:
         if run["stop_intent"] == "simulated_quota":

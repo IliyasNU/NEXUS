@@ -9,6 +9,7 @@ engine, which picks the changes up. That keeps commands usable from any process:
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import shutil
 from pathlib import Path
@@ -147,8 +148,8 @@ class Nexus:
     ) -> Row:
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", agent_id):
             raise NexusError("Agent ids consist of lower case letters, digits, '.', '_' and '-'")
-        if agent_id == HUMAN:  # what an agent does is recorded under its id, and this one means the user
-            raise NexusError("The id '{id}' is reserved for the user", id=agent_id)
+        if agent_id in (HUMAN, "nexus"):  # authors are recorded by agent id
+            raise NexusError("The agent id {id} is reserved", id=agent_id)
         implementation = adapter_for(adapter, config)
         with self.store.write() as tx:
             pool = tx.get(db.pools, pool_id)
@@ -223,10 +224,16 @@ class Nexus:
         require_human(principal)
         if usd < 0:
             raise NexusError("The amount cannot be negative")
+        if not math.isfinite(usd):
+            raise NexusError("The amount must be a finite number")
         with self.store.write() as tx:
-            if tx.get(db.pools, pool_id)["billing"] != "api":
+            pool = tx.get(db.pools, pool_id)
+            if pool["billing"] != "api":
                 raise NexusError("Only pools with billing 'api' can spend money")
             tx.update(db.pools, pool_id, authorized_usd=usd)
+            if usd < pool["authorized_usd"]:
+                # A running CLI keeps the limit it was started with. It has to start again under the new one.
+                stop_runs(tx, "pause", db.runs.c.pool_id == pool_id)
             tx.event("pool.authorized", actor=principal, pool_id=pool_id, usd=usd)
             withdraw_approvals(tx, f"pool:{pool_id}")
 
@@ -282,7 +289,7 @@ class Nexus:
             tx.event(f"{kind}.{'paused' if held else 'resumed'}", actor=principal, **where)
             if held:
                 column = db.runs.c.task_id if kind == "task" else db.runs.c.objective_id
-                _stop_runs(tx, "pause", column == row_id, db.runs.c.kind != "verify")
+                stop_runs(tx, "pause", column == row_id, db.runs.c.kind != "verify")
 
     def cancel_objective(self, objective_id: str, principal: str = HUMAN) -> None:
         require_human(principal)
@@ -293,7 +300,7 @@ class Nexus:
                 if task["state"] not in TASK_FINAL:
                     move_task(tx, task, "cancelled", actor=principal)
             move_objective(tx, objective, "cancelled", actor=principal)
-            _stop_runs(tx, "cancel", db.runs.c.objective_id == objective_id)
+            stop_runs(tx, "cancel", db.runs.c.objective_id == objective_id)
             withdraw_approvals(tx, f"objective:{objective_id}", *(f"task:{t['id']}" for t in tasks))
 
     # -- tasks -----------------------------------------------------------------------------
@@ -327,7 +334,7 @@ class Nexus:
             tx.event("task.reassigned", actor=principal, **refs(tx, task=task), agent_id=agent_id)
             r = db.runs.c
             if agent_id:
-                _stop_runs(tx, "reassign", r.task_id == task_id, r.kind == "work", r.agent_id != agent_id)
+                stop_runs(tx, "reassign", r.task_id == task_id, r.kind == "work", r.agent_id != agent_id)
 
     def update_draft(self, task_id: str, changes: dict[str, Any], principal: str = HUMAN) -> Row:
         """Edit a planned task before the plan is approved."""
@@ -353,7 +360,7 @@ class Nexus:
             run = tx.get(db.runs, run_id)
             if run["state"] == "finished" or run["kind"] != "work":
                 raise Conflict("Only a running work session can be interrupted this way")
-            _stop_runs(tx, "simulated_quota", db.runs.c.id == run_id)
+            stop_runs(tx, "simulated_quota", db.runs.c.id == run_id)
 
     # -- approvals -------------------------------------------------------------------------
 
@@ -546,7 +553,7 @@ def run_refs(run: Row) -> dict[str, Any]:
     return {"run_id": run["id"], **{k: run[k] for k in ("project_id", "objective_id", "task_id")}}
 
 
-def _stop_runs(tx: Tx, intent: str, *conditions: Any) -> None:
+def stop_runs(tx: Tx, intent: str, *conditions: Any) -> None:
     for run in tx.find(db.runs, db.runs.c.state != "finished", *conditions):
         # Cancelling overrides a softer request that has not taken effect yet.
         if run["stop_intent"] is None or intent == "cancel":
@@ -617,7 +624,7 @@ def cancel_with_dependents(tx: Tx, task: Row, principal: str) -> None:
         if tx.get(db.tasks, current["id"])["state"] in TASK_FINAL:
             continue
         move_task(tx, current, "cancelled", actor=principal)
-        _stop_runs(tx, "cancel", db.runs.c.task_id == current["id"])
+        stop_runs(tx, "cancel", db.runs.c.task_id == current["id"])
         withdraw_approvals(tx, f"task:{current['id']}")
         d = db.task_deps.c
         dependents = select(d.task_id).where(d.depends_on == current["id"])

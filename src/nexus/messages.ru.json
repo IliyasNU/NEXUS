@@ -362,8 +362,9 @@
     "{id} is neither an objective nor a task": "{id}: это не цель и не задача",
     "NEXUS is already running with {home}": "NEXUS уже запущен для каталога {home}",
     "The brief is missing from the workspace {path}": "В рабочем каталоге {path} нет файла с заданием",
-    "The id '{id}' is reserved for the user": "Имя «{id}» зарезервировано для пользователя",
-    "{repo} has no branch {branch}": "В репозитории {repo} нет ветки {branch}"
+    "{repo} has no branch {branch}": "В репозитории {repo} нет ветки {branch}",
+    "The agent id {id} is reserved": "Имя агента «{id}» занято самим NEXUS",
+    "The amount must be a finite number": "Сумма должна быть обычным числом"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",
