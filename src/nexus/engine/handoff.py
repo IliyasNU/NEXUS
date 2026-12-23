@@ -398,3 +398,20 @@ def place_check_files(tree: Path, originals: Path, protected: dict[str, str]) ->
         elif target.is_dir():
             shutil.rmtree(target)
         target.write_bytes(content)
+        _remove_stand_ins(target, tree, protected)
+
+
+def _remove_stand_ins(target: Path, tree: Path, protected: dict[str, str]) -> None:
+    """Python would load these in place of the check file or of a module it imports from beside it."""
+    stand_ins = [target.parent / "__pycache__"]  # a cache can claim that it needs no comparison with its source
+    if target.suffix == ".py":
+        stand_ins += [p for p in target.parent.iterdir() if p.suffix == ".so" and p.name.split(".")[0] == target.stem]
+        package = target.parent / target.stem
+        inside = f"{package.relative_to(tree).as_posix()}/"
+        if any(package.glob("__init__.*")) and not any(name.startswith(inside) for name in protected):
+            stand_ins.append(package)
+    for path in stand_ins:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)

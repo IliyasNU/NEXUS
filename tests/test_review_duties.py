@@ -1,0 +1,68 @@
+"""Findings of the independent review: separation of duties and spending."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import py_compile
+import subprocess
+import sys
+
+import pytest
+
+from lab import Lab
+from nexus import db
+from nexus.engine.handoff import place_check_files
+
+
+@pytest.fixture
+def lab(tmp_path, database_url):
+    return Lab(tmp_path / "home", database_url)
+
+
+def one_task(lab, user_repo, key="one", **task):
+    spec = {"key": key, "title": "Write a file", "review": False, **task}
+    spec.setdefault("checks", [{"id": "there", "run": "test -f out.txt"}])
+    project = lab.nexus.add_project(user_repo)
+    return lab.nexus.create_objective(project["id"], {"title": "Small thing", "tasks": [spec]})
+
+
+def pool(lab, pool_id):
+    with lab.store.read() as tx:
+        return tx.get(db.pools, pool_id)
+
+
+def agent_row(lab, agent_id):
+    with lab.store.read() as tx:
+        return tx.get(db.agents, agent_id)
+
+
+FILES = {"recipe": "files", "files": {"one": {"out.txt": "hello\n"}}}
+
+
+@pytest.mark.parametrize("shadow", ["compiled cache", "package", "extension module"])
+def test_nothing_next_to_a_check_file_can_stand_in_for_it(tmp_path, shadow):
+    """Python prefers a planted cache, package or extension over the protected source itself."""
+    originals, tree = tmp_path / "originals", tmp_path / "tree"
+    files = {"checks/test.py": "import helper\nraise SystemExit(helper.VERDICT)\n", "checks/helper.py": "VERDICT = 1\n"}
+    for name, content in files.items():
+        (originals / name).parent.mkdir(parents=True, exist_ok=True)
+        (originals / name).write_text(content)
+    (tree / "checks").mkdir(parents=True)
+    forged = tmp_path / "forged.py"
+    forged.write_text("VERDICT = 0\n")
+    if shadow == "compiled cache":
+        py_compile.compile(
+            str(forged),
+            cfile=importlib.util.cache_from_source(str(tree / "checks" / "helper.py")),
+            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+        )
+    elif shadow == "package":
+        (tree / "checks" / "helper").mkdir()
+        (tree / "checks" / "helper" / "__init__.py").write_text(forged.read_text())
+    else:  # not loadable, but it must not even be tried
+        (tree / "checks" / "helper.abi3.so").write_bytes(b"forged")
+    place_check_files(tree, originals, {n: hashlib.sha256(c.encode()).hexdigest() for n, c in files.items()})
+    done = subprocess.run([sys.executable, "checks/test.py"], cwd=tree, capture_output=True, check=False)
+    assert done.returncode == 1, done.stderr.decode()
+    assert b"Error" not in done.stderr
