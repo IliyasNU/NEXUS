@@ -84,3 +84,23 @@ def test_nothing_is_published_after_the_objective_was_cancelled(lab, user_repo):
         lab.engine._advance_objective(as_the_tick_read_it)
 
     assert run_git(user_repo, "branch", "--list", "nexus/*") == ""
+
+
+# -- retrying ---------------------------------------------------------------------------------
+
+
+def test_retrying_a_plan_that_could_not_be_written_tries_again(lab, user_repo):
+    lab.agent("planner", capabilities=["plan"], plan={})
+    project = lab.nexus.add_project(user_repo)
+    objective = lab.nexus.create_objective(project["id"], {"title": "Plan me"})
+    approval = lab.run_until(lambda: lab.approval("blocked"))
+    before = len(lab.runs("plan"))
+
+    lab.nexus.decide(approval["id"], True)
+
+    lab.run_until(lambda: len(lab.runs("plan")) > before or lab.approval("blocked"))
+    assert len(lab.runs("plan")) > before, lab.describe()
+    # And it still gives up again after as many attempts as before.
+    lab.run_until(lambda: lab.approval("blocked"))
+    assert len(lab.runs("plan")) == 2 * before
+    assert lab.objective(objective["id"])["state"] == "blocked"

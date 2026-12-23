@@ -376,7 +376,14 @@ class Engine:
         mine = tx.find(db.runs, r.objective_id == objective["id"], r.kind == "plan", order=r.created_at)
         if any(x["state"] != "finished" for x in mine):
             return
-        if sum(x["outcome"] in ("completed", *FAILURES) for x in mine) >= 3:
+        # Attempts from before the user said "try again" are not held against the new ones.
+        a = db.approvals.c
+        asked = tx.find(
+            db.approvals, a.subject == f"objective:{objective['id']}", a.kind == "blocked", a.state == "approved",
+            order=a.decided_at.desc(), limit=1,
+        )  # fmt: skip
+        since = asked[0]["decided_at"] if asked else ""
+        if sum(x["outcome"] in ("completed", *FAILURES) and x["created_at"] > since for x in mine) >= 3:
             self._block_objective(tx, objective, "planning_failed", "planning")
             return
         pseudo_task: Row = {"id": None, "needs": [], "pinned_agent": None}
