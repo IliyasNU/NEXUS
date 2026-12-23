@@ -497,9 +497,7 @@ class Nexus:
         """A sign of life from an external agent. Extends its lease."""
         self.external_run(run_id, agent_id)
         with self.store.write() as tx:
-            run = tx.get(db.runs, run_id)
-            if run["state"] != "running":
-                raise Conflict("This run is {state}", state=run["state"])
+            run = _open_run(tx, run_id)
             seq = run["event_seq"] + 1
             tx.insert(db.run_events, run_id=run_id, seq=seq, ts=now(), kind="message", text=text[:4000], data={})
             tx.update(db.runs, run_id, event_seq=seq, lease_until=in_seconds(EXTERNAL_LEASE))
@@ -520,9 +518,7 @@ class Nexus:
         """Hand the work back. NEXUS checks it like any other result."""
         self.external_run(run_id, agent_id)
         with self.store.write() as tx:
-            run = tx.get(db.runs, run_id)
-            if run["state"] != "running":
-                raise Conflict("This run is {state}", state=run["state"])
+            run = _open_run(tx, run_id)
             final = {"ok": complete, "text": summary, "submitted": True}
             tx.update(db.runs, run_id, signals={**run["signals"], "final": final})
             tx.event("run.submitted", actor=f"agent:{agent_id}", **run_refs(run), complete=complete)
@@ -534,6 +530,14 @@ class Nexus:
 def _release_pool(tx: Tx, pool: Row, actor: str, why: str) -> None:
     tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
     tx.event("pool.available", actor=actor, pool_id=pool["id"], why=why)
+
+
+def _open_run(tx: Tx, run_id: str) -> Row:
+    """An external run that still takes reports."""
+    run = tx.get(db.runs, run_id)
+    if run["state"] != "running" or run["signals"].get("expired"):
+        raise Conflict("This run is {state}", state="expired" if run["signals"].get("expired") else run["state"])
+    return run
 
 
 def run_refs(run: Row) -> dict[str, Any]:

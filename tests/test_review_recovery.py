@@ -9,10 +9,10 @@ import pytest
 
 from conftest import run_git
 from lab import Lab
-from nexus import demo
+from nexus import db, demo
 from nexus.agents.base import Launch
 from nexus.agents.mock import MockAdapter
-from nexus.util import Conflict
+from nexus.util import Conflict, in_seconds
 
 
 @pytest.fixture
@@ -104,3 +104,51 @@ def test_retrying_a_plan_that_could_not_be_written_tries_again(lab, user_repo):
     lab.run_until(lambda: lab.approval("blocked"))
     assert len(lab.runs("plan")) == 2 * before
     assert lab.objective(objective["id"])["state"] == "blocked"
+
+
+# -- external agents --------------------------------------------------------------------------
+
+
+def test_a_submission_that_was_accepted_is_not_recorded_as_expired(lab, user_repo):
+    """The user's command and the tick run in different threads: the tick may hold an older row."""
+    lab.nexus.add_pool("people", "manual", "People", "none")
+    lab.nexus.add_agent("dana", "mcp", "people")
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], demo.objective())
+    lab.engine.tick()
+    run = lab.nexus.claim_task("dana", lab.task("todo")["id"])
+    lab.run_until(lambda: lab.runs()[0]["state"] == "running")
+    with lab.store.write() as tx:
+        tx.update(db.runs, run["id"], lease_until=in_seconds(-1))  # the deadline has just passed
+    as_the_tick_read_it = lab.runs()[0]
+
+    lab.nexus.submit(run["id"], "dana", "Finished in time")
+    lab.engine.runs.advance(as_the_tick_read_it)
+
+    assert lab.runs()[0]["outcome"] == "completed", lab.describe()
+
+
+def test_a_submission_after_the_run_was_given_up_is_refused(lab, user_repo, monkeypatch):
+    """Saving the files takes a while. An answer that arrives then must not look accepted."""
+    lab.nexus.add_pool("people", "manual", "People", "none")
+    lab.nexus.add_agent("dana", "mcp", "people")
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], demo.objective())
+    lab.engine.tick()
+    run = lab.nexus.claim_task("dana", lab.task("todo")["id"])
+    lab.run_until(lambda: lab.runs()[0]["state"] == "running")
+    with lab.store.write() as tx:
+        tx.update(db.runs, run["id"], lease_until=in_seconds(-1))
+    answers = []
+    save = lab.engine.runs.checkpoint
+
+    def submit_meanwhile(*args):
+        try:
+            lab.nexus.submit(run["id"], "dana", "Just done")
+            answers.append("accepted")
+        except Conflict:
+            answers.append("refused")
+        save(*args)
+
+    monkeypatch.setattr(lab.engine.runs, "checkpoint", submit_meanwhile)
+    lab.engine.tick()
+
+    assert (answers, lab.runs()[0]["outcome"]) == (["refused"], "expired")

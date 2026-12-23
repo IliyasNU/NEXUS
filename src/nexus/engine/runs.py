@@ -315,12 +315,19 @@ class Runs:
             return bool(tx.get(db.pools, run["pool_id"])["billing"] == "api")
 
     def _observe_external(self, run: Row) -> None:
+        with self.store.write() as tx:
+            run = tx.get(db.runs, run["id"])  # a report or a submission may have arrived since the tick read it
+            late = run["lease_until"] and run["lease_until"] < now()
+            if late and not (run["signals"].get("final") or run["stop_intent"] or run["signals"].get("expired")):
+                # Recorded before anything else happens, so that no answer is accepted and then thrown away.
+                run["signals"] = {**run["signals"], "expired": True}
+                tx.update(db.runs, run["id"], signals=run["signals"])
         final = run["signals"].get("final")
         if final:
             self._finish(run, {"reason": "exited", "exit_code": 0 if final["ok"] else 1})
         elif run["stop_intent"]:
             self._finish(run, {"reason": "cancelled"})
-        elif run["lease_until"] and run["lease_until"] < now():
+        elif run["signals"].get("expired"):
             self._finish(run, {"reason": "expired"})
         else:
             self._checkpoint_regularly(run)
