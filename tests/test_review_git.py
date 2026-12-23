@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -166,3 +167,27 @@ def test_personal_git_ignore_rules_do_not_drop_work(hub, tmp_path, monkeypatch):
     (workspace / "notes.txt").write_text("the work of the agent\n")
     tree = hub.snapshot(workspace, tmp_path / "i", base_of(hub))
     assert "notes.txt" in hub.files(hub.commit(tree, [base_of(hub)], "x"))
+
+
+@pytest.mark.parametrize("what", ["link", "file"])
+def test_replacing_the_directory_of_a_check_file_does_not_block_the_snapshot(tmp_path, user_repo, what):
+    """A snapshot that always fails means the run never ends and its work is never saved."""
+    (user_repo / "checks").mkdir()
+    (user_repo / "checks" / "t.py").write_text("the user's check\n")
+    run_git(user_repo, "add", "-A")
+    run_git(user_repo, "commit", "-qm", "checks")
+    hub = Hub(tmp_path / "hub.git")
+    hub.create()
+    hub.import_source(user_repo, "main")
+    workspace = tmp_path / "ws"
+    hub.create_workspace(base_of(hub), workspace)
+    (workspace / "work.py").write_text("x = 1\n")
+    shutil.rmtree(workspace / "checks")
+    if what == "link":
+        (workspace / "checks").symlink_to(tmp_path)
+    else:
+        (workspace / "checks").write_text("not a directory\n")
+    tree, _ = hub.final_snapshot(workspace, tmp_path / "i", base_of(hub), ["checks/t.py"])
+    commit = hub.commit(tree, [base_of(hub)], "x")
+    assert hub.files(commit) == ["README.md", "checks/t.py", "work.py"]  # the check file stays as it was
+    assert hub.read_file(commit, "checks/t.py") == "the user's check\n"

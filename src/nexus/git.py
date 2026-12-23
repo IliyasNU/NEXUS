@@ -212,7 +212,8 @@ class Hub:
         if not index.exists():
             self._git("read-tree", start, env=env)
         flags, ok = (["--ignore-errors"], (0, 1)) if lenient else ([], (0,))
-        paths = "\0".join([".", *(f":(exclude,top,literal){path}" for path in keep)])
+        kept = {_reachable(workspace, path) for path in keep}
+        paths = "\0".join([".", *(f":(exclude,top,literal){path}" for path in sorted(kept))])
         flags += ["--pathspec-from-file=-", "--pathspec-file-nul"]
         git("add", "-A", *flags, cwd=workspace, ok=ok, env=env, data=paths.encode())
         return self._git("write-tree", env=env).strip()
@@ -309,6 +310,17 @@ class Hub:
         # Only the branch: maintenance afterwards would repack and prune, without the settings of the user.
         quiet = ["--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"]
         git("fetch", "-q", *quiet, str(self.path), f"refs/nexus/publish:{ref}", cwd=repo)
+
+
+def _reachable(workspace: Path, path: str) -> str:
+    """The part of `path` that exists as written. Git refuses to name anything behind a link, and a
+    file where a directory belongs would replace what is kept, so then that entry itself is left out."""
+    parts = path.split("/")
+    for length in range(1, len(parts)):
+        above = workspace.joinpath(*parts[:length])
+        if above.is_symlink() or above.is_file():
+            return "/".join(parts[:length])
+    return path
 
 
 def inspect_repository(path: Path) -> tuple[Path, str]:
