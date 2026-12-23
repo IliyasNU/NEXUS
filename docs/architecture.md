@@ -65,6 +65,23 @@ Evidence: `test_second_agent_finishes_what_the_first_one_started`,
 dashboard. The CLI and MCP servers are processes of their own that write to the same database. The engine
 notices their changes on its next tick.
 
+## Adding an agent
+
+Most tools need no code. Anything that speaks MCP uses the adapter `mcp` and fetches its own work, and for
+everything else there is `manual` with a bundle. An adapter of its own pays off for a CLI with a headless mode:
+
+1. Subclass `Adapter` from [base.py](../src/nexus/agents/base.py) in a new file: `launch` builds the command line,
+   `parse` turns lines of output into events, `probe` says whether the program is installed and signed in. What
+   may cost money goes into `BILLING_ENV`. Add the class to [registry.py](../src/nexus/agents/registry.py).
+2. Test `parse` with output captured from the real program, above all what it prints at its usage limit
+   ([test_adapters.py](../tests/test_adapters.py)).
+3. If the program can be pointed at another server, let the real one work against a scripted model
+   ([test_contracts.py](../tests/test_contracts.py), [fake_models.py](../tests/fake_models.py)).
+4. Add a column to [providers.md](providers.md), with the evidence for every claim, and set
+   `capabilities.status` to what has been shown, not to what is expected.
+
+Selection, handoff, checks and the dashboard need no change.
+
 ## States
 
 A task normally goes `draft → pending → ready → running → verifying → reviewing → integrating → done`.
