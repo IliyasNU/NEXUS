@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 
 import pytest
 
+from conftest import run_git
 from lab import Lab
 from nexus import demo
 from nexus.agents.base import Launch
 from nexus.agents.mock import MockAdapter
+from nexus.util import Conflict
 
 
 @pytest.fixture
@@ -48,3 +51,36 @@ def test_any_agent_output_can_be_stored(lab, user_repo, monkeypatch, escape):
     assert run["summary"].startswith("done ")
     assert not lab.events("engine.error"), lab.events("engine.error")
     assert lab.objective(objective["id"])["state"] == "active"
+
+
+# -- commands that arrive while the engine is in the middle of a tick --------------------------
+
+
+@pytest.mark.parametrize("command", ["pause", "cancel"])
+def test_no_agent_is_started_for_work_that_was_just_paused_or_cancelled(lab, user_repo, command):
+    lab.agent("planner", capabilities=["plan"], plan={})
+    project = lab.nexus.add_project(user_repo)
+    objective = lab.nexus.create_objective(project["id"], {"title": "Plan me"})
+    as_the_tick_read_it = lab.objective(objective["id"])
+
+    if command == "pause":
+        lab.nexus.set_held("objective", objective["id"], True)
+    else:
+        lab.nexus.cancel_objective(objective["id"])
+    lab.engine._advance_objective(as_the_tick_read_it)
+
+    assert lab.runs("plan") == []
+
+
+def test_nothing_is_published_after_the_objective_was_cancelled(lab, user_repo):
+    lab.agent("alpha")
+    objective = lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], demo.objective())
+    approval = lab.run_until(lambda: lab.approval("accept"))
+    lab.nexus.decide(approval["id"], True)
+    as_the_tick_read_it = lab.objective(objective["id"])
+
+    lab.nexus.cancel_objective(objective["id"])
+    with contextlib.suppress(Conflict):
+        lab.engine._advance_objective(as_the_tick_read_it)
+
+    assert run_git(user_repo, "branch", "--list", "nexus/*") == ""

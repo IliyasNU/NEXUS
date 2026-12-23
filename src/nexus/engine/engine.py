@@ -401,22 +401,31 @@ class Engine:
 
     # -- objectives --------------------------------------------------------------------------
 
+    def _current(self, tx: Tx, seen: Row) -> Row | None:
+        """The objective, unless a command changed or paused it since the tick read it."""
+        objective = tx.get(db.objectives, seen["id"])
+        return objective if objective["state"] == seen["state"] and not objective["held"] else None
+
     def _advance_objective(self, objective: Row) -> None:
         match objective["state"]:
             case "planning":
                 with self.store.write() as tx:
-                    self._advance_planning(tx, tx.get(db.objectives, objective["id"]))
+                    if current := self._current(tx, objective):
+                        self._advance_planning(tx, current)
             case "active":
                 self._advance_tasks(objective)
                 self._integrate(objective["id"])
             case "verifying":
                 with self.store.write() as tx:
-                    self._start_verify(tx, objective, None, "objective", objective["head_commit"])
+                    if current := self._current(tx, objective):
+                        self._start_verify(tx, current, None, "objective", current["head_commit"])
             case "acceptance":
                 self._publish(objective)
 
     def _advance_tasks(self, objective: Row) -> None:
         with self.store.write() as tx:
+            if not self._current(tx, objective):
+                return
             t, d = db.tasks.c, db.task_deps
             tasks = tx.find(db.tasks, t.objective_id == objective["id"], order=(t.priority.desc(), t.created_at, t.key))
             states = {task["id"]: task["state"] for task in tasks}
@@ -473,6 +482,8 @@ class Engine:
     def _publish(self, objective: Row) -> None:
         """After acceptance: add the result to the user's repository as a new branch."""
         with self.store.read() as tx:
+            if not self._current(tx, objective):
+                return
             a = db.approvals.c
             newest = tx.find(
                 db.approvals, a.subject == f"objective:{objective['id']}", a.kind == "accept",
