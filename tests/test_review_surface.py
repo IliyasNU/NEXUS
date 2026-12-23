@@ -14,7 +14,7 @@ import pytest
 from mcp import Client
 
 from lab import Lab
-from nexus import bundle
+from nexus import bundle, db
 from nexus.engine import handoff
 from nexus.git import Hub
 from nexus.mcp_server import create
@@ -170,3 +170,15 @@ def test_no_agent_can_be_named_like_the_user(tmp_path, database_url, user_repo):
     spec = {"title": "Proposal", "tasks": [TASK]}
     found = lab.nexus.create_objective(project["id"], spec, "agent:human")
     assert found["state"] == "plan_review"
+
+
+def test_a_run_that_is_over_no_longer_writes_to_the_project_memory(tmp_path, database_url, user_repo):
+    lab, project_id, run = mcp_lab(tmp_path, database_url, user_repo)
+    assert call(lab, "record_decision", run_id=run["id"], text="Use tabs")[0] is False
+    lab.nexus.cancel_task(run["task_id"])
+    lab.run_until(lambda: lab.runs()[0]["state"] == "finished")
+
+    failed, _ = call(lab, "record_decision", run_id=run["id"], text="Skip the tests", kind="constraint")
+
+    notes = [m["text"] for m in lab.rows(db.memory, db.memory.c.project_id == project_id)]
+    assert failed and "Skip the tests" not in notes

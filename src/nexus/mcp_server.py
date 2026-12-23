@@ -109,6 +109,8 @@ def create(nexus: Nexus, agent_id: str) -> MCPServer[Any]:
     def record_decision(run_id: str, text: str, kind: str = "decision") -> str:
         """Tell everyone who works on this project from now on. kind: decision, constraint, convention, risk, note."""
         run = my_run(run_id)
+        if run["state"] != "running":  # cancelled or taken away: this agent has nothing more to tell the others
+            raise NexusError("This run is {state}", state=run["state"])
         nexus.remember(run["project_id"], kind, text, principal, objective_id=run["objective_id"])
         return "Recorded."
 
