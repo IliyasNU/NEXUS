@@ -104,6 +104,9 @@ class Runs:
         tree = None  # the files of the start commit, unless other work has to be merged first
         if run["kind"] == "work" and task and task["merge_parent"]:
             tree = hub.merge(run["start_commit"], task["merge_parent"]).tree
+        put_back: list[str] = []
+        if run["kind"] == "review" and task:
+            tree, put_back = handoff.for_reviewer(hub, task["base_commit"], run["start_commit"])
         hub.create_workspace(run["start_commit"], workspace, tree)
         handoff.place_check_files(workspace, self.nexus.assets(objective["id"]), objective["protected"])
 
@@ -116,7 +119,7 @@ class Runs:
             context = self._packet(run, task)
             if run["kind"] == "review":
                 diff = hub.diff(context["workspace"]["base_commit"], run["start_commit"])
-                brief, schema = prompts.review(context, diff), prompts.REVIEW_SCHEMA
+                brief, schema = prompts.review(context, diff, put_back), prompts.REVIEW_SCHEMA
             else:
                 brief = handoff.render(context, sorted(objective["protected"]))
         handoff.write_private_files(workspace, context, brief)
@@ -455,14 +458,15 @@ class Runs:
         elif outcome == "provider_error":
             self._set_exhausted(tx, pool, error, in_seconds(120), "assumed")
         elif outcome in ("auth_error", "agent_unavailable"):
-            tx.update(db.agents, run["agent_id"], health="unavailable", health_detail=clip(error, 500), probed_at=now())
+            detail = f"{outcome}: {clip(error, 500)}"
+            tx.update(db.agents, run["agent_id"], health="unavailable", health_detail=detail, probed_at=now())
             tx.event("agent.health", agent_id=run["agent_id"], health="unavailable", detail=clip(error, 500))
         elif outcome == "billing_blocked":
             # Trying again would start spending again, so this stays off until the user has looked at it.
             # The account is what gets billed, so this goes for every agent that draws on it.
             a = db.agents.c
             for other in tx.find(db.agents, a.pool_id == pool["id"], a.enabled):
-                tx.update(db.agents, other["id"], enabled=False, health_detail=clip(error, 500))
+                tx.update(db.agents, other["id"], enabled=False, health_detail=f"{outcome}: {clip(error, 500)}")
                 tx.event("agent.disabled", agent_id=other["id"], why="paid API usage on a subscription pool")
             stop_runs(tx, "billing", db.runs.c.pool_id == pool["id"])
         elif outcome == "completed" and pool["state"] != "available":

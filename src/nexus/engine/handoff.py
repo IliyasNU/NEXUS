@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import stat
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,10 @@ from ..git import Hub
 from ..util import NexusError, clip
 
 SCHEMA = "nexus.handoff/1"
+# Rules a project has for its contributors. Each program reads another one of them by itself, if any.
+GUIDES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md")
+# What the programs of agents take for instructions without being asked.
+INSTRUCTIONS = re.compile(r"(^|/)(AGENTS|CLAUDE|GEMINI)(\.\w+)?\.md$|^\.(claude|codex|gemini|agents)(/|$)", re.I)
 SECTIONS = {"done": "Done", "remaining": "Remaining", "decisions": "Decisions", "risks": "Risks"}
 MARKER = re.compile(r"^(<{7}|>{7})( |$)", re.MULTILINE)
 
@@ -121,6 +126,15 @@ def unresolved_conflicts(hub: Hub, commit: str, paths: list[str]) -> list[str]:
     return [p for p in paths if p in present and MARKER.search(hub.read_file(commit, p))]
 
 
+def choices(hub: Hub, paths: Collection[str], task_head: str, other_head: str) -> list[dict[str, Any]]:
+    """For conflicts without markers: which commit has which version. None if the file is not there."""
+    ours, theirs = set(hub.files(task_head)), set(hub.files(other_head))
+    return [
+        {"path": path, "task": task_head if path in ours else None, "other": other_head if path in theirs else None}
+        for path in sorted(paths)
+    ]
+
+
 def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
     objective = tx.get(db.objectives, task["objective_id"])
     project = tx.get(db.projects, objective["project_id"])
@@ -146,7 +160,11 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
         "schema": SCHEMA,
         "kind": run["kind"],
         "run_id": run["id"],
-        "project": {"name": project["name"], "allowed_commands": project["settings"].get("commands", [])},
+        "project": {
+            "name": project["name"],
+            "allowed_commands": project["settings"].get("commands", []),
+            "guides": [p for p in GUIDES if p in hub.files(objective["base_commit"])],
+        },
         "objective": {"title": objective["title"], "description": objective["description"]},
         "task": {k: task[k] for k in ("id", "key", "title", "description", "paths")},
         # facts
@@ -158,6 +176,7 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
             "changes_total": len(changes),
             "merged_with": task["merge_parent"],
             "conflicts": conflicts,
+            "choices": feedback.get("choices", []),
         },
         "failing_checks": [{**f, "output": clip(f["output"], 3000, tail=True)} for f in failing[:10]],
         "history": [
@@ -190,6 +209,13 @@ def _activity(tx: Tx, run: Row, limit: int = 15) -> list[str]:
         db.run_events, e.run_id == run["id"], e.kind.in_(("message", "tool", "error")), order=e.seq.desc(), limit=limit
     )
     return [f"{row['kind']}: {clip(row['text'], 300)}" for row in reversed(rows)]
+
+
+def for_reviewer(hub: Hub, base: str, commit: str) -> tuple[str, list[str]]:
+    """The files a reviewer sees. Instructions for agents are as they were before the change that is under
+    review, or its author could tell the reviewer what to think. Returns the tree and what was put back."""
+    changed = [c.path for c in hub.changes(base, commit) if INSTRUCTIONS.search(c.path)]
+    return hub.with_files_of(base, commit, changed) if changed else hub.tree_of(commit), changed
 
 
 def digest(packet: dict[str, Any]) -> str:
@@ -254,6 +280,16 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
             *(f"- {one_line(path)}" for path in work["conflicts"]),
             "",
         ]
+    if work["choices"]:
+        out += [
+            "## Decide this first: two versions of a file",
+            "",
+            "Other finished work changed these files too, and git cannot combine such changes. One version is in "
+            "place. Make sure that what both sides wanted survives, and note under Decisions what you chose.",
+            "",
+            *render_choices(packet),
+            "",
+        ]
     if packet["failing_checks"]:
         out += ["## Failing checks", ""]
         for f in packet["failing_checks"]:
@@ -310,7 +346,8 @@ def _render_rules(packet: dict[str, Any], protected: list[str]) -> list[str]:
     out = [
         "## How to work",
         "",
-        "1. Look at the existing files before changing anything.",
+        "1. Look at the existing files before changing anything."
+        + (f" The project has its own rules in {names}: read and follow them." if (names := guides(packet)) else ""),
         "2. Keep `.nexus/PROGRESS.md` current *while* you work: after every finished step, and as soon as you decide "
         "something others must know. You can be interrupted at any moment, and there will be no chance to write a "
         "summary then. Keep its headings: Done, Remaining, Decisions, Risks.",
@@ -326,6 +363,21 @@ def _render_rules(packet: dict[str, Any], protected: list[str]) -> list[str]:
         )
     out.append("")
     return out
+
+
+def guides(packet: dict[str, Any]) -> str:
+    return " and ".join(f"`{name}`" for name in packet["project"]["guides"])
+
+
+def render_choices(packet: dict[str, Any]) -> list[str]:
+    def version(path: str, commit: str | None) -> str:
+        return f"`git show {commit[:12]}:{path}`" if commit else "not there"
+
+    return [
+        f"- {path}: in this task {version(path, c['task'])}, in the other work {version(path, c['other'])}"
+        for c in packet["workspace"]["choices"]
+        for path in [one_line(c["path"])]
+    ]
 
 
 def one_line(text: str) -> str:

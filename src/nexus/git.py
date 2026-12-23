@@ -6,9 +6,11 @@ straight from the working tree into the hub, using the hub's config and a privat
 
 from __future__ import annotations
 
+import itertools
 import os
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,10 +32,6 @@ SETTINGS = [part for setting in _SET for part in ("-c", setting)]
 
 class GitError(NexusError):
     pass
-
-
-class BranchTaken(Conflict):
-    """The user's repository already has a branch of this name with something else in it."""
 
 
 def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -215,7 +213,14 @@ class Hub:
         kept = {_reachable(workspace, path) for path in keep}
         paths = "\0".join([".", *(f":(exclude,top,literal){path}" for path in sorted(kept))])
         flags += ["--pathspec-from-file=-", "--pathspec-file-nul"]
-        git("add", "-A", *flags, cwd=workspace, ok=ok, env=env, data=paths.encode())
+        try:
+            git("add", "-A", *flags, cwd=workspace, ok=ok, env=env, data=paths.encode())
+        except GitError as error:
+            if "encod" not in str(error):
+                raise
+            # .gitattributes promises an encoding that a file does not have. Then every file is stored as it is.
+            raw = {**env, "GIT_ATTR_SOURCE": EMPTY_TREE}
+            git("add", "-A", *flags, cwd=workspace, ok=ok, env=raw, data=paths.encode())
         return self._git("write-tree", env=env).strip()
 
     def final_snapshot(
@@ -285,31 +290,54 @@ class Hub:
             "diff", "--no-color", "--no-ext-diff", "--no-textconv", old, new, *(["--", path] if path else [])
         )
 
+    def _entries(self, commit: str) -> dict[str, str]:
+        """Path -> "mode type object" of everything in a commit or tree."""
+        entries = self._git("ls-tree", "-r", "-z", commit).split("\0")
+        return {path: what for what, _, path in (entry.partition("\t") for entry in entries if entry)}
+
     def files(self, commit: str) -> list[str]:
-        return [p for p in self._git("ls-tree", "-r", "--name-only", "-z", commit).split("\0") if p]
+        return [path for path, what in self._entries(commit).items() if " blob " in what]
 
     def embedded_repos(self, commit: str) -> list[str]:
         """Paths recorded as nested repositories: their content is NOT part of the snapshot."""
-        entries = self._git("ls-tree", "-r", "-z", commit).split("\0")
-        return [entry.split("\t", 1)[1] for entry in entries if entry.startswith("160000 ")]
+        return [path for path, what in self._entries(commit).items() if " commit " in what]
+
+    def with_files_of(self, source: str, commit: str, paths: Collection[str]) -> str:
+        """The tree of `commit`, but `paths` are as they were in `source`, or gone if it does not have them."""
+        old, absent = self._entries(source), f"0 blob {'0' * 40}"
+        gone_first = sorted(paths, key=lambda path: path in old)  # a directory may have to make room for a file
+        lines = "".join(f"{old.get(path, absent)}\t{path}\0" for path in gone_first)
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"GIT_INDEX_FILE": f"{directory}/index"}
+            self._git("read-tree", commit, env=env)
+            self._git("update-index", "-z", "--index-info", data=lines.encode(), env=env)
+            return self._git("write-tree", env=env).strip()
 
     def read_file(self, commit: str, path: str) -> str:
         return self._git("cat-file", "blob", f"{commit}:{path}")
 
     # -- the user's repository -------------------------------------------------------------
 
-    def publish(self, repo: Path, commit: str, branch: str) -> None:
-        """Add `branch` to the user's repository. Never moves an existing branch or the checkout."""
-        ref = f"refs/heads/{branch}"
-        present = git("rev-parse", "--verify", "-q", ref, cwd=repo, ok=(0, 1)).strip()
-        if present == commit:
-            return
-        if present:
-            raise BranchTaken("Branch {branch} already exists in {repo} with other content", branch=branch, repo=repo)
+    def publish(self, repo: Path, commit: str, wanted: str) -> str:
+        """Add `commit` to the user's repository as a new branch, called `wanted` if that is free.
+
+        Returns the name of the branch. Never moves an existing branch or the checkout.
+        """
+        lines = git("for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads", cwd=repo).splitlines()
+        heads = {name: head for head, _, name in (line.partition(" ") for line in lines)}
+        if wanted.split("/")[0] in heads:  # git cannot have a branch `nexus` beside `nexus/result`
+            wanted = wanted.replace("/", "-")
+        for number in itertools.count(1):
+            branch = wanted if number == 1 else f"{wanted}-{number}"
+            if heads.get(branch) == commit:  # an earlier attempt got this far
+                return branch
+            if not any(name == branch or name.startswith(f"{branch}/") for name in heads):
+                break
         self.set_ref("refs/nexus/publish", commit)
         # Only the branch: maintenance afterwards would repack and prune, without the settings of the user.
         quiet = ["--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"]
-        git("fetch", "-q", *quiet, str(self.path), f"refs/nexus/publish:{ref}", cwd=repo)
+        git("fetch", "-q", *quiet, str(self.path), f"refs/nexus/publish:refs/heads/{branch}", cwd=repo)
+        return branch
 
 
 def _reachable(workspace: Path, path: str) -> str:

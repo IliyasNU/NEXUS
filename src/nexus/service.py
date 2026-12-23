@@ -31,6 +31,7 @@ from .engine.states import (
     withdraw_approvals,
 )
 from .git import Hub, inspect_repository
+from .messages import label
 from .plan import ObjectiveSpec, TaskSpec, validate
 from .util import Conflict, NexusError, NotFound, in_seconds, new_id, now
 
@@ -187,12 +188,12 @@ class Nexus:
         with self.store.read() as tx:
             known = {a["adapter"] for a in tx.find(db.agents)}
             pools = {p["id"] for p in tx.find(db.pools)}
-        for name, (pool_id, label) in SUBSCRIPTIONS.items():
+        for name, (pool_id, title) in SUBSCRIPTIONS.items():
             probe = None if name in known else adapter_for(name).probe()
             if not probe or probe.status != "ready":
                 continue
             if pool_id not in pools:
-                self.add_pool(pool_id, ADAPTERS[name].provider, label)
+                self.add_pool(pool_id, ADAPTERS[name].provider, title)
             self.add_agent(name, name, pool_id, name=ADAPTERS[name].title)
             added.append(self.probe_agent(name))
         return added
@@ -414,7 +415,7 @@ class Nexus:
         objective = tx.get(db.objectives, approval["objective_id"])
         if not comment:
             raise NexusError("Say what should change, so that an agent can act on it")
-        add_followup(tx, objective, "change", "Requested changes", comment, objective["checks"])
+        add_followup(tx, objective, "change", comment, objective["checks"])
         move_objective(tx, objective, "active", actor=principal)
 
     def _decide_spend(self, tx: Tx, approval: Row, approve: bool, comment: str, principal: str) -> None:
@@ -434,7 +435,7 @@ class Nexus:
             return
         objective = tx.get(db.objectives, approval["objective_id"])
         if approve and comment and approval["detail"]["code"] == "final_checks_fail":
-            add_followup(tx, objective, "change", "Requested changes", comment, objective["checks"])
+            add_followup(tx, objective, "change", comment, objective["checks"])
             move_objective(tx, objective, "active", actor=principal)
         elif approve:
             move_objective(tx, objective, approval["detail"]["resume_as"], actor=principal)
@@ -600,15 +601,18 @@ def activate(tx: Tx, objective: Row, actor: str) -> None:
     move_objective(tx, objective, "active", actor=actor)
 
 
-def add_followup(tx: Tx, objective: Row, prefix: str, title: str, text: str, checks: list[dict[str, Any]]) -> None:
-    """A task that repairs an objective whose parts are done but whose whole is not right."""
+def add_followup(tx: Tx, objective: Row, prefix: str, text: str, checks: list[dict[str, Any]]) -> None:
+    """A task that repairs an objective whose parts are done but whose whole is not right.
+
+    Its words are in the user's language, like those of the tasks the user or a planner has written.
+    """
     keys = {t["key"] for t in tx.find(db.tasks, db.tasks.c.objective_id == objective["id"])}
     number = next(n for n in range(1, 1000) if f"{prefix}-{n}" not in keys)
     task = tx.insert(
-        db.tasks, id=new_id("tsk"), objective_id=objective["id"], key=f"{prefix}-{number}", title=title,
-        description=text,
+        db.tasks, id=new_id("tsk"), objective_id=objective["id"], key=f"{prefix}-{number}",
+        title=label("followup", prefix), description=text,
         state="pending", held=False, needs=[], checks=checks, paths=[], priority=0, review=not checks,
-        criteria=[{"id": c["id"], "text": f"`{c['run']}` succeeds", "check": c["id"]} for c in checks]
+        criteria=[{"id": c["id"], "text": label("followup", "criterion"), "check": c["id"]} for c in checks]
         or [{"id": "request", "text": text, "check": None}],
         failures=0, continuations=0, feedback={}, created_at=now(), updated_at=now(),
     )  # fmt: skip

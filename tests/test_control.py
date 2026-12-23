@@ -121,6 +121,18 @@ def test_an_agent_can_write_the_plan(lab, user_repo):
     lab.until_objective(objective["id"], "acceptance")
 
 
+def test_after_a_failed_plan_somebody_else_plans(lab, user_repo):
+    plan = {"tasks": [t.model_dump(exclude={"agent"}) for t in demo.objective().tasks or []]}
+    lab.agent("rambler", capabilities=["plan"], priority=5, plan={"tasks": []})
+    lab.agent("planner", capabilities=["plan"], priority=4, plan=plan)
+    spec = demo.objective().model_dump(exclude={"tasks"})
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], spec)
+    lab.run_until(lambda: lab.approval("plan"))
+    assert [(r["agent_id"], r["outcome"]) for r in lab.runs("plan")] == [
+        ("rambler", "failed"), ("planner", "completed")
+    ]  # fmt: skip
+
+
 def test_the_user_can_help_a_blocked_task(tmp_path, database_url, user_repo):
     lab = Lab(tmp_path / "home", database_url)
     lab.agent("liar", lie=True)

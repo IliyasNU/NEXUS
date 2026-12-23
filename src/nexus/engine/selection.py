@@ -6,6 +6,7 @@ The full evaluation is stored with the run, so "why this agent?" always has an a
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -114,7 +115,8 @@ def failures_on(tx: Tx, agent_id: str, task_id: str) -> int:
     return count
 
 
-def choose(tx: Tx, config: Config, task: Row, kind: str) -> Decision:
+def choose(tx: Tx, config: Config, task: Row, kind: str, unsuited: Collection[str] = ()) -> Decision:
+    """`unsuited` agents have already failed at this very step. They get it again only if nobody else is free."""
     r = db.runs.c
     active: dict[str, int] = {}
     for run in tx.find(db.runs, r.state != "finished", r.agent_id.is_not(None)):
@@ -166,7 +168,7 @@ def choose(tx: Tx, config: Config, task: Row, kind: str) -> Decision:
             c.parts["other_provider"] = 1.0
             c.score += 1.0  # a different model family is worth more than any other signal
         # After two bad attempts by the same agent, somebody else should look at it.
-        c.demoted = kind == "work" and failures_on(tx, agent["id"], task["id"]) >= 2
+        c.demoted = agent["id"] in unsuited or (kind == "work" and failures_on(tx, agent["id"], task["id"]) >= 2)
     ranked = sorted((c for c in candidates if c.eligible), key=lambda c: (c.demoted, -c.priority, -c.score, c.agent_id))
     return Decision(agents[ranked[0].agent_id] if ranked else None, candidates)
 

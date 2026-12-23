@@ -9,7 +9,7 @@ import pytest
 from conftest import run_git
 from lab import Lab
 from nexus import db, demo
-from nexus.engine import handoff
+from nexus.engine import handoff, prompts
 from nexus.util import now
 
 
@@ -149,6 +149,20 @@ def test_a_passing_result_counts_even_if_the_agent_was_cut_off_at_the_end(lab, u
     lab.agent("alpha", stop={"after": 5, "how": "quota"})
     finish(lab, user_repo)
     assert [r["outcome"] for r in lab.runs()] == ["quota_exhausted"]
+
+
+def test_everybody_learns_the_rules_of_the_project(lab, user_repo):
+    """Claude Code would read only CLAUDE.md by itself, and Codex only AGENTS.md."""
+    (user_repo / "CLAUDE.md").write_text("Tabs, not spaces.\n")
+    run_git(user_repo, "add", "-A")
+    run_git(user_repo, "commit", "-qm", "rules")
+    lab.agent("alpha")
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], demo.objective())
+    [first] = lab.run_until(lambda: lab.rows(db.handoffs))
+    assert "has its own rules in `CLAUDE.md`" in handoff.render(first["packet"], [])
+    assert "rules in `CLAUDE.md`" in prompts.review(first["packet"], "")
+    first["packet"]["project"]["guides"] = []
+    assert "rules" not in handoff.render(first["packet"], []) + prompts.review(first["packet"], "")
 
 
 def test_progress_notes_are_read_tolerantly():

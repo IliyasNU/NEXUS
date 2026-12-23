@@ -22,7 +22,8 @@ from sqlalchemy import func, select
 from .. import db
 from ..db import Row, Tx
 from ..faults import fault
-from ..git import BranchTaken, Hub, identity_of
+from ..git import Hub, identity_of
+from ..messages import label
 from ..plan import slug
 from ..runner.rundir import reap_children
 from ..service import Nexus, add_followup, add_memory, as_suggested, install_plan, record_work_run, run_refs
@@ -38,6 +39,8 @@ MAX_REPAIRS = 2
 MAX_REVIEW_ROUNDS = 3
 MAX_WORKER_CRASHES = 3
 SWEEP_INTERVAL = 30.0
+LOCK_AGE = 60.0
+"""Git holds a lock in the hub for a fraction of a second. After this many seconds its process is dead."""
 
 
 class AlreadyRunning(NexusError):
@@ -114,7 +117,11 @@ class Engine:
                     tx.event("engine.error", **where, what=what, error=clip(message, 1000))
 
     def _sweep(self) -> None:
-        """Remove workspaces that nothing refers to any more. Their content is in the hub."""
+        """Remove what nothing refers to any more: git locks after a power failure, and old workspaces."""
+        for hub in self.config.hubs.iterdir():
+            for lock in [*hub.glob("*.lock"), *hub.glob("refs/**/*.lock")]:
+                if time.time() - lock.stat().st_mtime > LOCK_AGE:
+                    lock.unlink(missing_ok=True)
         if self.config.keep_workspaces:
             return
         for path in self.config.workspaces.iterdir():
@@ -179,7 +186,8 @@ class Engine:
         if left := handoff.unresolved_conflicts(self.nexus.hub(objective["project_id"]), task["head_commit"], known):
             self._requeue(tx, task, "conflict", feedback={**task["feedback"], "conflicts": left})
             return
-        review = task["review"] or objective["autonomy"] == "manual"
+        # Nothing in the files shows whether a choice between two versions was made. So somebody has to look at it.
+        review = task["review"] or objective["autonomy"] == "manual" or bool(task["feedback"].get("choices"))
         move_task(tx, task, "reviewing" if review else "integrating")
 
     def _requeue(self, tx: Tx, task: Row, reason: str, **values: Any) -> None:
@@ -311,7 +319,7 @@ class Engine:
         elif len(rejections) >= MAX_REVIEW_ROUNDS:
             why = "disagreement"
         else:
-            decision = choose(tx, self.config, task, "review")
+            decision = choose(tx, self.config, task, "review", _failed(attempts))
             if decision.agent:
                 if self._capacity(tx) > 0:
                     self._record_agent_run(tx, objective, task, "review", decision)
@@ -387,11 +395,12 @@ class Engine:
             order=a.decided_at.desc(), limit=1,
         )  # fmt: skip
         since = asked[0]["decided_at"] if asked else ""
-        if sum(x["outcome"] in ("completed", *FAILURES) and x["created_at"] > since for x in mine) >= 3:
+        attempts = [x for x in mine if x["created_at"] > since]
+        if sum(x["outcome"] in ("completed", *FAILURES) for x in attempts) >= 3:
             self._block_objective(tx, objective, "planning_failed", "planning")
             return
         pseudo_task: Row = {"id": None, "needs": [], "pinned_agent": None}
-        decision = choose(tx, self.config, pseudo_task, "plan")
+        decision = choose(tx, self.config, pseudo_task, "plan", _failed(attempts))
         if decision.agent and self._capacity(tx) > 0:
             self._record_agent_run(tx, objective, None, "plan", decision)
 
@@ -470,9 +479,9 @@ class Engine:
             self._block_objective(tx, objective, "final_checks_fail", "verifying")
             return
         failing = [r for r in results if not r["passed"]]
-        text = "All parts are finished, but the final checks of the whole project fail. Find the cause and fix it.\n\n"
-        text += "\n\n".join(f"`{r['run']}`\n{clip(r['output'], 3000, tail=True)}" for r in failing)
-        add_followup(tx, objective, "fix", "Make the final checks pass", text, objective["checks"])
+        outputs = (f"`{r['run']}`\n{clip(r['output'], 3000, tail=True)}" for r in failing)
+        text = "\n\n".join([label("followup", "fix_text"), *outputs])
+        add_followup(tx, objective, "fix", text, objective["checks"])
         move_objective(tx, objective, "active")
 
     def _block_objective(self, tx: Tx, objective: Row, code: str, resume_as: str) -> None:
@@ -504,16 +513,9 @@ class Engine:
             project = tx.get(db.projects, objective["project_id"])
         if not newest or newest[0]["state"] != "approved":
             return
+        # If this fails, it is retried later. It is never taken for success.
         hub, wanted = self.nexus.hub(project["id"]), newest[0]["detail"]["branch"]
-        for number in range(1, 100):
-            branch = wanted if number == 1 else f"{wanted}-{number}"
-            try:
-                hub.publish(Path(project["repo_path"]), objective["head_commit"], branch)
-                break
-            except BranchTaken as error:  # anything else is retried later, never taken for success
-                taken = error
-        else:
-            raise taken
+        branch = hub.publish(Path(project["repo_path"]), objective["head_commit"], wanted)
         fault("accept.published")
         with self.store.write() as tx:
             move_objective(tx, objective, "accepted", published_branch=branch)
@@ -549,9 +551,12 @@ class Engine:
 
         merge = hub.merge(head, task["head_commit"])
         if merge.conflicts:
+            # Git marks a conflict inside of a text. For a picture or a deleted file somebody has to choose.
+            marked = handoff.unresolved_conflicts(hub, merge.tree, merge.conflicts)
+            choices = handoff.choices(hub, set(merge.conflicts) - set(marked), task["head_commit"], head)
             with self.store.write() as tx:
                 tx.event("integration.conflict", **refs(tx, task=task), files=merge.conflicts, head=head)
-                feedback = {**task["feedback"], "conflicts": merge.conflicts}
+                feedback = {**task["feedback"], "conflicts": marked, "choices": choices}
                 self._requeue(tx, task, "conflict", feedback=feedback, merge_parent=head)
             return
         if checks and not self._already_verified(merge.tree, checks, objective_id):
@@ -667,6 +672,10 @@ class Engine:
             for pool in tx.find(db.pools, p.state == "exhausted", p.resets_at < now()):
                 tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
                 tx.event("pool.available", pool_id=pool["id"], why="the limit has reset")
+
+
+def _failed(attempts: list[Row]) -> set[str]:
+    return {run["agent_id"] for run in attempts if run["outcome"] in FAILURES}
 
 
 def daemon_running(home: Path) -> bool:

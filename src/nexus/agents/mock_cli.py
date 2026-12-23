@@ -208,9 +208,12 @@ def apply_recipe(behaviour: dict[str, Any], context: Context, item: str) -> str 
     recipe = behaviour.get("recipe", "todo")
     if recipe == "todo":
         return TODO[item](context)
-    # "files": {"task key": {"path": "content"}} - for scheduling tests with arbitrary graphs
+    # "files": {"task key": {"path": "content", or null to delete it}} - for tests with arbitrary graphs
     for path, content in behaviour.get("files", {}).get(context["task"]["key"], {}).items():
         target = Path(path)
+        if content is None:
+            target.unlink(missing_ok=True)
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
     return None

@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
+from conftest import run_git
 from lab import Lab
 from nexus import db
+from nexus.engine import handoff
+from nexus.messages import label
 
 
 @pytest.fixture
@@ -102,6 +108,45 @@ def test_conflicting_results_are_merged_by_an_agent(lab, user_repo):
     assert merged[-1]["passed"] and len(merged[-1]["results"]) == 2
 
 
+def test_a_choice_between_two_versions_is_explained_and_reviewed(lab, user_repo):
+    """One task deletes a file and another one changes it. Git has no text to put markers in, so nothing in
+    the result shows whether anybody noticed, and the work of one side could be dropped in silence."""
+    (user_repo / "old.txt").write_text("one\n")
+    run_git(user_repo, "add", "-A")
+    run_git(user_repo, "commit", "-qm", "old")
+    work = {"a": {"old.txt": None, "a.txt": "x"}, "b": {"old.txt": "two\n", "b.txt": "x"}}
+    for name in ("alpha", "beta"):
+        lab.agent(name, recipe="files", files=work, delay=0.1, capabilities=["work"])
+    lab.agent("critic", capabilities=["review"], delay=0.5)
+    objective = start(lab, user_repo, [task("a"), task("b")])
+    [review] = lab.run_until(lambda: [r for r in lab.runs("review") if r["state"] == "running"])
+    workspace = Path(review["workspace"])
+    [line] = [x for x in (workspace / ".nexus" / "BRIEF.md").read_text().splitlines() if x.startswith("- old.txt")]
+    reviewed = next(t["key"] for t in lab.rows(db.tasks) if t["id"] == review["task_id"])
+    deleted, changed = ("this task", "the other work") if reviewed == "a" else ("the other work", "this task")
+    assert f"in {deleted} not there" in line
+    [show] = re.findall(rf"in {changed} `git (show \S+)`", line)
+    assert run_git(workspace, *show.split()) == "two\n"  # the reviewer can do what the brief says
+    lab.until_objective(objective["id"], "acceptance")
+
+    [merging] = [h["packet"] for h in lab.rows(db.handoffs) if h["reason"] != "start"]
+    assert line in handoff.render(merging, []) and merging["workspace"]["conflicts"] == []
+
+
+def test_a_picture_that_two_tasks_changed_has_no_markers(lab, user_repo, tmp_path):
+    hub = lab.nexus.hub(lab.nexus.add_project(user_repo)["id"])
+    base, commits = hub.resolve("refs/nexus/source/main"), []
+    for name in ("one", "two"):
+        hub.create_workspace(base, tmp_path / name)
+        (tmp_path / name / "logo.png").write_bytes(b"\0" + name.encode())
+        commits.append(hub.commit(hub.snapshot(tmp_path / name, tmp_path / f"{name}.index", base), [base], name))
+    merge = hub.merge(*commits)
+    assert merge.conflicts == ["logo.png"] and handoff.unresolved_conflicts(hub, merge.tree, merge.conflicts) == []
+    assert handoff.choices(hub, merge.conflicts, *commits) == [
+        {"path": "logo.png", "task": commits[0], "other": commits[1]}
+    ]
+
+
 def test_a_combination_that_breaks_a_check_goes_back(lab, user_repo):
     """No textual conflict, but together the two results are wrong: at most one of the files may exist."""
     lab.agent("alpha", recipe="files", files=files("a", "b"), delay=0.05)
@@ -131,6 +176,7 @@ def test_final_checks_lead_to_a_repair_task_and_then_to_the_human(lab, user_repo
     approval = lab.run_until(lambda: lab.approval("blocked"))
     repair = lab.task("fix-1")
     assert "missing part" in repair["description"]
+    assert repair["title"] == label("followup", "fix")
     assert repair["checks"][0]["run"] == "echo missing part; test -f b.txt"
     assert approval["task_id"] == repair["id"]
     assert lab.objective(objective["id"])["state"] == "active"

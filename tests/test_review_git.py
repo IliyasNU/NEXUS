@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -100,6 +102,21 @@ def test_a_result_is_not_called_published_while_it_cannot_be(tmp_path, user_repo
         lock.unlink()
         lab.until_objective(objective["id"], "accepted")
         assert run_git(user_repo, "branch", "--list", "nexus/result").strip() == "nexus/result"
+    finally:
+        lab.store.close()
+
+
+def test_a_lock_left_by_a_power_failure_goes_away(tmp_path, user_repo, database_url):
+    lab = Lab(tmp_path / "home", database_url)
+    try:
+        hub = lab.nexus.hub(lab.nexus.add_project(user_repo)["id"]).path
+        left, held = hub / "refs" / "nexus" / "objectives" / "head.lock", hub / "packed-refs.lock"
+        left.parent.mkdir(parents=True)
+        for lock in (left, held):
+            lock.touch()
+        os.utime(left, (time.time() - 120,) * 2)
+        lab.engine.tick()
+        assert not left.exists() and held.exists()  # the second may belong to a git that is running
     finally:
         lab.store.close()
 

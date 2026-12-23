@@ -122,6 +122,30 @@ def test_stale_index_lock_does_not_block_or_lose_changes(hub, tmp_path):
     assert hub.files(hub.commit(hub.snapshot(ws, index, base), [base], "x")) == ["README.md", "new.py"]
 
 
+def test_a_wrong_declaration_of_an_encoding_does_not_block_the_snapshot(hub, tmp_path):
+    base = hub.resolve("refs/nexus/source/main")
+    ws = tmp_path / "ws"
+    hub.create_workspace(base, ws)
+    (ws / ".gitattributes").write_text("*.txt working-tree-encoding=UTF-16\n")
+    (ws / "a.txt").write_text("plain\n")
+    tree = hub.snapshot(ws, tmp_path / "index", base)
+    assert hub.read_file(tree, "a.txt") == "plain\n"
+
+
+def test_files_can_be_put_back(hub, tmp_path):
+    base = edit(hub, tmp_path, hub.resolve("refs/nexus/source/main"), {".codex": "a file\n", "A.md": "old\n"}, "base")
+    new = {".codex": None, "A.md": "new\n", "b.py": "x\n"}
+    ws = tmp_path / "ws"
+    hub.create_workspace(edit(hub, tmp_path, base, new, "new"), ws)
+    (ws / ".codex").mkdir()
+    (ws / ".codex" / "config.toml").write_text("x\n")
+    commit = hub.commit(hub.snapshot(ws, tmp_path / "i", base), [base], "changed")
+    tree = hub.with_files_of(base, commit, [".codex", ".codex/config.toml", "A.md"])
+    assert {p: hub.read_file(tree, p) for p in hub.files(tree)} == {
+        ".codex": "a file\n", "A.md": "old\n", "README.md": "# Sample\n", "b.py": "x\n"
+    }  # fmt: skip
+
+
 def test_merge_clean_and_conflicting(hub, tmp_path):
     base = hub.resolve("refs/nexus/source/main")
     one = edit(hub, tmp_path, base, {"a.py": "A\n"}, "one")
@@ -169,8 +193,20 @@ def test_publish_adds_a_branch_and_nothing_else(hub, tmp_path, user_repo):
     assert run_git(user_repo, "rev-parse", "nexus/result").strip() == commit
     assert ((user_repo / ".git" / "HEAD").read_text(), run_git(user_repo, "rev-parse", "main")) == before
     assert (user_repo / "README.md").read_text() == "uncommitted edit\n"
-    with pytest.raises(Conflict):
-        hub.publish(user_repo, base, "nexus/result")
+    # Another result of the same name gets a name of its own, and the first one stays.
+    assert hub.publish(user_repo, base, "nexus/result") == "nexus/result-2"
+    assert run_git(user_repo, "rev-parse", "nexus/result", "nexus/result-2").split() == [commit, base]
+
+
+def test_publish_finds_a_name_beside_a_branch_called_nexus(hub, tmp_path, user_repo):
+    """Branches are files and directories to git, so `nexus` and `nexus/result` exclude each other."""
+    base = hub.resolve("refs/nexus/source/main")
+    commit = edit(hub, tmp_path, base, {"new.py": "x = 1\n"}, "one")
+    run_git(user_repo, "branch", "nexus")
+    run_git(user_repo, "branch", "nexus-result/old")
+    for _ in range(2):
+        assert hub.publish(user_repo, commit, "nexus/result") == "nexus-result-2"
+    assert run_git(user_repo, "rev-parse", "nexus").strip() == base
 
 
 def test_export_has_files_and_no_repository(hub, tmp_path):
