@@ -13,6 +13,11 @@ It runs on your own machine and drives the official CLIs you are already signed 
 How it works: [docs/architecture.md](docs/architecture.md). User guide in Russian:
 [docs/guide.ru.md](docs/guide.ru.md). The interface is in Russian too.
 
+![One objective in the dashboard: alpha stops after two of five checks, beta gets the work and finishes it](docs/dashboard.png)
+
+*Two simulated agents. The limit of `alpha` ran out when 2 of 5 checks passed. `beta` finished the task, the
+final check passed, and now the result waits for the user.*
+
 ## Quick start
 
 You need Ubuntu 24.04, natively or in WSL2.
@@ -24,8 +29,9 @@ scripts/setup.sh
 ```
 
 The script reports what is missing, asks before it uses sudo or downloads uv, and can be run again at any
-time. The dashboard is built if Node.js 22 or newer is there. If it installed uv, open a new terminal. Then watch a handoff with simulated agents. It takes about
-10 seconds, needs no account and does not touch your projects:
+time. The dashboard is built if Node.js 22 or newer is there. If the script installed uv, open a new
+terminal. Then watch a handoff with simulated agents. It takes about 10 seconds, needs no account and does
+not touch your projects:
 
 ```bash
 uv run nexus demo
