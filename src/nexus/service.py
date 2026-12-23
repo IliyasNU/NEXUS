@@ -9,6 +9,7 @@ engine, which picks the changes up. That keeps commands usable from any process:
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import shutil
 from pathlib import Path
@@ -223,6 +224,8 @@ class Nexus:
         require_human(principal)
         if usd < 0:
             raise NexusError("The amount cannot be negative")
+        if not math.isfinite(usd):
+            raise NexusError("The amount must be a finite number")
         with self.store.write() as tx:
             pool = tx.get(db.pools, pool_id)
             if pool["billing"] != "api":

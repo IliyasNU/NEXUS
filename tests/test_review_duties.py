@@ -219,3 +219,12 @@ def test_no_agent_can_be_named_like_the_user_or_nexus(lab, name):
     with pytest.raises(NexusError, match="reserved"):
         lab.nexus.add_agent(name, "mcp", "mcp")
     assert lab.rows(db.agents) == []
+
+
+@pytest.mark.parametrize("amount", ["nan", "inf"])
+def test_only_a_finite_amount_can_be_authorised(lab, amount):
+    """Nothing is ever greater than or equal to "nan", so the limit would never be reached."""
+    lab.nexus.add_pool("paid", "acme", "Paid", "api")
+    with pytest.raises(NexusError, match="finite"):
+        lab.nexus.authorize_spending("paid", float(amount))
+    assert pool(lab, "paid")["authorized_usd"] == 0
