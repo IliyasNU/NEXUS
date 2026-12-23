@@ -10,7 +10,7 @@ from lab import Lab
 from nexus import db, demo
 from nexus.engine import prompts, selection
 from nexus.engine.handoff import place_check_files
-from nexus.plan import validate
+from nexus.plan import slug, validate
 from nexus.service import Forbidden
 
 
@@ -190,3 +190,8 @@ def test_overlapping_scopes():
     assert selection.overlaps(["src/api/**"], ["src/api/users.py"])
     assert not selection.overlaps(["src/api/**"], ["src/web/**"])
     assert not selection.overlaps([], ["src/web/**"])
+
+
+def test_branch_names_of_russian_titles_can_be_typed():
+    assert slug("Список дел: вход и выход, v2") == "spisok-del-vkhod-i-vykhod-v2"
+    assert slug("Ёж") == "ezh" and slug("объём") == "obem" and slug("!?") == "result"

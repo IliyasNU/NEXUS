@@ -108,6 +108,13 @@ def test_from_project_to_accepted_result(api, lab, user_repo):
     task = objective["tasks"][0]
     assert {c["status"] for c in task["criteria"]} == {"passed"} and task["criteria_current"]
     assert objective["final_check"]["passed"]
+    checks = [r["id"] for r in objective["runs"] if r["kind"] == "verify"]
+    assert [tuple(objective["verdicts"][c].values()) for c in checks] == [(2, 5), (5, 5), (1, 1)]
+    names = {r["id"]: r["agent_id"] for r in objective["runs"]}
+    assert [(names[h["from_run_id"]], names[h["to_run_id"]]) for h in objective["handoffs"]] == [("alpha", "beta")]
+    assert {u["agent_id"]: u["simulated"] for u in objective["usage"]}["beta"]  # never shown as real numbers
+    report = api.get(f"/api/objectives/{objective_id}/report")
+    assert report.headers["content-type"].startswith("text/markdown") and "alpha → beta" in report.text
     detail = api.get(f"/api/tasks/{task['id']}").json()
     assert len(detail["runs"]) == 4 and len(detail["verifications"]) == 2
     handoff = api.get(f"/api/handoffs/{detail['handoffs'][1]['id']}").json()
@@ -116,6 +123,7 @@ def test_from_project_to_accepted_result(api, lab, user_repo):
     work = [r for r in detail["runs"] if r["kind"] == "work"]
     run = api.get(f"/api/runs/{work[1]['id']}").json()
     assert {c["agent_id"]: c["reason"] for c in run["candidates"]} == {"alpha": "quota", "beta": ""}
+    assert (run["handoff"]["from_agent"], run["handoff"]["reason"]) == ("alpha", "quota_exhausted")
     events = api.get(f"/api/runs/{work[1]['id']}/events").json()
     assert events[-1]["kind"] == "final"
     assert api.get(f"/api/runs/{work[1]['id']}/events", params={"after": events[-2]["seq"]}).json() == events[-1:]
@@ -184,6 +192,11 @@ def test_private_agent_settings_are_not_shown(api, lab):
     settings = {"env": {"HTTPS_PROXY": "http://user:secret@proxy"}}
     answer = api.post("/api/agents", json={"id": "a", "adapter": "mock", "pool_id": "p", "config": settings})
     assert "secret" not in answer.text and "secret" not in api.get("/api/state").text
+    # Because they are hidden, changing one setting has to leave the others alone.
+    api.patch("/api/agents/a", json={"config": {"model": "big"}})
+    assert lab.rows(db.agents)[0]["config"] == {**settings, "model": "big"}
+    api.patch("/api/agents/a", json={"config": {"model": None}})
+    assert lab.rows(db.agents)[0]["config"] == settings
     # ... and a key that would start to cost money is refused outright.
     paid = {"id": "b", "adapter": "claude-code", "pool_id": "p", "config": {"env": {"ANTHROPIC_API_KEY": "k"}}}
     refused = api.post("/api/agents", json=paid)

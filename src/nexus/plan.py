@@ -167,6 +167,10 @@ def load_file(path: Path) -> ObjectiveSpec:
     return validate(data)
 
 
+_LATIN = "a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh shch  y  e yu ya".split(" ")
+_CYRILLIC = str.maketrans(dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя", _LATIN, strict=True)))
+
+
 def slug(text: str, limit: int = 40) -> str:
-    """A branch-safe ASCII name. Titles without Latin letters fall back to 'result'."""
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:limit].strip("-") or "result"
+    """A branch-safe ASCII name. Russian titles are written in Latin letters."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower().translate(_CYRILLIC)).strip("-")[:limit].strip("-") or "result"

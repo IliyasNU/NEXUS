@@ -68,8 +68,17 @@ def pool(row: Row) -> Row:
 def approvals(tx: Tx, state: str = "pending", limit: int = 100) -> list[Row]:
     a = db.approvals.c
     order = a.created_at if state == "pending" else a.decided_at.desc()
-    rows = tx.find(db.approvals, a.state == state, order=order, limit=limit)
-    return _with_names(tx, rows)
+    return _explained(tx, tx.find(db.approvals, a.state == state, order=order, limit=limit))
+
+
+def _explained(tx: Tx, approvals: list[Row]) -> list[Row]:
+    """Requests with the names of what they are about, and in words what led to them."""
+    for row in approvals:
+        kind, detail = row["kind"], row["detail"]
+        row["why"] = messages.label("why_review", detail["why"]) if kind == "review" else ""
+        if kind == "blocked":
+            row["why"] = messages.note(detail)
+    return _with_names(tx, approvals)
 
 
 def active_runs(tx: Tx) -> list[Row]:
@@ -96,19 +105,32 @@ def objective(tx: Tx, objective_id: str) -> dict[str, Any]:
     latest = {x["task_id"]: x for x in checks if x["purpose"] == "task"}
     for task in tasks:
         task["depends_on"] = needs.get(task["id"], [])
+        task["why"] = messages.note(task["note"])
         found = latest.get(task["id"])
         task["criteria"] = handoff.criteria_status(task, found)
         # While somebody is working, the last results belong to an earlier state of the files.
         task["criteria_current"] = bool(found and found["commit_sha"] == task["head_commit"])
         task["runs"] = [x["id"] for x in runs if x["task_id"] == task["id"]]
     final = [x for x in checks if x["purpose"] == "objective"]
+    h = db.handoffs.c
+    transfers = tx.all(
+        select(h.id, h.task_id, h.from_run_id, h.to_run_id, h.reason)
+        .where(h.task_id.in_(ids), h.from_run_id.is_not(None))
+        .order_by(h.created_at)
+    )
     return {
         **row,
         "project_name": tx.get(db.projects, row["project_id"])["name"],
         "tasks": tasks,
         "runs": runs,
+        "handoffs": transfers,
+        "verdicts": {
+            x["run_id"]: {"passed": sum(c["passed"] for c in x["results"]), "total": len(x["results"])} for x in checks
+        },
         "final_check": final[-1] if final else None,
-        "approvals": tx.find(db.approvals, a.objective_id == objective_id, order=a.created_at.desc(), limit=50),
+        "approvals": _explained(
+            tx, tx.find(db.approvals, a.objective_id == objective_id, order=a.created_at.desc(), limit=50)
+        ),
         "usage": usage(tx, r.objective_id == objective_id),
         "cursor": last_event(tx),
     }
@@ -122,12 +144,13 @@ def usage(tx: Tx, *conditions: Any) -> list[dict[str, Any]]:
         entry = totals.setdefault(
             run["agent_id"],
             {"agent_id": run["agent_id"], "runs": 0, "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0,
-             "cost_usd": None, "unreported": 0},
+             "cost_usd": None, "unreported": 0, "simulated": False},
         )  # fmt: skip
         entry["runs"] += 1
         reported = run["usage"] or {}
         if not reported:
             entry["unreported"] += run["state"] == "finished"
+        entry["simulated"] |= reported.get("source") == "simulated"
         for key in ("input_tokens", "cached_tokens", "output_tokens"):
             entry[key] += reported.get(key) or 0
         if reported.get("cost_usd") is not None:
@@ -155,14 +178,17 @@ def run(tx: Tx, run_id: str) -> dict[str, Any]:
     created = tx.find(db.events, db.events.c.run_id == run_id, db.events.c.type == "run.created", limit=1)
     row = {k: v for k, v in row.items() if k not in ("signals", "out_offset", "err_offset")}
     row["candidates"] = created[0]["data"].get("candidates", []) if created else []
+    for candidate in row["candidates"]:
+        candidate["why"] = messages.fill(messages.TEXTS["candidate"].get(candidate["reason"], ""), candidate)
     task_row = tx.maybe(db.tasks, row["task_id"])
     row["task_key"] = task_row["key"] if task_row else None
     row["task_title"] = task_row["title"] if task_row else None
     row["objective_title"] = tx.get(db.objectives, row["objective_id"])["title"]
-    row["handoff"] = next(
-        ({k: h[k] for k in ("id", "reason", "from_run_id", "created_at")}
-         for h in tx.find(db.handoffs, db.handoffs.c.to_run_id == run_id)), None,
-    )  # fmt: skip
+    row["handoff"] = None
+    for h in tx.find(db.handoffs, db.handoffs.c.to_run_id == run_id):
+        before = tx.maybe(db.runs, h["from_run_id"])
+        row["handoff"] = {k: h[k] for k in ("id", "reason", "from_run_id", "created_at")}
+        row["handoff"]["from_agent"] = before["agent_id"] if before else None
     row["verification"] = next(iter(tx.find(db.verifications, db.verifications.c.run_id == run_id)), None)
     row["review"] = next(iter(tx.find(db.reviews, db.reviews.c.run_id == run_id)), None)
     return row

@@ -23,6 +23,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .. import __version__, bundle, db, isolation, messages, queries
 from ..engine.engine import daemon_running
 from ..plan import parse_yaml
+from ..report import objective_report
 from ..service import Forbidden, Nexus
 from ..util import Conflict, NexusError, NotFound
 from .security import COOKIE, Gate
@@ -214,6 +215,14 @@ def _reading(nexus: Nexus) -> APIRouter:
     def objective(objective_id: str) -> dict[str, Any]:
         with store.read() as tx:
             return queries.objective(tx, objective_id)
+
+    @api.get("/objectives/{objective_id}/report")
+    def report(objective_id: str) -> Response:
+        """The whole story of an objective as a Markdown file."""
+        with store.read() as tx:
+            text = objective_report(tx, objective_id)
+        headers = {"Content-Disposition": f'attachment; filename="{objective_id}.md"'}
+        return Response(text, media_type="text/markdown; charset=utf-8", headers=headers)
 
     @api.get("/tasks/{task_id}")
     def task(task_id: str) -> dict[str, Any]:
@@ -455,7 +464,13 @@ def _commands(nexus: Nexus) -> APIRouter:
 
     @api.patch("/agents/{agent_id}")
     def change_agent(agent_id: str, body: AgentChange) -> dict[str, Any]:
-        return queries.agent(nexus.update_agent(agent_id, **body.model_dump(exclude_none=True)))
+        changes = body.model_dump(exclude_none=True)
+        if "config" in changes:
+            # Only what is named here changes: reading an agent hides some values, so nobody can send them all back.
+            with nexus.store.read() as tx:
+                stored = tx.get(db.agents, agent_id)["config"]
+            changes["config"] = {k: v for k, v in {**stored, **changes["config"]}.items() if v is not None}
+        return queries.agent(nexus.update_agent(agent_id, **changes))
 
     @api.post("/agents/{agent_id}/probe")
     def probe(agent_id: str) -> dict[str, Any]:
