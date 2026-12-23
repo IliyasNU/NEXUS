@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -123,11 +124,13 @@ def test_daemon_killed_again_and_again(scenario):
     """Agents keep working while the daemon dies every few hundred milliseconds."""
     lab, objective_id, ledger = scenario
     lives = 0
+    chance = random.Random(20)
     while lab.objective(objective_id)["state"] != "accepted":
         daemon = start_daemon(lab)
         lives += 1
-        assert lives < 60, lab.describe()
-        end = time.monotonic() + 0.55
+        assert lives < 80, lab.describe()
+        wait_for(lambda: daemon_running(lab.config.home), daemon)  # its life starts when Python has started
+        end = time.monotonic() + chance.uniform(0.02, 0.4)
         while time.monotonic() < end:
             if approval := lab.approval("accept"):
                 lab.nexus.decide(approval["id"], True)
@@ -146,7 +149,7 @@ def test_only_one_daemon_per_home(scenario):
         wait_for(lambda: daemon_running(lab.config.home), daemon)
         second = start_daemon(lab)
         assert second.wait(20) == 1
-        assert b"Another NEXUS daemon" in second.stderr.read()
+        assert b"NEXUS is already running" in second.stderr.read()
     finally:
         daemon.kill()
         daemon.wait()

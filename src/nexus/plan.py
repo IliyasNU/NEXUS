@@ -8,12 +8,23 @@ from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from .util import NexusError
 
 Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
 Autonomy = Literal["manual", "supervised", "autonomous"]
 RESERVED_CHECK_IDS = {"setup"}
+
+
+class InvalidPlan(NexusError):
+    def __init__(self, error: ValidationError) -> None:
+        self.issues: list[dict[str, Any]] = [
+            {"where": ".".join(map(str, e["loc"])), "code": e["type"], "text": e["msg"], "values": e.get("ctx", {})}
+            for e in error.errors()
+        ]
+        lines = "\n".join(f"{i['where'] or 'plan'}: {i['text']}" for i in self.issues)
+        super().__init__("The plan is not valid:\n{issues}", issues=lines)
 
 
 class Strict(BaseModel):
@@ -29,7 +40,7 @@ class CheckSpec(Strict):
     @classmethod
     def _not_reserved(cls, value: str) -> str:
         if value in RESERVED_CHECK_IDS:
-            raise ValueError(f"'{value}' is a reserved check id")
+            raise PydanticCustomError("reserved_id", "'{id}' is a reserved check id", {"id": value})
         return value
 
 
@@ -59,7 +70,11 @@ class TaskSpec(Strict):
         known = {c.id for c in self.checks}
         for criterion in self.criteria:
             if criterion.check and criterion.check not in known:
-                raise ValueError(f"task {self.key}: criterion {criterion.id} refers to unknown check {criterion.check}")
+                raise PydanticCustomError(
+                    "unknown_check",
+                    "task {task}: criterion {id} refers to unknown check {check}",
+                    {"task": self.key, "id": criterion.id, "check": criterion.check},
+                )
         return self
 
 
@@ -78,7 +93,9 @@ class ObjectiveSpec(Strict):
         for name in files:
             path = PurePosixPath(name)
             if path.is_absolute() or ".." in path.parts or not path.parts or path.parts[0] in (".git", ".nexus"):
-                raise ValueError(f"protected file {name!r} must be a normal path inside the repository")
+                raise PydanticCustomError(
+                    "bad_path", "protected file '{path}' must be a normal path inside the repository", {"path": name}
+                )
         return files
 
     @model_validator(mode="after")
@@ -86,7 +103,7 @@ class ObjectiveSpec(Strict):
         _unique([c.id for c in self.checks], "objective check ids")
         if self.tasks is not None:
             if not self.tasks:
-                raise ValueError("the plan has no tasks")
+                raise PydanticCustomError("no_tasks", "the plan has no tasks")
             check_graph(self.tasks)
         return self
 
@@ -96,11 +113,13 @@ def check_graph(tasks: list[TaskSpec]) -> None:
     waiting = {t.key: set(t.depends_on) for t in tasks}
     for key, deps in waiting.items():
         if missing := deps - set(waiting):
-            raise ValueError(f"task {key} depends on unknown tasks: {', '.join(sorted(missing))}")
+            context = {"task": key, "names": ", ".join(sorted(missing))}
+            raise PydanticCustomError("unknown_task", "task {task} depends on unknown tasks: {names}", context)
     while waiting:
         free = [key for key, deps in waiting.items() if not deps]
         if not free:
-            raise ValueError(f"the dependencies form a cycle: {', '.join(sorted(waiting))}")
+            context = {"names": ", ".join(sorted(waiting))}
+            raise PydanticCustomError("cycle", "the dependencies form a cycle: {names}", context)
         for key in free:
             del waiting[key]
         for deps in waiting.values():
@@ -109,35 +128,38 @@ def check_graph(tasks: list[TaskSpec]) -> None:
 
 def _unique(values: list[str], what: str) -> None:
     if len(values) != len(set(values)):
-        raise ValueError(f"{what} are not unique")
+        repeated = ", ".join(sorted({v for v in values if values.count(v) > 1}))
+        raise PydanticCustomError("not_unique", "{what} are not unique: {names}", {"what": what, "names": repeated})
 
 
 def validate(data: Any) -> ObjectiveSpec:
     try:
         return ObjectiveSpec.model_validate(data)
     except ValidationError as error:
-        raise NexusError(explain(error)) from error
+        raise InvalidPlan(error) from error
 
 
-def explain(error: ValidationError) -> str:
-    lines = [
-        f"{'.'.join(map(str, e['loc'])) or 'plan'}: {e['msg'].removeprefix('Value error, ')}" for e in error.errors()
-    ]
-    return "The plan is not valid:\n" + "\n".join(lines)
+def parse_yaml(text: str, name: str) -> dict[str, Any]:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise NexusError("Cannot read {path}: {error}", path=name, error=error) from error
+    if not isinstance(data, dict):
+        raise NexusError("{path} does not contain a plan", path=name)
+    return data
 
 
 def load_file(path: Path) -> ObjectiveSpec:
     """Read a plan from YAML. `protected_dir` pulls in check files from next to the plan."""
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as error:
-        raise NexusError(f"Cannot read {path}: {error}") from error
-    if not isinstance(data, dict):
-        raise NexusError(f"{path} does not contain a plan")
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise NexusError("Cannot read {path}: {error}", path=path, error=error) from error
+    data = parse_yaml(text, str(path))
     if directory := data.pop("protected_dir", None):
         root = (path.parent / directory).resolve()
         if not root.is_dir():
-            raise NexusError(f"protected_dir {root} does not exist")
+            raise NexusError("protected_dir {path} does not exist", path=root)
         files = data.setdefault("protected_files", {})
         for file in sorted(root.rglob("*")):
             if file.is_file() and "__pycache__" not in file.parts:

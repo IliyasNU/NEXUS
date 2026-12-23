@@ -25,7 +25,7 @@ from ..faults import fault
 from ..git import Hub, identity_of
 from ..plan import slug
 from ..runner.rundir import reap_children
-from ..service import Nexus, add_followup, add_memory, install_plan, record_work_run, run_refs
+from ..service import Nexus, add_followup, add_memory, as_suggested, install_plan, record_work_run, run_refs
 from ..util import Conflict, NexusError, clip, new_id, now, read_json
 from . import handoff, prompts
 from .runs import FAILURES, Runs, checks_for
@@ -65,13 +65,17 @@ class Engine:
                     break
                 except BlockingIOError as error:
                     if attempt == 19:
-                        raise AlreadyRunning(f"Another NEXUS daemon is using {self.config.home}") from error
+                        raise AlreadyRunning("NEXUS is already running with {home}", home=self.config.home) from error
                     time.sleep(0.05)
             unsubscribe = self.store.on_events(self.wake.set)
             try:
                 while not stop.is_set():
                     self.wake.clear()
-                    self.tick()
+                    try:
+                        self.tick()
+                    except Exception:  # such as a database that is restarting
+                        log.exception("tick failed")
+                        stop.wait(2)
                     self.wake.wait(self.config.tick_interval)
             finally:
                 unsubscribe()
@@ -393,7 +397,7 @@ class Engine:
                 return
             objective = tx.get(db.objectives, run["objective_id"])
             if objective["state"] == "planning":
-                install_plan(tx, objective, tasks, planned_by=run["agent_id"])
+                install_plan(tx, objective, as_suggested(tasks), planned_by=run["agent_id"])
 
     # -- objectives --------------------------------------------------------------------------
 

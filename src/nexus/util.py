@@ -12,7 +12,15 @@ from typing import Any
 
 
 class NexusError(Exception):
-    """An operation was refused. The message is safe to show to the user."""
+    """An operation was refused. The message is safe to show to the user.
+
+    The template is also the key of its translation (messages.py), so values go in separately.
+    """
+
+    def __init__(self, template: str, **values: Any) -> None:
+        super().__init__(template.format(**values) if values else template)
+        self.template = template
+        self.values = values
 
 
 class NotFound(NexusError):

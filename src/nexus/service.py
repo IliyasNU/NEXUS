@@ -16,8 +16,8 @@ from typing import Any
 
 from sqlalchemy import select
 
-from . import db
-from .agents.registry import adapter_for
+from . import bundle, db
+from .agents.registry import ADAPTERS, adapter_for
 from .config import Config
 from .db import Row, Store, Tx
 from .engine.states import (
@@ -37,6 +37,12 @@ HUMAN = "human"
 ROLES = ("work", "review", "plan")
 MEMORY_KINDS = ("decision", "constraint", "convention", "risk", "note")
 EXTERNAL_LEASE = 1800.0
+SUBSCRIPTIONS = {
+    "claude-code": ("claude", "Claude"),
+    "codex": ("chatgpt", "ChatGPT"),
+    "antigravity": ("google-ai", "Google AI"),
+}
+"""What `register_installed` looks for: adapter to pool. Gemini CLI no longer works with personal plans."""
 
 
 class Forbidden(NexusError):
@@ -47,7 +53,7 @@ def _project_settings(given: dict[str, Any]) -> dict[str, Any]:
     """`setup`: commands that prepare a fresh workspace. `commands`: what agents may run in a shell."""
     settings = {"setup": [], "commands": [], **given}
     if unknown := set(settings) - {"setup", "commands"}:
-        raise NexusError(f"Unknown project settings: {', '.join(sorted(unknown))}")
+        raise NexusError("Unknown project settings: {names}", names=", ".join(sorted(unknown)))
     if not all(isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v) for v in settings.values()):
         raise NexusError("Project settings must be lists of commands")
     return settings
@@ -120,7 +126,7 @@ class Nexus:
             raise NexusError("billing must be subscription, api or none")
         with self.store.write() as tx:
             if tx.maybe(db.pools, pool_id):
-                raise Conflict(f"Pool {pool_id} exists already")
+                raise Conflict("Pool {id} exists already", id=pool_id)
             row = tx.insert(
                 db.pools, id=pool_id, provider=provider, label=label, billing=billing, authorized_usd=0.0,
                 spent_usd=0.0, state="unknown", windows=[], created_at=now(),
@@ -146,9 +152,11 @@ class Nexus:
             pool = tx.get(db.pools, pool_id)
             implementation.environment(pool["billing"])  # refuses paid credentials on a subscription
             if pool["billing"] == "api" and not implementation.capabilities.cost:
-                raise NexusError(f"{adapter} does not report costs, so an authorised amount could not be enforced")
+                raise NexusError(
+                    "{adapter} does not report costs, so an authorised amount could not be enforced", adapter=adapter
+                )
             if tx.maybe(db.agents, agent_id):
-                raise Conflict(f"Agent {agent_id} exists already")
+                raise Conflict("Agent {id} exists already", id=agent_id)
             row = tx.insert(
                 db.agents, id=agent_id, name=name or agent_id, adapter=adapter, pool_id=pool_id,
                 capabilities=capabilities or list(ROLES), config=config or {}, enabled=True, max_parallel=max_parallel,
@@ -160,7 +168,7 @@ class Nexus:
     def update_agent(self, agent_id: str, **changes: Any) -> Row:
         allowed = {"name", "capabilities", "config", "enabled", "max_parallel", "priority"}
         if unknown := set(changes) - allowed:
-            raise NexusError(f"Cannot change: {', '.join(sorted(unknown))}")
+            raise NexusError("Cannot change: {names}", names=", ".join(sorted(unknown)))
         with self.store.write() as tx:
             agent = tx.get(db.agents, agent_id)
             if "config" in changes:
@@ -169,6 +177,22 @@ class Nexus:
             tx.update(db.agents, agent_id, **changes)
             tx.event("agent.updated", actor=HUMAN, agent_id=agent_id, changes=sorted(changes))
             return tx.get(db.agents, agent_id)
+
+    def register_installed(self) -> list[Row]:
+        """Add an agent for every supported CLI that is installed and signed in and not known yet."""
+        added = []
+        with self.store.read() as tx:
+            known = {a["adapter"] for a in tx.find(db.agents)}
+            pools = {p["id"] for p in tx.find(db.pools)}
+        for name, (pool_id, label) in SUBSCRIPTIONS.items():
+            probe = None if name in known else adapter_for(name).probe()
+            if not probe or probe.status != "ready":
+                continue
+            if pool_id not in pools:
+                self.add_pool(pool_id, ADAPTERS[name].provider, label)
+            self.add_agent(name, name, pool_id, name=ADAPTERS[name].title)
+            added.append(self.probe_agent(name))
+        return added
 
     def probe_agent(self, agent_id: str) -> Row:
         """Ask the CLI for its version and sign-in state. Costs no quota."""
@@ -185,6 +209,10 @@ class Nexus:
             )  # fmt: skip
             if windows:
                 record_quota(tx, agent["pool_id"], windows)
+                pool = tx.get(db.pools, agent["pool_id"])
+                guessed = pool["state"] == "exhausted" and pool["reset_source"] == "assumed"
+                if guessed and all((w.get("used") or 0) < 0.9 for w in windows):
+                    _release_pool(tx, pool, "nexus", "the provider reports free quota")
             if health != agent["health"]:
                 tx.event("agent.health", agent_id=agent_id, health=health, detail=probe.detail)
             return tx.get(db.agents, agent_id)
@@ -204,14 +232,18 @@ class Nexus:
         """For the user who knows better, for example after an early reset."""
         require_human(principal)
         with self.store.write() as tx:
-            tx.get(db.pools, pool_id)
-            tx.update(db.pools, pool_id, state="available", reason=None, resets_at=None, reset_source=None, windows=[])
-            tx.event("pool.available", actor=principal, pool_id=pool_id, why="set by the user")
+            tx.update(db.pools, pool_id, windows=[])
+            _release_pool(tx, tx.get(db.pools, pool_id), principal, "set by the user")
 
     # -- objectives ------------------------------------------------------------------------
 
-    def create_objective(self, project_id: str, spec: ObjectiveSpec | dict[str, Any]) -> Row:
+    def create_objective(self, project_id: str, spec: ObjectiveSpec | dict[str, Any], principal: str = HUMAN) -> Row:
         spec = spec if isinstance(spec, ObjectiveSpec) else validate(spec)
+        if principal != HUMAN:
+            # Agents may suggest work. The user sees the whole plan before anything happens.
+            if spec.tasks is None:
+                raise NexusError("A proposal needs a plan with tasks")
+            spec = spec.model_copy(update={"autonomy": "supervised", "tasks": as_suggested(spec.tasks)})
         with self.store.read() as tx:
             project = tx.get(db.projects, project_id)
         base = self.hub(project_id).import_source(Path(project["repo_path"]), project["default_branch"])
@@ -228,9 +260,9 @@ class Nexus:
                 state="planning", held=False, autonomy=spec.autonomy, checks=[c.model_dump() for c in spec.checks],
                 protected=protected, base_commit=base, head_commit=base, created_at=now(), updated_at=now(),
             )  # fmt: skip
-            tx.event("objective.created", actor=HUMAN, **refs(tx, objective=objective), title=spec.title)
+            tx.event("objective.created", actor=principal, **refs(tx, objective=objective), title=spec.title)
             if spec.tasks is not None:
-                install_plan(tx, objective, spec.tasks, planned_by=HUMAN)
+                install_plan(tx, objective, spec.tasks, planned_by=principal.removeprefix("agent:"))
             return tx.get(db.objectives, objective_id)
 
     def set_held(self, kind: str, row_id: str, held: bool, principal: str = HUMAN) -> None:
@@ -240,7 +272,7 @@ class Nexus:
         with self.store.write() as tx:
             row = tx.get(table, row_id)
             if row["state"] in TASK_FINAL + OBJECTIVE_FINAL:
-                raise Conflict(f"This {kind} is {row['state']}")
+                raise Conflict("This {what} is already {state}", what=kind, state=row["state"])
             if row["held"] == held:
                 return
             tx.update(table, row_id, held=held)
@@ -275,7 +307,9 @@ class Nexus:
         with self.store.write() as tx:
             task = tx.get(db.tasks, task_id)
             if task["state"] != "blocked":
-                raise Conflict(f"Task {task['key']} is {task['state']}, only blocked tasks can be retried")
+                raise Conflict(
+                    "Task {task} is {state}. Only blocked tasks can be retried", task=task["key"], state=task["state"]
+                )
             _unblock(tx, task, instruction, principal)
 
     def reassign_task(self, task_id: str, agent_id: str | None, principal: str = HUMAN) -> None:
@@ -284,9 +318,9 @@ class Nexus:
         with self.store.write() as tx:
             task = tx.get(db.tasks, task_id)
             if task["state"] in TASK_FINAL:
-                raise Conflict(f"Task {task['key']} is {task['state']}")
+                raise Conflict("Task {task} is already {state}", task=task["key"], state=task["state"])
             if agent_id and "work" not in tx.get(db.agents, agent_id)["capabilities"]:
-                raise Conflict(f"Agent {agent_id} does not take implementation work")
+                raise Conflict("Agent {id} does not take implementation work", id=agent_id)
             tx.update(db.tasks, task_id, pinned_agent=agent_id)
             tx.event("task.reassigned", actor=principal, **refs(tx, task=task), agent_id=agent_id)
             r = db.runs.c
@@ -298,7 +332,7 @@ class Nexus:
         require_human(principal)
         editable = {"title", "description", "criteria", "checks", "paths", "needs", "priority", "review"}
         if unknown := set(changes) - editable:
-            raise NexusError(f"Cannot change: {', '.join(sorted(unknown))}")
+            raise NexusError("Cannot change: {names}", names=", ".join(sorted(unknown)))
         with self.store.write() as tx:
             task = tx.get(db.tasks, task_id)
             if task["state"] != "draft":
@@ -326,7 +360,7 @@ class Nexus:
         with self.store.write() as tx:
             approval = tx.get(db.approvals, approval_id)
             if approval["state"] != "pending":
-                raise Conflict(f"This request is already {approval['state']}")
+                raise Conflict("This request is already {state}", state=approval["state"])
             state = "approved" if approve else "rejected"
             tx.update(db.approvals, approval_id, state=state, comment=comment, decided_by=principal, decided_at=now())
             where = {k: approval[k] for k in ("project_id", "objective_id", "task_id")}
@@ -437,23 +471,26 @@ class Nexus:
             task = tx.get(db.tasks, task_id)
             objective = tx.get(db.objectives, task["objective_id"])
             if adapter_for(agent["adapter"]).capabilities.automated:
-                raise Conflict(f"{agent_id} is started by NEXUS and cannot claim tasks itself")
+                raise Conflict("Agent {id} is started by NEXUS and cannot claim tasks itself", id=agent_id)
             if not agent["enabled"] or "work" not in agent["capabilities"]:
-                raise Conflict(f"{agent_id} does not take implementation work")
+                raise Conflict("Agent {id} does not take implementation work", id=agent_id)
             if task["state"] != "ready" or task["held"] or objective["held"] or objective["state"] != "active":
-                raise Conflict(f"Task {task['key']} is not available ({'paused' if task['held'] else task['state']})")
+                raise Conflict(
+                    "Task {task} is not available ({state})",
+                    task=task["key"], state="paused" if task["held"] or objective["held"] else task["state"],
+                )  # fmt: skip
             if task["pinned_agent"] not in (None, agent_id):
-                raise Conflict(f"Task {task['key']} is reserved for {task['pinned_agent']}")
+                raise Conflict("Task {task} is reserved for {id}", task=task["key"], id=task["pinned_agent"])
             r = db.runs.c
             if len(tx.find(db.runs, r.agent_id == agent_id, r.state != "finished")) >= agent["max_parallel"]:
-                raise Conflict(f"{agent_id} has unfinished work already")
+                raise Conflict("Agent {id} has unfinished work already", id=agent_id)
             return record_work_run(tx, objective, task, agent, [])
 
     def external_run(self, run_id: str, agent_id: str) -> Row:
         with self.store.read() as tx:
             run = tx.maybe(db.runs, run_id)
         if not run or run["agent_id"] != agent_id or run["executor"] != "external":
-            raise NotFound(f"No run {run_id} of {agent_id}")
+            raise NotFound("Agent {id} has no run {run}", id=agent_id, run=run_id)
         return run
 
     def report(self, run_id: str, agent_id: str, text: str) -> None:
@@ -462,10 +499,22 @@ class Nexus:
         with self.store.write() as tx:
             run = tx.get(db.runs, run_id)
             if run["state"] != "running":
-                raise Conflict(f"This run is {run['state']}")
+                raise Conflict("This run is {state}", state=run["state"])
             seq = run["event_seq"] + 1
             tx.insert(db.run_events, run_id=run_id, seq=seq, ts=now(), kind="message", text=text[:4000], data={})
             tx.update(db.runs, run_id, event_seq=seq, lease_until=in_seconds(EXTERNAL_LEASE))
+
+    def deliver(self, run_id: str, patch: str = "", archive: bytes = b"", principal: str = HUMAN) -> list[str]:
+        """Put work that was done elsewhere into the workspace of a run."""
+        require_human(principal)
+        with self.store.read() as tx:
+            run = tx.get(db.runs, run_id)
+        if run["executor"] != "external" or run["state"] != "running":
+            raise Conflict("Only a task that was handed out by hand can receive files")
+        workspace = Path(run["workspace"])
+        if patch.strip():
+            return bundle.apply_patch(self.hub(run["project_id"]), workspace, patch)
+        return bundle.unpack(workspace, archive)
 
     def submit(self, run_id: str, agent_id: str, summary: str, complete: bool = True) -> None:
         """Hand the work back. NEXUS checks it like any other result."""
@@ -473,13 +522,18 @@ class Nexus:
         with self.store.write() as tx:
             run = tx.get(db.runs, run_id)
             if run["state"] != "running":
-                raise Conflict(f"This run is {run['state']}")
+                raise Conflict("This run is {state}", state=run["state"])
             final = {"ok": complete, "text": summary, "submitted": True}
             tx.update(db.runs, run_id, signals={**run["signals"], "final": final})
             tx.event("run.submitted", actor=f"agent:{agent_id}", **run_refs(run), complete=complete)
 
 
 # -- building blocks used by both commands and the engine --------------------------------------------
+
+
+def _release_pool(tx: Tx, pool: Row, actor: str, why: str) -> None:
+    tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
+    tx.event("pool.available", actor=actor, pool_id=pool["id"], why=why)
 
 
 def run_refs(run: Row) -> dict[str, Any]:
@@ -492,6 +546,11 @@ def _stop_runs(tx: Tx, intent: str, *conditions: Any) -> None:
         if run["stop_intent"] is None or intent == "cancel":
             tx.update(db.runs, run["id"], stop_intent=intent)
             tx.event("run.stopping", **run_refs(run), intent=intent)
+
+
+def as_suggested(tasks: list[TaskSpec]) -> list[TaskSpec]:
+    """A plan written by an agent. Who does the work and whether it gets reviewed is not for the agent to decide."""
+    return [task.model_copy(update={"agent": None, "review": task.review or None}) for task in tasks]
 
 
 def install_plan(tx: Tx, objective: Row, specs: list[TaskSpec], planned_by: str) -> None:
@@ -545,7 +604,7 @@ def add_followup(tx: Tx, objective: Row, prefix: str, title: str, text: str, che
 
 def cancel_with_dependents(tx: Tx, task: Row, principal: str) -> None:
     if task["state"] in TASK_FINAL:
-        raise Conflict(f"Task {task['key']} is {task['state']}")
+        raise Conflict("Task {task} is already {state}", task=task["key"], state=task["state"])
     queue = [task]
     while queue:
         current = queue.pop()
@@ -592,7 +651,7 @@ def _fingerprint(text: str) -> str:
 def add_memory(tx: Tx, project_id: str, kind: str, text: str, author: str, **references: Any) -> Row | None:
     """Store a memory entry, unless the same statement is there already (also if it was retired)."""
     if kind not in MEMORY_KINDS:
-        raise NexusError(f"kind must be one of {', '.join(MEMORY_KINDS)}")
+        raise NexusError("kind must be one of {names}", names=", ".join(MEMORY_KINDS))
     if not text.strip():
         raise NexusError("An empty note cannot be stored")
     fingerprint = _fingerprint(text)

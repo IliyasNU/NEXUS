@@ -42,7 +42,7 @@ def enabled(mode: str) -> bool:
         return False
     ok, why = works()
     if mode == "bwrap" and not ok:
-        raise NexusError(f"isolation = 'bwrap' is configured but does not work: {why}")
+        raise NexusError("isolation = 'bwrap' is configured but does not work: {why}", why=why)
     return ok
 
 

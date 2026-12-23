@@ -20,5 +20,5 @@ ADAPTERS: dict[str, type[Adapter]] = {
 
 def adapter_for(name: str, config: dict[str, Any] | None = None) -> Adapter:
     if name not in ADAPTERS:
-        raise NexusError(f"Unknown adapter {name}. Known: {', '.join(sorted(ADAPTERS))}")
+        raise NexusError("Unknown adapter {name}. Known: {known}", name=name, known=", ".join(sorted(ADAPTERS)))
     return ADAPTERS[name](config)

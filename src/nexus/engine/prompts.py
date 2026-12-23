@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ..db import Row
-from ..plan import TaskSpec, check_graph, explain
+from ..plan import InvalidPlan, TaskSpec, check_graph
 from ..util import NexusError, clip
 
 DIFF_LIMIT = 80_000
@@ -169,10 +169,7 @@ def parse_plan(final: dict[str, Any]) -> list[TaskSpec]:
         tasks = [TaskSpec.model_validate(t) for t in data["tasks"]]
         check_graph(tasks)
     except ValidationError as error:
-        raise NexusError(explain(error)) from error
+        raise InvalidPlan(error) from error
     except ValueError as error:
         raise NexusError(f"The plan is not valid: {error}") from error
-    for task in tasks:  # who does the work and what gets reviewed is not for the planner to decide
-        task.agent = None
-        task.review = task.review or None
     return tasks

@@ -47,7 +47,9 @@ def refs(tx: Tx, *, task: Row | None = None, objective: Row | None = None) -> di
 def move_task(tx: Tx, task: Row, state: str, *, actor: str = "nexus", note: Any = None, **values: Any) -> None:
     current = tx.get(db.tasks, task["id"])["state"]
     if state not in TASK_FLOW[current]:
-        raise Conflict(f"Task {task['key']} is {current} and cannot become {state}")
+        raise Conflict(
+            "Task {task} is {state} and cannot become {wanted}", task=task["key"], state=current, wanted=state
+        )
     if state in TASK_FINAL:
         values["finished_at"] = now()
     tx.update(db.tasks, task["id"], state=state, note=note, **values)
@@ -57,7 +59,7 @@ def move_task(tx: Tx, task: Row, state: str, *, actor: str = "nexus", note: Any 
 def move_objective(tx: Tx, objective: Row, state: str, *, actor: str = "nexus", **values: Any) -> None:
     current = tx.get(db.objectives, objective["id"])["state"]
     if state not in OBJECTIVE_FLOW[current]:
-        raise Conflict(f"Objective is {current} and cannot become {state}")
+        raise Conflict("The objective is {state} and cannot become {wanted}", state=current, wanted=state)
     tx.update(db.objectives, objective["id"], state=state, **values)
     tx.event("objective.state", actor=actor, **refs(tx, objective=objective), old=current, new=state)
 

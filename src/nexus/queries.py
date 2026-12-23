@@ -1,0 +1,268 @@
+"""Read models for the dashboard, the CLI and the MCP server. Nothing here changes anything."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import func, select
+
+from . import db, messages
+from .agents.registry import ADAPTERS, adapter_for
+from .db import Row, Tx
+from .engine import handoff
+from .engine.selection import live_windows
+from .engine.states import OBJECTIVE_FINAL
+from .git import Hub
+
+RUN_SUMMARY = [
+    c for c in db.runs.c if c.name not in ("signals", "out_offset", "err_offset", "lease_until", "workspace")
+]  # fmt: skip
+
+
+def overview(tx: Tx, finished_limit: int = 40) -> dict[str, Any]:
+    """Everything the main screen shows."""
+    o = db.objectives.c
+    objectives = tx.find(db.objectives, o.state.not_in(OBJECTIVE_FINAL), order=o.created_at.desc())
+    objectives += tx.find(db.objectives, o.state.in_(OBJECTIVE_FINAL), order=o.updated_at.desc(), limit=finished_limit)
+    t = db.tasks.c
+    counts: dict[str, dict[str, int]] = {}
+    rows = tx.all(select(t.objective_id, t.state, func.count().label("n")).group_by(t.objective_id, t.state))
+    for row in rows:
+        counts.setdefault(row["objective_id"], {})[row["state"]] = row["n"]
+    return {
+        "projects": [project(tx, p) for p in tx.find(db.projects, order=db.projects.c.name)],
+        "agents": [agent(a) for a in tx.find(db.agents, order=(db.agents.c.priority.desc(), db.agents.c.id))],
+        "pools": [pool(p) for p in tx.find(db.pools, order=db.pools.c.id)],
+        "objectives": [{**x, "tasks": counts.get(x["id"], {})} for x in objectives],
+        "approvals": approvals(tx),
+        "active_runs": active_runs(tx),
+        "cursor": last_event(tx),
+    }
+
+
+def project(tx: Tx, row: Row) -> Row:
+    count = select(func.count()).select_from(db.memory).where(db.memory.c.project_id == row["id"])
+    return {**row, "memory_entries": tx.scalar(count.where(db.memory.c.status == "active"))}
+
+
+def agent(row: Row) -> Row:
+    adapter = ADAPTERS[row["adapter"]]
+    c = adapter.capabilities
+    return {
+        **row,
+        # Settings may contain values the user considers private, such as tokens for a proxy.
+        "config": {**row["config"], **({"env": sorted(row["config"]["env"])} if "env" in row["config"] else {})},
+        "adapter_title": adapter.title,
+        "automated": c.automated,
+        "integration": c.status,
+        "login_hint": adapter.login_hint,
+        "install_hint": adapter.install_hint,
+    }
+
+
+def pool(row: Row) -> Row:
+    current = {w["name"] for w in live_windows(row)}
+    return {**row, "windows": [{**w, "current": w["name"] in current} for w in row["windows"]]}
+
+
+def approvals(tx: Tx, state: str = "pending", limit: int = 100) -> list[Row]:
+    a = db.approvals.c
+    order = a.created_at if state == "pending" else a.decided_at.desc()
+    rows = tx.find(db.approvals, a.state == state, order=order, limit=limit)
+    return _with_names(tx, rows)
+
+
+def active_runs(tx: Tx) -> list[Row]:
+    r, e = db.runs.c, db.run_events.c
+    rows = tx.all(select(*RUN_SUMMARY).where(r.state != "finished").order_by(r.created_at))
+    for row in rows:
+        latest = tx.find(
+            db.run_events, e.run_id == row["id"], e.kind.in_(("message", "tool", "note")), order=e.seq.desc(), limit=1
+        )
+        row["activity"] = {k: latest[0][k] for k in ("ts", "kind", "text")} if latest else None
+    return _with_names(tx, rows)
+
+
+def objective(tx: Tx, objective_id: str) -> dict[str, Any]:
+    row = tx.get(db.objectives, objective_id)
+    t, d, r, v, a = db.tasks.c, db.task_deps.c, db.runs.c, db.verifications.c, db.approvals.c
+    tasks = tx.find(db.tasks, t.objective_id == objective_id, order=(t.created_at, t.key))
+    ids = [x["id"] for x in tasks]
+    needs: dict[str, list[str]] = {}
+    for edge in tx.all(select(d.task_id, d.depends_on).where(d.task_id.in_(ids))):
+        needs.setdefault(edge["task_id"], []).append(edge["depends_on"])
+    runs = tx.all(select(*RUN_SUMMARY).where(r.objective_id == objective_id).order_by(r.created_at, r.id))
+    checks = tx.find(db.verifications, v.objective_id == objective_id, order=v.created_at)
+    latest = {x["task_id"]: x for x in checks if x["purpose"] == "task"}
+    for task in tasks:
+        task["depends_on"] = needs.get(task["id"], [])
+        found = latest.get(task["id"])
+        task["criteria"] = handoff.criteria_status(task, found)
+        # While somebody is working, the last results belong to an earlier state of the files.
+        task["criteria_current"] = bool(found and found["commit_sha"] == task["head_commit"])
+        task["runs"] = [x["id"] for x in runs if x["task_id"] == task["id"]]
+    final = [x for x in checks if x["purpose"] == "objective"]
+    return {
+        **row,
+        "project_name": tx.get(db.projects, row["project_id"])["name"],
+        "tasks": tasks,
+        "runs": runs,
+        "final_check": final[-1] if final else None,
+        "approvals": tx.find(db.approvals, a.objective_id == objective_id, order=a.created_at.desc(), limit=50),
+        "usage": usage(tx, r.objective_id == objective_id),
+        "cursor": last_event(tx),
+    }
+
+
+def usage(tx: Tx, *conditions: Any) -> list[dict[str, Any]]:
+    """What each agent used, as far as its CLI reported it."""
+    r = db.runs.c
+    totals: dict[str, dict[str, Any]] = {}
+    for run in tx.find(db.runs, r.agent_id.is_not(None), *conditions, order=r.created_at):
+        entry = totals.setdefault(
+            run["agent_id"],
+            {"agent_id": run["agent_id"], "runs": 0, "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0,
+             "cost_usd": None, "unreported": 0},
+        )  # fmt: skip
+        entry["runs"] += 1
+        reported = run["usage"] or {}
+        if not reported:
+            entry["unreported"] += run["state"] == "finished"
+        for key in ("input_tokens", "cached_tokens", "output_tokens"):
+            entry[key] += reported.get(key) or 0
+        if reported.get("cost_usd") is not None:
+            entry["cost_usd"] = (entry["cost_usd"] or 0) + reported["cost_usd"]
+    return list(totals.values())
+
+
+def task(tx: Tx, task_id: str) -> dict[str, Any]:
+    """The whole history of a task, in the order it happened."""
+    row = tx.get(db.tasks, task_id)
+    r, c, h, v, w = db.runs.c, db.checkpoints.c, db.handoffs.c, db.verifications.c, db.reviews.c
+    handoffs = tx.find(db.handoffs, h.task_id == task_id, order=h.created_at)
+    return {
+        **row,
+        "runs": tx.all(select(*RUN_SUMMARY).where(r.task_id == task_id).order_by(r.created_at, r.id)),
+        "checkpoints": tx.find(db.checkpoints, c.task_id == task_id, order=(c.created_at, c.seq)),
+        "handoffs": [{k: x[k] for k in x if k != "packet"} for x in handoffs],
+        "verifications": tx.find(db.verifications, v.task_id == task_id, order=v.created_at),
+        "reviews": tx.find(db.reviews, w.task_id == task_id, order=w.created_at),
+    }
+
+
+def run(tx: Tx, run_id: str) -> dict[str, Any]:
+    row = tx.get(db.runs, run_id)
+    created = tx.find(db.events, db.events.c.run_id == run_id, db.events.c.type == "run.created", limit=1)
+    row = {k: v for k, v in row.items() if k not in ("signals", "out_offset", "err_offset")}
+    row["candidates"] = created[0]["data"].get("candidates", []) if created else []
+    task_row = tx.maybe(db.tasks, row["task_id"])
+    row["task_key"] = task_row["key"] if task_row else None
+    row["task_title"] = task_row["title"] if task_row else None
+    row["objective_title"] = tx.get(db.objectives, row["objective_id"])["title"]
+    row["handoff"] = next(
+        ({k: h[k] for k in ("id", "reason", "from_run_id", "created_at")}
+         for h in tx.find(db.handoffs, db.handoffs.c.to_run_id == run_id)), None,
+    )  # fmt: skip
+    row["verification"] = next(iter(tx.find(db.verifications, db.verifications.c.run_id == run_id)), None)
+    row["review"] = next(iter(tx.find(db.reviews, db.reviews.c.run_id == run_id)), None)
+    return row
+
+
+def run_events(tx: Tx, run_id: str, after: int = 0, limit: int = 500) -> list[Row]:
+    e = db.run_events.c
+    return tx.find(db.run_events, e.run_id == run_id, e.seq > after, order=e.seq, limit=limit)
+
+
+def brief(tx: Tx, handoff_id: str) -> dict[str, Any]:
+    """A stored handoff with the text the agent received."""
+    row = tx.get(db.handoffs, handoff_id)
+    run_row = tx.get(db.runs, row["to_run_id"])
+    protected = tx.get(db.objectives, run_row["objective_id"])["protected"]
+    return {**row, "brief": handoff.render(row["packet"], sorted(protected)), "to_agent": run_row["agent_id"]}
+
+
+def events(
+    tx: Tx, before: int | None = None, after: int | None = None, limit: int = 100, **references: str | None
+) -> list[Row]:
+    """History, newest first. With `after`, oldest first: what happened since."""
+    e = db.events.c
+    conditions = [e[k] == v for k, v in references.items() if v]
+    if before is not None:
+        conditions.append(e.id < before)
+    if after is not None:
+        conditions.append(e.id > after)
+    rows = tx.find(db.events, *conditions, order=e.id if after is not None else e.id.desc(), limit=limit)
+    for row in rows:
+        row["text"] = messages.event(row)
+    return _with_names(tx, rows)
+
+
+def last_event(tx: Tx) -> int:
+    return tx.scalar(select(func.max(db.events.c.id))) or 0
+
+
+def project_memory(tx: Tx, project_id: str) -> list[Row]:
+    m = db.memory.c
+    return tx.find(db.memory, m.project_id == project_id, order=(m.status, m.created_at.desc()))
+
+
+def adapters() -> list[dict[str, Any]]:
+    """Every kind of agent NEXUS can work with, and whether its program is ready on this machine."""
+    found = []
+    for name, cls in ADAPTERS.items():
+        probe = adapter_for(name).probe()
+        c = cls.capabilities
+        found.append({
+            "name": name, "title": cls.title, "provider": cls.provider, "automated": c.automated, "status": c.status,
+            "structured_output": c.structured_output, "usage": c.usage, "quota": c.quota, "cost": c.cost,
+            "install_hint": cls.install_hint, "login_hint": cls.login_hint,
+            "probe": {"status": probe.status, "version": probe.version, "detail": probe.detail},
+        })  # fmt: skip
+    return found
+
+
+def change_range(tx: Tx, kind: str, row_id: str) -> tuple[str, str, str]:
+    """Project, old commit and new commit of a change."""
+    if kind == "objective":
+        row = tx.get(db.objectives, row_id)
+        return row["project_id"], row["base_commit"], row["head_commit"]
+    if kind == "checkpoint":
+        row = tx.get(db.checkpoints, row_id)
+        return tx.get(db.runs, row["run_id"])["project_id"], row["parent_sha"], row["commit_sha"]
+    if kind == "run":
+        row = tx.get(db.runs, row_id)
+        return row["project_id"], row["start_commit"], row["end_commit"]
+    row = tx.get(db.tasks, row_id)
+    objective_row = tx.get(db.objectives, row["objective_id"])
+    old = row["base_commit"] or objective_row["head_commit"]
+    return objective_row["project_id"], old, row["head_commit"] or old
+
+
+def changes(hub: Hub, old: str, new: str, path: str | None = None, limit: int = 400_000) -> dict[str, Any]:
+    """Changed files with statistics, and the diff as text."""
+    text = hub.diff(old, new, path) if old != new else ""
+    return {
+        "old": old,
+        "new": new,
+        "files": [vars(c) for c in hub.changes(old, new)] if old != new else [],
+        "diff": text[:limit],
+        "truncated": len(text) > limit,
+    }
+
+
+def _with_names(tx: Tx, rows: list[Row]) -> list[Row]:
+    """Add the names of what a row refers to, so that lists read without further requests."""
+    wanted = {
+        "project_id": (db.projects, "name", "project_name"),
+        "objective_id": (db.objectives, "title", "objective_title"),
+        "task_id": (db.tasks, "key", "task_key"),
+    }
+    for column, (table, field, target) in wanted.items():
+        ids = {row[column] for row in rows if row.get(column)}
+        names = {}
+        if ids:
+            found = tx.all(select(table.c.id, table.c[field]).where(table.c.id.in_(ids)))
+            names = {x["id"]: x[field] for x in found}
+        for row in rows:
+            row[target] = names.get(row.get(column))
+    return rows

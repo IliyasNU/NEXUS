@@ -84,10 +84,10 @@ def load(home: Path | str | None = None, **overrides: Any) -> Config:
         try:
             values.update(tomllib.loads(file.read_text(encoding="utf-8")))
         except tomllib.TOMLDecodeError as error:
-            raise NexusError(f"{file} is not valid TOML: {error}") from error
+            raise NexusError("{file} is not valid TOML: {error}", file=file, error=error) from error
     types = {f.name: f.type for f in fields(Config) if f.name != "home"}
     if unknown := set(values) - set(types):
-        raise NexusError(f"Unknown settings in {file}: {', '.join(sorted(unknown))}")
+        raise NexusError("Unknown settings in {file}: {names}", file=file, names=", ".join(sorted(unknown)))
     for name, kind in types.items():
         raw = os.environ.get(f"NEXUS_{name.upper()}")
         if raw is not None:

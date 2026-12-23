@@ -162,10 +162,14 @@ def test_an_approval_with_serious_findings_does_not_count():
     assert prompts.parse_review({"text": "Looks good to me!"}) is None
 
 
-def test_a_planning_agent_cannot_switch_reviews_off():
-    task = {"key": "a", "title": "A", "review": False, "agent": "alpha", "checks": [{"id": "x", "run": "true"}]}
-    [spec] = prompts.parse_plan({"structured": {"tasks": [task]}})
-    assert spec.review is None and spec.agent is None
+def test_a_planning_agent_cannot_switch_reviews_off(lab, user_repo):
+    """Nor can it choose who does the work: itself, for example."""
+    unchecked = {"key": "a", "title": "A", "criteria": [{"id": "nice", "text": "Reads well"}]}
+    lab.agent("planner", plan={"tasks": [{**unchecked, "review": False, "agent": "planner"}]})
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], {"title": "Something nice"})
+    lab.run_until(lambda: lab.approval("plan"))
+    task = lab.task("a")
+    assert task["review"] and task["pinned_agent"] is None
 
 
 def test_plans_are_validated():

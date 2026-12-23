@@ -10,6 +10,7 @@ from conftest import run_git
 from lab import Lab
 from nexus import db, demo
 from nexus.engine import handoff
+from nexus.util import now
 
 
 @pytest.fixture
@@ -125,14 +126,20 @@ def test_without_the_packet_the_second_agent_fails(lab, user_repo, monkeypatch):
 
 
 def test_everyone_out_of_quota_waits_for_the_first_reset(lab, user_repo):
-    lab.agent("alpha", stop={"after": 2, "how": "quota"}, resets_in=600, priority=1)
-    lab.agent("beta", stop={"after": 1, "how": "quota"}, resets_in=1.5)
+    lab.agent("alpha", stop={"after": 2, "how": "quota"}, resets_in=1200, priority=1)
+    lab.agent("beta", stop={"after": 1, "how": "quota"}, resets_in=600)
     project = lab.nexus.add_project(user_repo)
     objective = lab.nexus.create_objective(project["id"], demo.objective())
-    waiting = lab.run_until(
-        lambda: (t := lab.task("todo"))["state"] == "ready" and t["note"] and t["note"].get("until") and t
-    )
-    assert waiting["note"]["code"] == "quota"
+    for attempts in (2, 3):
+        lab.run_until(lambda n=attempts: [r["state"] for r in lab.runs()] == ["finished"] * n)
+        waiting = lab.run_until(
+            lambda: (t := lab.task("todo"))["state"] == "ready" and "until" in (t["note"] or {}) and t
+        )
+        [pool] = lab.rows(db.pools, db.pools.c.id == "pool-beta")
+        assert waiting["note"] == {"code": "quota", "until": pool["resets_at"]}
+        with lab.store.write() as tx:  # ten minutes pass
+            windows = [{**w, "resets_at": now()} for w in pool["windows"]]
+            tx.update(db.pools, "pool-beta", resets_at=now(), windows=windows)
     lab.until_objective(objective["id"], "acceptance")
     # Beta comes back on its own as soon as its limit resets, and does one item per window.
     assert [r["agent_id"] for r in lab.runs()] == ["alpha", "beta", "beta", "beta"]

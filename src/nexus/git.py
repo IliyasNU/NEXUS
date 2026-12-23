@@ -237,6 +237,14 @@ class Hub:
             directories[:] = [d for d in directories if d not in (".git", "node_modules", ".venv")]
         return absorbed
 
+    def apply(self, workspace: Path, patch: str, strip: int) -> None:
+        """Apply a patch to a workspace, all or nothing. Git refuses paths that lead out of it."""
+        env = {"GIT_DIR": str(self.path), "GIT_WORK_TREE": str(workspace)}
+        try:
+            git("apply", "--whitespace=nowarn", f"-p{strip}", "-", cwd=workspace, env=env, data=patch.encode())
+        except GitError as error:
+            raise NexusError("The patch does not fit: {error}", error=error) from error
+
     # -- comparing and merging -------------------------------------------------------------
 
     def merge(self, ours: str, theirs: str) -> Merge:
@@ -282,7 +290,7 @@ class Hub:
         if present == commit:
             return
         if present:
-            raise Conflict(f"Branch {branch} already exists in {repo} with other content")
+            raise Conflict("Branch {branch} already exists in {repo} with other content", branch=branch, repo=repo)
         self.set_ref("refs/nexus/publish", commit)
         git("fetch", "-q", "--no-tags", "--no-write-fetch-head", str(self.path), f"refs/nexus/publish:{ref}", cwd=repo)
 
@@ -290,14 +298,14 @@ class Hub:
 def inspect_repository(path: Path) -> tuple[Path, str]:
     """Return the top level and current branch of a user's repository."""
     if not path.is_dir():
-        raise NexusError(f"{path} is not a directory")
+        raise NexusError("{path} is not a directory", path=path)
     try:
         top = Path(git("rev-parse", "--show-toplevel", cwd=path).strip())
         branch = git("symbolic-ref", "--short", "-q", "HEAD", cwd=path, ok=(0, 1)).strip()
     except GitError as error:
-        raise NexusError(f"{path} is not a usable git repository: {error}") from error
+        raise NexusError("{path} is not a usable git repository: {error}", path=path, error=error) from error
     if not branch:
-        raise NexusError(f"{path} has a detached HEAD. Check out a branch or name one explicitly.")
+        raise NexusError("{path} has a detached HEAD. Check out a branch first.", path=path)
     return top, branch
 
 

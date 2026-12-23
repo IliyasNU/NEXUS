@@ -143,8 +143,9 @@ class Adapter:
         wanted.update(self.config.get("env", {}))
         if billing != "api" and (refused := BILLING_ENV & set(wanted)):
             raise NexusError(
-                f"{', '.join(sorted(refused))} would switch this agent to paid API usage. "
-                "Use a pool with billing 'api' and authorise an amount for it."
+                "{names} would switch this agent to paid API usage. "
+                "Use a pool with billing 'api' and authorise an amount for it.",
+                names=", ".join(sorted(refused)),
             )
         env.update({k: str(v) for k, v in wanted.items() if v is not None})
         return env

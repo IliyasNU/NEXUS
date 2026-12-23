@@ -336,7 +336,7 @@ class Tx:
     def get(self, table: Table, row_id: str | None) -> Row:
         row = self.maybe(table, row_id)
         if row is None:
-            raise NotFound(f"No {table.name.rstrip('s')} with id {row_id}")
+            raise NotFound("There is no {what} with id {id}", what=table.name.rstrip("s"), id=row_id)
         return row
 
     def insert(self, table: Table, **values: Any) -> Row:
@@ -398,9 +398,10 @@ class Store:
                 tx.connection.execute(insert(meta).values(key="schema_version", value=str(SCHEMA_VERSION)))
             elif int(version) != SCHEMA_VERSION:
                 raise NexusError(
-                    f"The database has schema version {version}, this NEXUS needs {SCHEMA_VERSION}. "
-                    "Use the matching NEXUS version or start with a new NEXUS_HOME."
-                )
+                    "The database has schema version {found}, this NEXUS needs {needed}. "
+                    "Use the matching NEXUS version or start with a new NEXUS_HOME.",
+                    found=version, needed=SCHEMA_VERSION,
+                )  # fmt: skip
 
     def on_events(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Call `listener` after each commit that wrote events. Returns an unsubscribe function."""
