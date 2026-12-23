@@ -106,11 +106,13 @@ def test_the_author_is_never_the_reviewer(lab, user_repo):
 
 def test_everyone_who_touched_the_task_is_an_author(lab, user_repo):
     """Alpha contributed before it ran out of quota, so only gamma may review."""
-    lab.agent("alpha", stop={"after": 0, "how": "quota"}, resets_in=0.1, priority=2, **FILES)
+    lab.agent("alpha", stop={"after": 0, "how": "quota"}, priority=2, **FILES)
     lab.agent("beta", priority=1, **FILES)
     lab.agent("gamma", capabilities=["review"])
     project = lab.nexus.add_project(user_repo)
     objective = lab.nexus.create_objective(project["id"], plan(review=True))
+    lab.run_until(lambda: len(lab.runs("work")) == 2)
+    lab.nexus.mark_pool_available("pool-alpha")  # it could review now, if it were not an author
     lab.until_objective(objective["id"], "acceptance")
     assert {r["agent_id"] for r in lab.runs("work")} == {"alpha", "beta"}
     [review] = lab.rows(db.reviews)

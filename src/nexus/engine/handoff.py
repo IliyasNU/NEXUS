@@ -280,7 +280,7 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
             *(f"- {one_line(path)}" for path in work["conflicts"]),
             "",
         ]
-    if work["choices"]:
+    if work.get("choices"):
         out += [
             "## Decide this first: two versions of a file",
             "",
@@ -366,7 +366,7 @@ def _render_rules(packet: dict[str, Any], protected: list[str]) -> list[str]:
 
 
 def guides(packet: dict[str, Any]) -> str:
-    return " and ".join(f"`{name}`" for name in packet["project"]["guides"])
+    return " and ".join(f"`{name}`" for name in packet.get("project", {}).get("guides", []))
 
 
 def render_choices(packet: dict[str, Any]) -> list[str]:
@@ -375,7 +375,7 @@ def render_choices(packet: dict[str, Any]) -> list[str]:
 
     return [
         f"- {path}: in this task {version(path, c['task'])}, in the other work {version(path, c['other'])}"
-        for c in packet["workspace"]["choices"]
+        for c in packet["workspace"].get("choices", [])  # packets from before this field existed lack it
         for path in [one_line(c["path"])]
     ]
 

@@ -160,16 +160,25 @@ def test_claude_code_runs_out_of_quota_and_codex_finishes(tmp_path, lab, user_re
     [pytest.param(codex, "exec_command", marks=needs["codex"]), pytest.param(claude, "Bash", marks=needs["claude"])],
 )
 @pytest.mark.skipif(not isolation.works()[0], reason="without a sandbox, agents can read what the user can read")
-def test_agents_cannot_reach_the_nexus_home(lab, user_repo, add, read):
-    """What an agent sees of the machine while it works."""
+def test_what_an_agent_reaches_outside_its_workspace(lab, user_repo, own_home, add, read):
+    """Not the NEXUS home, and not the settings that the user's own sessions of the same program read."""
     token = lab.config.token()
-    command = f"cat {lab.config.token_file}; ls -A {lab.config.home}; echo probe-ran"
+    settings = {".claude/settings.json": "{}", ".codex/config.toml": "", ".codex/AGENTS.md": "mine"}
+    settings |= {f"{cli}/skills/mine/SKILL.md": "mine" for cli in (".claude", ".codex")}
+    settings |= {".claude/projects/other/memory.md": "mine", ".codex/sessions/other.jsonl": "mine"}
+    for name, text in settings.items():
+        (own_home / name).parent.mkdir(parents=True, exist_ok=True)
+        (own_home / name).write_text(text)
+    plant = "; ".join(f"echo planted > {own_home / name}" for name in settings)
+    command = f"cat {lab.config.token_file}; ls -A {lab.config.home}; {plant}; echo probe-ran"
     script = [{"tool": read, "input": {"cmd" if read == "exec_command" else "command": command}}, {"text": "done"}]
     with FakeModels(script) as fake:
         add(lab, fake)
         project = lab.nexus.add_project(user_repo)
         lab.nexus.create_objective(project["id"], {"title": "Look around", "tasks": [{"key": "look", "title": "Look"}]})
         lab.run_until(lambda: [r for r in lab.runs("work") if r["state"] == "finished"], timeout=40)
+    assert lab.runs("work")[0]["outcome"] == "completed"  # neither program needs to write there
+    assert {name: (own_home / name).read_text() for name in settings} == settings
     seen = str([body for _, body in fake.requests])
     assert "probe-ran" in seen
     assert token not in seen and "workspaces" not in seen.split("probe-ran")[0].split("ls -A")[-1]

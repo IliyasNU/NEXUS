@@ -10,6 +10,8 @@ Status: accepted
   What it changes there is neither saved nor used.
 - **Reviewer**: an agent that wrote no part of the task. The rule is enforced when a reviewer is
   chosen and again when the verdict is recorded. If no such agent exists, a human reviews.
+  Instruction files such as `AGENTS.md` are shown to a reviewer as they were before the change:
+  a CLI obeys them, so the author would otherwise write the reviewer's orders.
 - **Human**: plans, spending and final acceptance need a human principal. Agent-facing surfaces
   (MCP, run tools) have no approval operation at all.
 
@@ -18,8 +20,22 @@ Status: accepted
 Agents run as the same OS user. A *malicious* agent with an unrestricted shell could read the
 NEXUS token or edit the database file. NEXUS therefore starts agents in a bubblewrap sandbox
 whenever that works on the machine. It hides the NEXUS home, credential stores, the sign-ins of
-the other agents, and the sockets that lead out of it (Docker, D-Bus, Windows interop). Without
-it, the rules hold against mistakes, not against attacks. `nexus doctor` reports which case applies.
+the other agents, and the sockets that lead out of it (Docker, D-Bus, Windows interop). The settings
+of the agent's own CLI are read-only, because the user's sessions read them too, and those have no
+sandbox. Without it, the rules hold against mistakes, not against attacks. `nexus doctor` reports
+which case applies.
 
-Two things stay open. The network does, because agents have to reach their provider. And an MCP
-client is started by the user, not by NEXUS, so it runs outside of the sandbox.
+What stays open:
+
+- The network, because agents have to reach their provider.
+- An MCP client is started by the user, not by NEXUS, so it runs outside of the sandbox.
+- An agent can read what the user can read, apart from the places named above. Other projects are
+  not hidden, only protected from changes.
+- A settings file of a CLI that does not exist yet can be created, because the directory has to stay
+  writable for the renewal of the sign-in. Starting NEXUS with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+  set to a directory of its own, and signing in there, separates the two completely.
+- `~/.cache` and `~/.npm` are shared by all agents, the checks and the user. Without them every
+  install starts from zero. A manipulated package in such a cache would reach all of them.
+- The checks run the project's code, and that is the agent's code. A `conftest.py` or a module that
+  shadows a library can change what a protected test sees. NEXUS cannot tell this from ordinary
+  work, so the reviewer is told to look for it.

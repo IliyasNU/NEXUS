@@ -22,6 +22,7 @@ from conftest import run_git
 from lab import Lab
 from nexus import db, demo, faults
 from nexus.engine.engine import daemon_running
+from nexus.util import Conflict, in_seconds
 
 DAEMON = """
 import sys, threading
@@ -92,7 +93,7 @@ def assert_flawless(lab: Lab, objective_id: str, ledger: Path, interruptions_all
     assert not lab.events("engine.error"), lab.events("engine.error")
 
 
-@pytest.mark.parametrize("point", faults.POINTS)
+@pytest.mark.parametrize("point", [p for p in faults.POINTS if p != "lease.expired"])
 def test_daemon_killed_at(point, scenario):
     lab, objective_id, ledger = scenario
     crashes = 0
@@ -118,6 +119,34 @@ def test_daemon_killed_at(point, scenario):
         daemon.kill()
         daemon.wait()
     assert_flawless(lab, objective_id, ledger)
+
+
+def test_daemon_killed_when_an_external_agent_has_gone_silent(tmp_path, database_url, user_repo):
+    """What it did so far is kept, it cannot hand in anything any more, and somebody else continues."""
+    lab = Lab(tmp_path / "home", database_url)
+    lab.nexus.add_pool("mcp", "mcp", "MCP", "none")
+    lab.nexus.add_agent("desktop", "mcp", "mcp")
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], demo.objective())
+    lab.engine.tick()
+    run = lab.nexus.claim_task("desktop", lab.task("todo")["id"])
+    lab.run_until(lambda: lab.runs()[0]["state"] == "running")
+    (Path(lab.runs()[0]["workspace"]) / "notes.txt").write_text("half done\n")
+    with lab.store.write() as tx:
+        tx.update(db.runs, run["id"], lease_until=in_seconds(-1))
+
+    assert start_daemon(lab, fault="lease.expired").wait(20) == -signal.SIGKILL
+    with pytest.raises(Conflict, match="expired"):
+        lab.nexus.submit(run["id"], "desktop", "Sorry, too late")
+
+    lab.agent("beta")
+    daemon = start_daemon(lab)
+    try:
+        wait_for(lambda: lab.approval("accept"), daemon)
+    finally:
+        daemon.kill()
+        daemon.wait()
+    assert [(r["agent_id"], r["outcome"]) for r in lab.runs()] == [("desktop", "expired"), ("beta", "completed")]
+    assert "notes.txt" in {c["path"] for c in lab.rows(db.handoffs)[1]["packet"]["workspace"]["changes"]}
 
 
 def test_daemon_killed_again_and_again(scenario):

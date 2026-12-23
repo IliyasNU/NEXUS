@@ -52,6 +52,23 @@ def test_own_login_and_workspace_are_writable_and_the_rest_is_not(machine):
     assert (machine / "project" / "code.py").read_text() == "x = 1"
 
 
+def test_an_agent_cannot_change_the_settings_of_its_cli(machine):
+    """The user starts the same CLI without a sandbox, and it runs whatever its settings say."""
+    state = machine / ".claude"
+    for name in ("settings.json", "hooks/check.sh", "notify.sh", "cli/config.toml", "projects/other/memory.md"):
+        (state / name).parent.mkdir(parents=True, exist_ok=True)
+        (state / name).write_text("mine")
+    (state / "notify.sh").chmod(0o755)
+    for name in ("settings.json", "hooks/check.sh", "hooks/new.sh", "notify.sh", "cli/config.toml"):
+        assert "Read-only file system" in run(machine, f"echo planted > {state / name}"), name
+        assert "planted" not in run(machine, f"cd {state}; echo planted > x; mv x {name}; cat {name}"), name
+    assert "No such file" in run(machine, f"cat {state}/projects/other/memory.md")
+    assert (state / "projects" / "other" / "memory.md").read_text() == "mine"
+    # Renewing the sign-in still works, also by the usual way of writing a new file and renaming it.
+    assert run(machine, f"cd {state} && echo renewed > login.new && mv login.new login") == ""
+    assert (state / "login").read_text() == "renewed\n"
+
+
 def test_sockets_that_lead_outside_are_gone(machine):
     assert run(machine, "ls -A /run /mnt 2>/dev/null | grep -v -e : -e resolv -e systemd | tr -d '\\n'") == ""
 

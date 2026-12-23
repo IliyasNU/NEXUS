@@ -21,6 +21,7 @@ POINTS = (
     "integrate.ref_updated",
     "integrate.recorded",
     "accept.published",
+    "lease.expired",
 )
 
 

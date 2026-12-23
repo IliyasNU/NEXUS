@@ -226,11 +226,15 @@ class Runs:
     def _sandbox(self, workspace: Path, adapter: Adapter | None = None) -> list[str]:
         if not isolation.enabled(self.config.isolation):
             return []
-        own = [*adapter.state_paths(), *adapter.config.get("writable", [])] if adapter else []
-        visible = {*own, *(adapter.config_paths() if adapter else [])}
+        own, extra = (adapter.state_paths(), adapter.config.get("writable", [])) if adapter else ([], [])
+        visible = {*own, *extra, *(adapter.config_paths() if adapter else [])}
         private = {path for cls in ADAPTERS.values() for path in (*cls().state_paths(), *cls().config_paths())}
         return isolation.prefix(
-            home=self.config.home, writable=[workspace], state_paths=own, hidden=sorted(private - visible)
+            home=self.config.home,
+            writable=[workspace],
+            state_paths=own,
+            hidden=sorted(private - visible),
+            extra=extra,
         )
 
     def _lease(self, agent: Row) -> str | None:
@@ -331,6 +335,7 @@ class Runs:
         elif run["stop_intent"]:
             self._finish(run, {"reason": "cancelled"})
         elif run["signals"].get("expired"):
+            fault("lease.expired")
             self._finish(run, {"reason": "expired"})
         else:
             self._checkpoint_regularly(run)
@@ -338,7 +343,7 @@ class Runs:
     def checkpoint(self, run: Row, reason: str) -> None:
         """Snapshot the workspace into the hub, if anything changed since the last snapshot."""
         workspace = Path(run["workspace"])
-        if not workspace.is_dir():
+        if workspace.is_symlink() or not workspace.is_dir():  # without a sandbox an agent can replace it
             return
         hub = self.nexus.hub(run["project_id"])
         directory = self.directory(run).path

@@ -12,7 +12,7 @@ from nexus.util import Conflict, NexusError
 @pytest.fixture
 def lab(tmp_path, database_url):
     lab = Lab(tmp_path / "home", database_url)
-    lab.agent("alpha", delay=0.2, priority=1)
+    lab.agent("alpha", priority=1)
     lab.agent("beta")
     return lab
 
@@ -22,18 +22,16 @@ def objective(lab, user_repo):
     return lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], demo.objective())
 
 
-def working(lab: Lab, items: int = 1):
-    """Wait until the first agent has finished some items, so that there is something to keep."""
-
-    def progress():
-        rows = lab.rows(db.run_events, db.run_events.c.text.like("Finished%"), order=db.run_events.c.seq)
-        return len(rows) >= items
-
-    lab.run_until(progress)
+def working(lab: Lab) -> None:
+    """Wait until the first agent has finished two items, so that there is something to keep. After that
+    it does nothing until somebody stops it, so no test depends on being faster than the agent."""
+    lab.nexus.update_agent("alpha", config={"behaviour": {"stop": {"after": 2, "how": "hang"}}})
+    lab.run_until(lambda: len(lab.rows(db.run_events, db.run_events.c.text.like("Finished%"))) == 2)
+    lab.nexus.update_agent("alpha", config={"behaviour": {}})  # its next run is an ordinary one
 
 
 def test_pause_keeps_the_work_and_resume_continues(lab, objective):
-    working(lab, 2)
+    working(lab)
     lab.nexus.set_held("objective", objective["id"], True)
     lab.run_until(lambda: lab.runs()[0]["state"] == "finished")
     [run] = lab.runs()
@@ -46,7 +44,7 @@ def test_pause_keeps_the_work_and_resume_continues(lab, objective):
     lab.until_objective(objective["id"], "acceptance")
     second = lab.rows(db.handoffs)[1]["packet"]
     passed = [c["id"] for c in second["criteria"] if c["status"] == "passed"]
-    assert passed[:2] == ["add", "list"]
+    assert passed == ["add", "list"]
 
 
 def test_reassign_hands_over_to_the_chosen_agent(lab, objective):
@@ -146,11 +144,12 @@ def test_the_user_can_help_a_blocked_task(tmp_path, database_url, user_repo):
 
 
 def test_the_user_can_correct_the_shared_memory(lab, objective):
-    working(lab, 1)
+    working(lab)
     lab.nexus.set_held("objective", objective["id"], True)
     lab.run_until(lambda: lab.runs()[0]["state"] == "finished")
-    [entry] = lab.rows(db.memory)
-    lab.nexus.edit_memory(entry["id"], text="Ids are random")
+    wrong, outdated = lab.rows(db.memory)
+    lab.nexus.edit_memory(wrong["id"], text="Ids are random")
+    lab.nexus.edit_memory(outdated["id"], status="retired")
     lab.nexus.remember(objective["project_id"], "constraint", "No dependencies")
     lab.nexus.set_held("objective", objective["id"], False)
     lab.run_until(lambda: len(lab.rows(db.handoffs)) == 2)

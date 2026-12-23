@@ -1,9 +1,9 @@
 """Optional OS-level isolation with bubblewrap (ADR 0005).
 
 Inside, everything is read-only except the workspace, a private /tmp, package caches and the
-CLI's own state. Not visible at all: the NEXUS home with its token and database, common
-credential stores, the sign-in data of other agents, and the sockets below /run and /mnt that
-lead out of the sandbox (Docker, D-Bus, systemd, Windows interop).
+CLI's own state, without the settings in it. Not visible at all: the NEXUS home with its token and
+database, common credential stores, the sign-in data of other agents, and the sockets below /run
+and /mnt that lead out of the sandbox (Docker, D-Bus, systemd, Windows interop).
 
 The network stays available, because agents have to reach their provider. This keeps mistakes
 and curiosity in check. It is not a cage for hostile software.
@@ -12,6 +12,7 @@ and curiosity in check. It is not a cage for hostile software.
 from __future__ import annotations
 
 import functools
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,6 +27,15 @@ SECRETS = """
 ~/.config/git/credentials ~/.cargo/credentials ~/.cargo/credentials.toml
 """.split()
 SOCKETS = ("/run", "/mnt")
+# What tells a CLI how to behave and what to run. The sessions the user starts read the same files,
+# and those have no sandbox: a hook written here would be a way out.
+SETTINGS = """
+settings.json settings.local.json config.toml config.json hooks.json mcp.json mcp_config.json requirements.toml
+CLAUDE.md AGENTS.md AGENTS.override.md GEMINI.md hooks plugins extensions commands prompts agents skills rules
+policies output-styles workflows bin local packages
+""".split()
+# Conversations and memories of other sessions. A run neither needs them nor leaves any.
+HISTORY = ("projects", "sessions", "archived_sessions", "memories")
 
 
 @functools.cache
@@ -47,8 +57,34 @@ def enabled(mode: str) -> bool:
     return ok
 
 
-def prefix(*, home: Path, writable: list[Path], state_paths: list[str], hidden: list[str] | None = None) -> list[str]:
-    """Command prefix that runs a program in the sandbox. Later rules win over earlier ones."""
+def _existing(*paths: str) -> list[Path]:
+    return [path for raw in paths if (path := Path(raw).expanduser().resolve()).exists()]
+
+
+def _own_state(directory: Path) -> list[str]:
+    """The state directory of a CLI: writable, because it renews its sign-in there, with exceptions."""
+    args = ["--bind", str(directory), str(directory)]
+    for path in sorted([*directory.glob("*"), *directory.glob("*/*")]):
+        top = path.parent == directory
+        if path.is_symlink():
+            continue  # what it points to is read-only already
+        if top and path.name in HISTORY and path.is_dir():
+            args += ["--tmpfs", str(path)]
+        elif path.name in SETTINGS or (top and path.is_file() and os.access(path, os.X_OK)):
+            args += ["--ro-bind", str(path), str(path)]
+    return args
+
+
+def prefix(
+    *,
+    home: Path,
+    writable: list[Path],
+    state_paths: list[str],
+    hidden: list[str] | None = None,
+    extra: list[str] | None = None,
+) -> list[str]:
+    """Command prefix that runs a program in the sandbox. Later rules win over earlier ones.
+    `extra` are directories that the user has opened for an agent."""
     args = ["bwrap", "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     args += ["--tmpfs", "/tmp"]
     empty = home / ".empty"
@@ -62,10 +98,10 @@ def prefix(*, home: Path, writable: list[Path], state_paths: list[str], hidden: 
     resolver = Path("/etc/resolv.conf").resolve()
     if resolver.exists() and str(resolver).startswith(SOCKETS):  # so on WSL and with systemd-resolved
         args += ["--ro-bind", str(resolver), str(resolver)]
-    for raw in (*CACHES, *state_paths):
-        path = Path(raw).expanduser().resolve()
-        if path.exists():
-            args += ["--bind", str(path), str(path)]
+    for path in _existing(*CACHES, *(extra or [])):
+        args += ["--bind", str(path), str(path)]
+    for path in _existing(*state_paths):
+        args += _own_state(path)
     args += ["--tmpfs", str(home)]
     for path in writable:
         args += ["--bind", str(path), str(path)]
