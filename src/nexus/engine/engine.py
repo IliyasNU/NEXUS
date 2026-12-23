@@ -166,12 +166,13 @@ class Engine:
 
     def _accept_work(self, tx: Tx, task: Row) -> None:
         """The checks (if any) pass. Next: an independent reviewer, or integration."""
-        hub = self.nexus.hub(tx.get(db.objectives, task["objective_id"])["project_id"])
+        objective = tx.get(db.objectives, task["objective_id"])
         known = task["feedback"].get("conflicts", [])
-        if left := handoff.unresolved_conflicts(hub, task["head_commit"], known):
+        if left := handoff.unresolved_conflicts(self.nexus.hub(objective["project_id"]), task["head_commit"], known):
             self._requeue(tx, task, "conflict", feedback={**task["feedback"], "conflicts": left})
             return
-        move_task(tx, task, "reviewing" if task["review"] else "integrating")
+        review = task["review"] or objective["autonomy"] == "manual"
+        move_task(tx, task, "reviewing" if review else "integrating")
 
     def _requeue(self, tx: Tx, task: Row, reason: str, **values: Any) -> None:
         """Back to the queue for another run, unless this is going nowhere."""

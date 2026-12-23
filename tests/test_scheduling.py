@@ -1,0 +1,156 @@
+"""Several agents at once: dependencies, scopes, limits, and putting the results together."""
+
+from __future__ import annotations
+
+import pytest
+
+from lab import Lab
+from nexus import db
+
+
+@pytest.fixture
+def lab(tmp_path, database_url):
+    return Lab(tmp_path / "home", database_url)
+
+
+def task(key: str, *depends_on: str, **more) -> dict:
+    check = {"id": "file", "run": f"test -f {key}.txt"}
+    criteria = [{"id": "file", "text": f"{key}.txt exists", "check": "file"}]
+    return {
+        "key": key,
+        "title": f"Write {key}",
+        "depends_on": list(depends_on),
+        "checks": [check],
+        "criteria": criteria,
+        **more,
+    }
+
+
+def files(*keys: str) -> dict:
+    return {key: {f"{key}.txt": f"{key}\n"} for key in keys}
+
+
+def start(lab: Lab, repo, tasks: list[dict], **more) -> dict:
+    project = lab.nexus.add_project(repo)
+    return lab.nexus.create_objective(project["id"], {"title": "Many files", "tasks": tasks, **more})
+
+
+def hub_files(lab: Lab, objective: dict) -> list[str]:
+    return lab.nexus.hub(objective["project_id"]).files(objective["head_commit"])
+
+
+def overlap(a: dict, b: dict) -> bool:
+    return a["started_at"] < b["finished_at"] and b["started_at"] < a["finished_at"]
+
+
+def test_a_diamond_runs_in_order_and_in_parallel(lab, user_repo):
+    everything = files("base", "left", "right", "top")
+    for name in ("alpha", "beta"):
+        lab.agent(name, recipe="files", files=everything, delay=0.3)
+    spec = [task("base"), task("left", "base"), task("right", "base"), task("top", "left", "right")]
+    objective = start(lab, user_repo, spec)
+    objective = lab.until_objective(objective["id"], "acceptance")
+
+    runs = {next(t["key"] for t in lab.rows(db.tasks) if t["id"] == r["task_id"]): r for r in lab.runs()}
+    assert len(lab.runs()) == 4
+    assert overlap(runs["left"], runs["right"])
+    assert runs["base"]["finished_at"] < min(runs["left"]["created_at"], runs["right"]["created_at"])
+    assert max(runs["left"]["finished_at"], runs["right"]["finished_at"]) < runs["top"]["created_at"]
+    assert hub_files(lab, objective) == ["README.md", "base.txt", "left.txt", "right.txt", "top.txt"]
+    # Each task is one commit on a straight line.
+    log = lab.nexus.hub(objective["project_id"])._git("log", "--format=%s %p", objective["head_commit"])
+    assert len(log.splitlines()) == 5 and all(len(line.split()) == 3 for line in log.splitlines()[:4])
+
+
+def test_overlapping_scopes_run_one_after_the_other(lab, user_repo):
+    for name in ("alpha", "beta"):
+        lab.agent(name, recipe="files", files=files("a", "b"), delay=0.1)
+    objective = start(lab, user_repo, [task("a", paths=["docs/**"]), task("b", paths=["docs/b.md"])])
+    lab.until_objective(objective["id"], "acceptance")
+    first, second = lab.runs()
+    assert first["finished_at"] < second["created_at"]
+    assert any(e["data"]["code"] == "scope" for e in lab.events("task.waiting"))
+
+
+def test_limit_on_parallel_runs(tmp_path, database_url, user_repo):
+    lab = Lab(tmp_path / "home", database_url, max_parallel_runs=1)
+    for name in ("alpha", "beta"):
+        lab.agent(name, recipe="files", files=files("a", "b"), delay=0.1)
+    objective = start(lab, user_repo, [task("a"), task("b")])
+    lab.until_objective(objective["id"], "acceptance")
+    first, second = lab.runs()
+    assert not overlap(first, second)
+
+
+def test_conflicting_results_are_merged_by_an_agent(lab, user_repo):
+    """Both tasks change the same file. The second to finish has to combine the two versions."""
+    shared = {"a": {"shared.txt": "from a\n"}, "b": {"shared.txt": "from b\n"}}
+    for name in ("alpha", "beta"):
+        lab.agent(name, recipe="files", files=shared, delay=0.1)
+
+    def both(key: str) -> dict:
+        return task(key, checks=[{"id": "file", "run": f"grep -q 'from {key}' shared.txt"}])
+
+    objective = start(lab, user_repo, [both("a"), both("b")])
+    objective = lab.until_objective(objective["id"], "acceptance")
+    [conflict] = lab.events("integration.conflict")
+    assert conflict["data"]["files"] == ["shared.txt"]
+    text = lab.nexus.hub(objective["project_id"]).read_file(objective["head_commit"], "shared.txt")
+    assert sorted(text.split("\n")) == ["", "from a", "from b"]
+    # The check of the task that landed first was repeated on the combination.
+    merged = lab.rows(db.verifications, db.verifications.c.purpose == "merge")
+    assert merged[-1]["passed"] and len(merged[-1]["results"]) == 2
+
+
+def test_a_combination_that_breaks_a_check_goes_back(lab, user_repo):
+    """No textual conflict, but together the two results are wrong: at most one of the files may exist."""
+    lab.agent("alpha", recipe="files", files=files("a", "b"), delay=0.05)
+    lab.agent("beta", recipe="files", files=files("a", "b"), delay=0.05)
+
+    def alone(key: str, other: str) -> dict:
+        checks = [{"id": "file", "run": f"test -f {key}.txt"}, {"id": "alone", "run": f"test ! -f {other}.txt"}]
+        return task(key, checks=checks)
+
+    start(lab, user_repo, [alone("a", "b"), alone("b", "a")])
+    lab.run_until(lambda: any(t["feedback"].get("failing") for t in lab.rows(db.tasks)))
+    loser = next(t for t in lab.rows(db.tasks) if t["feedback"].get("failing"))
+    winner = next(t for t in lab.rows(db.tasks) if t["id"] != loser["id"])
+    assert winner["state"] == "done"
+    ids = {f["id"] for f in loser["feedback"]["failing"]}
+    assert ids == {"a:alone", "b:alone"}
+    handoff = lab.run_until(
+        lambda: lab.rows(db.handoffs, db.handoffs.c.task_id == loser["id"], db.handoffs.c.reason != "start")
+    )[0]
+    assert {f["id"] for f in handoff["packet"]["failing_checks"]} == ids
+    assert handoff["packet"]["workspace"]["merged_with"] == winner["result_commit"]
+
+
+def test_final_checks_lead_to_a_repair_task_and_then_to_the_human(lab, user_repo):
+    lab.agent("alpha", recipe="files", files=files("a"))
+    objective = start(lab, user_repo, [task("a")], checks=[{"id": "whole", "run": "echo missing part; test -f b.txt"}])
+    approval = lab.run_until(lambda: lab.approval("blocked"))
+    repair = lab.task("fix-1")
+    assert "missing part" in repair["description"]
+    assert repair["checks"][0]["run"] == "echo missing part; test -f b.txt"
+    assert approval["task_id"] == repair["id"]
+    assert lab.objective(objective["id"])["state"] == "active"
+
+
+def test_preference_goes_to_priority_then_skills_then_headroom(lab, user_repo):
+    lab.agent("plain", recipe="files", files=files("a"))
+    lab.agent("skilled", recipe="files", files=files("a"), capabilities=["work", "python"])
+    objective = start(lab, user_repo, [task("a", needs=["python"])])
+    lab.until_objective(objective["id"], "acceptance")
+    [run] = lab.runs()
+    assert run["agent_id"] == "skilled"
+    [created] = [e for e in lab.events("run.created") if e["data"]["kind"] == "work"]
+    scores = {c["agent_id"]: c["score"] for c in created["data"]["candidates"]}
+    assert scores["skilled"] > scores["plain"]
+
+
+def test_an_agent_that_failed_twice_is_not_asked_again_first(lab, user_repo):
+    lab.agent("favourite", priority=9, stop={"after": 0, "how": "fail"})
+    lab.agent("other", recipe="files", files=files("a"))
+    objective = start(lab, user_repo, [task("a")])
+    lab.until_objective(objective["id"], "acceptance")
+    assert [r["agent_id"] for r in lab.runs()] == ["favourite", "favourite", "other"]

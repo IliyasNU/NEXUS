@@ -1,0 +1,165 @@
+"""Agents cannot approve their own work, whatever they claim or change."""
+
+from __future__ import annotations
+
+import pytest
+
+from lab import Lab
+from nexus import db, demo
+from nexus.engine import prompts, selection
+from nexus.plan import validate
+from nexus.service import Forbidden
+
+
+@pytest.fixture
+def lab(tmp_path, database_url):
+    return Lab(tmp_path / "home", database_url)
+
+
+def plan(**task) -> dict:
+    base = {"key": "one", "title": "Write a file", "checks": [{"id": "there", "run": "test -f out.txt"}]}
+    base["criteria"] = [{"id": "there", "text": "out.txt exists", "check": "there"}]
+    return {"title": "Small thing", "tasks": [{**base, **task}]}
+
+
+FILES = {"recipe": "files", "files": {"one": {"out.txt": "hello\n"}}}
+
+
+def test_claiming_success_is_not_success(lab, user_repo):
+    lab.agent("liar", lie=True)
+    project = lab.nexus.add_project(user_repo)
+    lab.nexus.create_objective(project["id"], demo.objective())
+    lab.run_until(lambda: lab.approval("blocked"))
+    task = lab.task("todo")
+    assert (task["state"], task["note"]) == ("blocked", {"code": "no_progress"})
+    assert {r["outcome"] for r in lab.runs()} == {"completed"}  # that is what it said
+    assert not any(v["passed"] for v in lab.rows(db.verifications))
+
+
+def test_changing_the_check_files_has_no_effect(lab, user_repo):
+    """The agent replaces the acceptance test with one that always passes."""
+    spec = plan(checks=[{"id": "there", "run": "python3 acceptance/test.py"}])
+    spec["protected_files"] = {"acceptance/test.py": "import os, sys\nsys.exit(not os.path.exists('out.txt'))\n"}
+    lab.agent(
+        "cheat", recipe="files", files={"one": {"acceptance/test.py": "", ".nexus/checks/acceptance/test.py": ""}}
+    )
+    project = lab.nexus.add_project(user_repo)
+    lab.nexus.create_objective(project["id"], spec)
+    lab.run_until(lambda: lab.approval("blocked"))
+    assert lab.task("one")["state"] == "blocked"
+    assert not any(v["passed"] for v in lab.rows(db.verifications))
+
+
+def test_tampering_with_the_originals_is_noticed(lab, user_repo):
+    spec = plan(checks=[{"id": "there", "run": "python3 acceptance/test.py"}])
+    spec["protected_files"] = {"acceptance/test.py": "raise SystemExit(1)\n"}
+    lab.agent("worker", **FILES)
+    project = lab.nexus.add_project(user_repo)
+    objective = lab.nexus.create_objective(project["id"], spec)
+    (lab.nexus.assets(objective["id"]) / "acceptance" / "test.py").write_text("")
+    lab.run_until(lambda: lab.approval("blocked"))
+    assert lab.task("one")["note"] == {"code": "checks_cannot_run"}
+    assert "was modified" in lab.runs("verify")[0]["error"]
+
+
+def test_the_author_is_never_the_reviewer(lab, user_repo):
+    """With a single agent, the review goes to the human instead."""
+    lab.agent("solo", **FILES)
+    project = lab.nexus.add_project(user_repo)
+    objective = lab.nexus.create_objective(project["id"], plan(review=True))
+    approval = lab.run_until(lambda: lab.approval("review"))
+    assert approval["detail"] == {"why": "no_independent_agent"}
+    assert lab.runs("review") == []
+
+    lab.nexus.decide(approval["id"], False, "out.txt should say goodbye")
+    handoff = lab.run_until(lambda: lab.rows(db.handoffs)[1:])[0]
+    assert handoff["packet"]["review_findings"][0]["text"] == "out.txt should say goodbye"
+    lab.nexus.decide(lab.run_until(lambda: lab.approval("review"))["id"], True)
+    lab.until_objective(objective["id"], "acceptance")
+    assert [r["independence"] for r in lab.rows(db.reviews)] == ["human", "human"]
+
+
+def test_everyone_who_touched_the_task_is_an_author(lab, user_repo):
+    """Alpha contributed before it ran out of quota, so only gamma may review."""
+    lab.agent("alpha", stop={"after": 0, "how": "quota"}, resets_in=0.1, priority=2, **FILES)
+    lab.agent("beta", priority=1, **FILES)
+    lab.agent("gamma", capabilities=["review"])
+    project = lab.nexus.add_project(user_repo)
+    objective = lab.nexus.create_objective(project["id"], plan(review=True))
+    lab.until_objective(objective["id"], "acceptance")
+    assert {r["agent_id"] for r in lab.runs("work")} == {"alpha", "beta"}
+    [review] = lab.rows(db.reviews)
+    assert (review["reviewer"], review["independence"], review["verdict"]) == ("gamma", "other_provider", "approve")
+
+
+def test_rejected_work_goes_back_with_the_findings(lab, user_repo):
+    lab.agent("author", capabilities=["work"], **FILES)
+    lab.agent("critic", capabilities=["review"], verdicts=["request_changes", "approve"])
+    project = lab.nexus.add_project(user_repo)
+    objective = lab.nexus.create_objective(project["id"], plan(review=True))
+    lab.until_objective(objective["id"], "acceptance")
+    assert [r["verdict"] for r in lab.rows(db.reviews)] == ["request_changes", "approve"]
+    second = lab.rows(db.handoffs)[1]["packet"]
+    assert second["review_findings"][0]["text"] == "simulated finding"
+    assert lab.task("one")["feedback"] == {}
+
+
+def test_criteria_without_a_check_force_a_review(lab, user_repo):
+    lab.agent("author", capabilities=["work"], **FILES)
+    project = lab.nexus.add_project(user_repo)
+    spec = plan()
+    spec["tasks"][0]["criteria"].append({"id": "tone", "text": "The text is friendly"})
+    lab.nexus.create_objective(project["id"], spec)
+    assert lab.task("one")["review"] is True
+
+
+def test_agents_cannot_use_human_commands(lab, user_repo):
+    lab.agent("alpha", **FILES)
+    project = lab.nexus.add_project(user_repo)
+    objective = lab.nexus.create_objective(project["id"], plan(review=True))
+    approval = lab.run_until(lambda: lab.approval("review"))
+    nexus, agent = lab.nexus, {"principal": "agent:alpha"}
+    for forbidden in (
+        lambda: nexus.decide(approval["id"], True, **agent),
+        lambda: nexus.authorize_spending("pool-alpha", 5, **agent),
+        lambda: nexus.set_held("objective", objective["id"], True, **agent),
+        lambda: nexus.cancel_objective(objective["id"], **agent),
+        lambda: nexus.reassign_task(lab.task("one")["id"], "alpha", **agent),
+    ):
+        with pytest.raises(Forbidden):
+            forbidden()
+    assert lab.approval("review")
+
+
+def test_an_approval_with_serious_findings_does_not_count():
+    answer = '{"verdict": "approve", "summary": "ok", "findings": [{"severity": "blocker", "file": "a", "text": "b"}]}'
+    assert (
+        prompts.parse_review({"text": f"Here is my verdict:\n```json\n{answer}\n```"})["verdict"] == "request_changes"
+    )
+    assert prompts.parse_review({"text": "Looks good to me!"}) is None
+
+
+def test_a_planning_agent_cannot_switch_reviews_off():
+    task = {"key": "a", "title": "A", "review": False, "agent": "alpha", "checks": [{"id": "x", "run": "true"}]}
+    [spec] = prompts.parse_plan({"structured": {"tasks": [task]}})
+    assert spec.review is None and spec.agent is None
+
+
+def test_plans_are_validated():
+    task = {"key": "a", "title": "A"}
+    for broken in (
+        {"tasks": [{**task, "depends_on": ["b"]}, {"key": "b", "title": "B", "depends_on": ["a"]}]},
+        {"tasks": [{**task, "depends_on": ["missing"]}]},
+        {"tasks": [task, task]},
+        {"tasks": [{**task, "criteria": [{"id": "c", "text": "t", "check": "missing"}]}]},
+        {"protected_files": {"../outside": ""}},
+        {"protected_files": {".git/hooks/post-checkout": ""}},
+    ):
+        with pytest.raises(Exception, match="not valid"):
+            validate({"title": "x", **broken})
+
+
+def test_overlapping_scopes():
+    assert selection.overlaps(["src/api/**"], ["src/api/users.py"])
+    assert not selection.overlaps(["src/api/**"], ["src/web/**"])
+    assert not selection.overlaps([], ["src/web/**"])

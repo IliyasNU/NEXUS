@@ -53,3 +53,4 @@ packages = ["nexus"]
 strict_optional = true
 warn_unused_ignores = true
 check_untyped_defs = true
+exclude = ["src/nexus/demo/acceptance"]  # runs inside the fixture project, not here

@@ -31,7 +31,7 @@ class Lab:
         self.nexus.add_pool(f"pool-{agent_id}", provider or f"provider-{agent_id}", f"Pool of {agent_id}", billing)
         return self.nexus.add_agent(agent_id, "mock", f"pool-{agent_id}", config=config, **known)
 
-    def run_until(self, done: Callable[[], Any], timeout: float = 30) -> Any:
+    def run_until(self, done: Callable[[], Any], timeout: float = 20) -> Any:
         deadline = time.monotonic() + timeout
         while not (value := done()):
             if time.monotonic() > deadline:
@@ -58,7 +58,7 @@ class Lab:
         found = self.rows(db.approvals, db.approvals.c.kind == kind, db.approvals.c.state == "pending")
         return found[0] if found else None
 
-    def until_objective(self, objective_id: str, *states: str, timeout: float = 30) -> Row:
+    def until_objective(self, objective_id: str, *states: str, timeout: float = 20) -> Row:
         return self.run_until(lambda: (o := self.objective(objective_id))["state"] in states and o, timeout)
 
     def events(self, *kinds: str) -> list[Row]:
