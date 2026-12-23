@@ -152,3 +152,29 @@ def test_a_submission_after_the_run_was_given_up_is_refused(lab, user_repo, monk
     lab.engine.tick()
 
     assert (answers, lab.runs()[0]["outcome"]) == (["refused"], "expired")
+
+
+# -- saving work ------------------------------------------------------------------------------
+
+
+def test_a_half_built_workspace_is_never_saved_as_the_agents_work(lab, user_repo):
+    """The daemon dies twice while it sets up a workspace, then the user pauses. No agent ever ran."""
+    lab.agent("alpha")
+    (user_repo / "second.txt").write_text("keep me\n")
+    run_git(user_repo, "add", "-A")
+    run_git(user_repo, "commit", "-qm", "second")
+    objective = lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], demo.objective())
+    lab.engine.tick()  # records the run; the next tick would start it
+    [run] = lab.runs()
+    half = lab.config.workspaces / run["id"]
+    half.mkdir(parents=True)
+    (half / "README.md").write_text("# Sample\n")  # the checkout stopped after the first file
+    with lab.store.write() as tx:
+        tx.update(db.runs, run["id"], workspace=str(half))
+
+    lab.nexus.set_held("objective", objective["id"], True)
+    lab.engine.tick()
+
+    assert lab.runs()[0]["outcome"] == "paused"
+    assert lab.rows(db.checkpoints) == []
+    assert lab.task("todo")["head_commit"] == run["start_commit"]

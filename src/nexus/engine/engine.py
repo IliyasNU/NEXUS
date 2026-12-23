@@ -140,10 +140,14 @@ class Engine:
 
     def _finish_work(self, run: Row, result: dict[str, Any]) -> None:
         outcome, error = self.runs.outcome(run, result)
-        if run["workspace"]:
+        # A workspace that was never handed to an agent holds nobody's work and may be half built.
+        used = run["workspace"] and (
+            run["state"] == "running" or (self.runs.directory(run).path / "spec.json").exists()
+        )
+        if used:
             self.runs.checkpoint(run, "run_end")
         fault("finish.checkpointed")
-        progress = self.runs.read_progress(run) if run["workspace"] else {}
+        progress = self.runs.read_progress(run) if used else {}
         with self.store.write() as tx:
             run = tx.get(db.runs, run["id"])
             if not self.runs.close(tx, run, outcome, error):
