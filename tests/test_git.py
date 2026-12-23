@@ -4,8 +4,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import run_git
 
+from conftest import run_git
 from nexus.git import Hub, identity_of, inspect_repository
 from nexus.util import Conflict, NexusError
 
@@ -77,17 +77,32 @@ def test_snapshot_sees_deletions_and_repeated_edits(hub, tmp_path):
     assert [(c.path, c.status) for c in hub.changes(base, commit)] == [("README.md", "D"), ("f", "A")]
 
 
-def test_nested_repository_is_reported(hub, tmp_path):
+def test_files_of_nested_repositories_are_kept(hub, tmp_path):
+    """Project generators run `git init`. Git would then store a pointer instead of the files."""
     base = hub.resolve("refs/nexus/source/main")
-    ws = tmp_path / "ws"
+    ws, index = tmp_path / "ws", tmp_path / "index"
     hub.create_workspace(base, ws)
-    (ws / "sub").mkdir()
-    run_git(ws / "sub", "init", "-q")
-    (ws / "sub" / "x").write_text("x")
-    run_git(ws / "sub", "add", "-A")
-    run_git(ws / "sub", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x")
-    commit = hub.commit(hub.snapshot(ws, tmp_path / "i", base), [base], "x")
-    assert hub.embedded_repos(commit) == ["sub"]
+    for name in ("generated", "empty"):
+        (ws / name / "src").mkdir(parents=True)
+        (ws / name / "src" / "app.py").write_text("x = 1\n")
+        run_git(ws / name, "init", "-q")
+    run_git(ws / "generated", "add", "-A")
+    run_git(ws / "generated", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "generated")
+    pointer = hub.snapshot(ws, index, base, lenient=True)  # as an interval checkpoint might see it
+    assert "generated/src/app.py" not in hub.files(hub.commit(pointer, [base], "x"))
+
+    tree, absorbed = hub.final_snapshot(ws, index, base)
+    assert sorted(absorbed) == ["empty", "generated"]
+    assert hub.files(hub.commit(tree, [base], "x")) == ["README.md", "empty/src/app.py", "generated/src/app.py"]
+
+
+def test_stale_index_lock_does_not_block_or_lose_changes(hub, tmp_path):
+    base = hub.resolve("refs/nexus/source/main")
+    ws, index = tmp_path / "ws", tmp_path / "index"
+    hub.create_workspace(base, ws)
+    (tmp_path / "index.lock").touch()  # what a power failure in the middle of `git add` leaves behind
+    (ws / "new.py").write_text("x = 1\n")
+    assert hub.files(hub.commit(hub.snapshot(ws, index, base), [base], "x")) == ["README.md", "new.py"]
 
 
 def test_merge_clean_and_conflicting(hub, tmp_path):

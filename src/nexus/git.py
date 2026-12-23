@@ -16,6 +16,11 @@ from .util import Conflict, NexusError
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 PRIVATE_DIR = ".nexus"
+# Never part of a snapshot unless the project tracks it or its .gitignore says otherwise (`!node_modules/`).
+EXCLUDED = [
+    f"/{PRIVATE_DIR}/", "__pycache__/", "*.pyc", "node_modules/", ".venv/", ".pytest_cache/", ".mypy_cache/",
+    ".ruff_cache/", ".DS_Store",
+]  # fmt: skip
 NEXUS_IDENTITY = ("NEXUS", "nexus@localhost")
 
 
@@ -23,17 +28,28 @@ class GitError(NexusError):
     pass
 
 
-def _env(**extra: str) -> dict[str, str]:
+def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
     # Inherited GIT_* variables could redirect commands to another repository.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C.UTF-8")
-    env.update(extra)
+    env.update(extra or {})
     return env
 
 
-def git(*args: str, cwd: Path | None = None, ok: tuple[int, ...] = (0,), data: bytes | None = None, **env: str) -> str:
+def git(
+    *args: str,
+    cwd: Path | None = None,
+    ok: tuple[int, ...] = (0,),
+    data: bytes | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
     result = subprocess.run(
-        ["git", "-c", "core.quotepath=off", *args], cwd=cwd, env=_env(**env), input=data, capture_output=True, check=False
+        ["git", "-c", "core.quotepath=off", *args],
+        cwd=cwd,
+        env=_env(env),
+        input=data,
+        capture_output=True,
+        check=False,
     )
     if result.returncode not in ok:
         message = result.stderr.decode(errors="replace").strip()
@@ -59,8 +75,10 @@ class Hub:
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def _git(self, *args: str, ok: tuple[int, ...] = (0,), data: bytes | None = None, **env: str) -> str:
-        return git(*args, ok=ok, data=data, GIT_DIR=str(self.path), **env)
+    def _git(
+        self, *args: str, ok: tuple[int, ...] = (0,), data: bytes | None = None, env: dict[str, str] | None = None
+    ) -> str:
+        return git(*args, ok=ok, data=data, env={"GIT_DIR": str(self.path), **(env or {})})
 
     # -- project setup ---------------------------------------------------------------------
 
@@ -70,7 +88,7 @@ class Hub:
         self._git("config", "gc.auto", "0")  # checkpoints must not disappear behind our back
         exclude = self.path / "info" / "exclude"
         exclude.parent.mkdir(exist_ok=True)
-        exclude.write_text(f"/{PRIVATE_DIR}/\n", encoding="utf-8")
+        exclude.write_text("\n".join(EXCLUDED) + "\n", encoding="utf-8")
 
     def import_source(self, repo: Path, branch: str) -> str:
         """Fetch the user's branch (read-only for their repository) and return its commit."""
@@ -109,7 +127,7 @@ class Hub:
         if when:
             env.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
         flags = [flag for parent in parents for flag in ("-p", parent)]
-        return self._git("commit-tree", tree, *flags, "-F", "-", data=message.encode(), **env).strip()
+        return self._git("commit-tree", tree, *flags, "-F", "-", data=message.encode(), env=env).strip()
 
     def set_ref(self, ref: str, commit: str, expected: str | None = None) -> None:
         """Point `ref` at `commit`. With `expected`, only if the ref still has that value."""
@@ -123,7 +141,10 @@ class Hub:
 
     def is_ancestor(self, old: str, new: str) -> bool:
         result = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", old, new], env=_env(GIT_DIR=str(self.path)), capture_output=True, check=False
+            ["git", "merge-base", "--is-ancestor", old, new],
+            env=_env({"GIT_DIR": str(self.path)}),
+            capture_output=True,
+            check=False,
         )
         return result.returncode == 0
 
@@ -144,7 +165,7 @@ class Hub:
         # Agents may commit locally. It has no effect on NEXUS, but it should not fail.
         git("config", "user.name", "NEXUS workspace", cwd=dest)
         git("config", "user.email", "workspace@localhost", cwd=dest)
-        (dest / ".git" / "info" / "exclude").write_text(f"/{PRIVATE_DIR}/\n", encoding="utf-8")
+        (dest / ".git" / "info" / "exclude").write_text("\n".join(EXCLUDED) + "\n", encoding="utf-8")
         if tree and tree != self.tree_of(commit):
             git("read-tree", "-m", "-u", commit, tree, cwd=dest)
             git("reset", "-q", cwd=dest)
@@ -157,18 +178,56 @@ class Hub:
         index = dest.parent / f".{dest.name}.index"
         env = {"GIT_INDEX_FILE": str(index), "GIT_WORK_TREE": str(dest)}
         try:
-            self._git("read-tree", commit, **env)
-            self._git("checkout-index", "-a", "-q", f"--prefix={dest}/", **env)
+            self._git("read-tree", commit, env=env)
+            self._git("checkout-index", "-a", "-q", f"--prefix={dest}/", env=env)
         finally:
             index.unlink(missing_ok=True)
 
-    def snapshot(self, workspace: Path, index: Path, start: str) -> str:
-        """Store the current files of `workspace` in the hub and return the tree id."""
-        env = {"GIT_WORK_TREE": str(workspace), "GIT_INDEX_FILE": str(index)}
+    def snapshot(self, workspace: Path, index: Path, start: str, lenient: bool = False) -> str:
+        """Store the current files of `workspace` in the hub and return the tree id.
+
+        `index` speeds up the next snapshot. `lenient` skips unreadable files instead of failing.
+        """
+        # Only the daemon uses this index, so a lock can only be left over from a power failure.
+        index.with_name(f"{index.name}.lock").unlink(missing_ok=True)
+        env = {"GIT_DIR": str(self.path), "GIT_WORK_TREE": str(workspace), "GIT_INDEX_FILE": str(index)}
         if not index.exists():
-            self._git("read-tree", start, **env)
-        git("add", "-A", ".", cwd=workspace, GIT_DIR=str(self.path), **env)
-        return self._git("write-tree", **env).strip()
+            self._git("read-tree", start, env=env)
+        flags, ok = (["--ignore-errors"], (0, 1)) if lenient else ([], (0,))
+        git("add", "-A", *flags, ".", cwd=workspace, ok=ok, env=env)
+        return self._git("write-tree", env=env).strip()
+
+    def final_snapshot(self, workspace: Path, index: Path, start: str) -> tuple[str, list[str]]:
+        """The last snapshot of a workspace: nobody is writing any more, and nothing may be missed.
+
+        Returns the tree and the nested repositories whose files were included.
+        """
+        absorbed = self._absorb_nested_repos(workspace, start)
+        index.unlink(missing_ok=True)  # earlier snapshots may have recorded such a repository as a pointer
+        try:
+            return self.snapshot(workspace, index, start), absorbed
+        except GitError:
+            return self.snapshot(workspace, index, start, lenient=True), absorbed
+
+    def _absorb_nested_repos(self, workspace: Path, start: str) -> list[str]:
+        """Turn repositories that an agent created inside its workspace into plain directories.
+
+        Git would record only a pointer to them, and their files would be lost. Project generators
+        that run `git init` are the usual cause. Submodules of the project are left alone.
+        """
+        submodules = set(self.embedded_repos(start))
+        absorbed = []
+        for root, directories, files in os.walk(workspace):
+            relative = Path(root).relative_to(workspace).as_posix()
+            if relative in submodules:
+                directories.clear()
+                continue
+            if relative != "." and ".git" in (*directories, *files):
+                inner = Path(root, ".git")
+                shutil.rmtree(inner) if inner.is_dir() and not inner.is_symlink() else inner.unlink()
+                absorbed.append(relative)
+            directories[:] = [d for d in directories if d not in (".git", "node_modules", ".venv")]
+        return absorbed
 
     # -- comparing and merging -------------------------------------------------------------
 
@@ -185,10 +244,15 @@ class Hub:
                 added, deleted, path = record.split("\t", 2)
                 stats[path] = (0 if added == "-" else int(added), 0 if deleted == "-" else int(deleted))
         parts = [p for p in self._git("diff", "--name-status", "--no-renames", "-z", old, new).split("\0") if p]
-        return [Change(path, status[0], *stats.get(path, (0, 0))) for status, path in zip(parts[::2], parts[1::2], strict=True)]
+        return [
+            Change(path, status[0], *stats.get(path, (0, 0)))
+            for status, path in zip(parts[::2], parts[1::2], strict=True)
+        ]
 
     def diff(self, old: str, new: str, path: str | None = None) -> str:
-        return self._git("diff", "--no-color", "--no-ext-diff", "--no-textconv", old, new, *(["--", path] if path else []))
+        return self._git(
+            "diff", "--no-color", "--no-ext-diff", "--no-textconv", old, new, *(["--", path] if path else [])
+        )
 
     def files(self, commit: str) -> list[str]:
         return [p for p in self._git("ls-tree", "-r", "--name-only", "-z", commit).split("\0") if p]

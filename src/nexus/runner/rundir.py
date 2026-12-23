@@ -122,8 +122,9 @@ class RunDir:
             end = len(data)  # one absurdly long line: take it in pieces instead of stalling
         if final and len(data) < limit:
             end = len(data)
-        lines = data[:end].decode("utf-8", errors="replace").splitlines()
-        return lines, offset + end
+        # Not splitlines(): JSON strings may contain U+2028 and other characters it treats as line ends.
+        lines = data[:end].decode("utf-8", errors="replace").removesuffix("\n").split("\n") if end else []
+        return [line.removesuffix("\r") for line in lines], offset + end
 
     def remove(self) -> None:
         shutil.rmtree(self.path, ignore_errors=True)

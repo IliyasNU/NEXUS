@@ -40,7 +40,7 @@ markers = [
 ]
 
 [tool.ruff]
-line-length = 110
+line-length = 120
 src = ["src", "tests"]
 
 [tool.ruff.lint]

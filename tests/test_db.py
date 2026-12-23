@@ -28,7 +28,8 @@ def seed(tx, key: str = "a"):
 def run_row(run_id: str, state: str, kind: str = "work") -> dict:
     return dict(
         id=run_id, project_id="prj", objective_id="obj", task_id="tsk_a", kind=kind, purpose="", seq=1,
-        executor="supervised", state=state, signals={}, usage={}, out_offset=0, err_offset=0, event_seq=0, created_at=now(),
+        executor="supervised", state=state, signals={}, usage={}, out_offset=0, err_offset=0, event_seq=0,
+        created_at=now(),
     )  # fmt: skip
 
 

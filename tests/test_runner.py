@@ -137,3 +137,13 @@ def test_partial_lines_are_held_back_until_final(tmp_path):
     lines, offset = run.read_lines("stdout", 0, final=False)
     assert (lines, offset) == (["one"], 4)
     assert run.read_lines("stdout", offset, final=True) == (["tw"], 6)
+
+
+def test_only_newlines_separate_output_lines(tmp_path):
+    """JSON may contain characters that str.splitlines() would treat as line ends."""
+    run = RunDir(tmp_path)
+    run.stdout.write_text('{"text": "a\u2028b\x85c"}\r\n{"n": 2}\n{"part', encoding="utf-8", newline="")
+    lines, offset = run.read_lines("stdout", 0, final=False)
+    assert lines == ['{"text": "a\u2028b\x85c"}', '{"n": 2}']
+    assert run.read_lines("stdout", offset, final=False) == ([], offset)
+    assert run.read_lines("stdout", offset, final=True)[0] == ['{"part']

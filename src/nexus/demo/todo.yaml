@@ -1,0 +1,45 @@
+# A plan as a user would write it. `nexus submit PROJECT src/nexus/demo/todo.yaml` runs it with real agents.
+title: Command line todo list
+description: |
+  A todo list for the terminal, written in Python 3 with the standard library only.
+  It is started with `python3 -m todo [--file PATH] COMMAND [ARGUMENT]` from the project root.
+autonomy: supervised
+
+# Owned by NEXUS: agents get copies to run, the verdict comes from the originals.
+protected_dir: acceptance
+
+checks:
+  - id: everything
+    run: python3 -m unittest discover -s acceptance -t .
+
+tasks:
+  - key: todo
+    title: Implement the todo list
+    needs: [python]
+    paths: ["todo/**"]
+    description: |
+      Create the package `todo` with these commands. Output has to match exactly.
+
+      | Command        | Output on success                                                        |
+      |----------------|--------------------------------------------------------------------------|
+      | `add TITLE`    | `added #1 TITLE`                                                         |
+      | `list`         | one line per task, `[ ] #1 TITLE` or `[x] #1 TITLE`, or `no tasks`       |
+      | `done ID`      | `done #1 TITLE`                                                          |
+      | `delete ID`    | `deleted #1 TITLE`                                                       |
+      | `repl`         | reads one command per line from standard input until it ends             |
+
+      Ids count up from 1 and are never used twice, also not after a deletion.
+      Errors go to standard error as `error: ...` and lead to exit code 1; `repl` carries on after an error.
+      Without `--file` the tasks live only as long as the process. With `--file PATH` they are kept in that file.
+    criteria:
+      - {id: add, text: "Tasks can be created. An empty title is refused.", check: add}
+      - {id: list, text: "Tasks are listed in the order of creation.", check: list}
+      - {id: done, text: "A task can be marked as done. An unknown id is an error.", check: done}
+      - {id: delete, text: "A task can be deleted, and its id is not used again.", check: delete}
+      - {id: persist, text: "With --file, tasks and used ids survive between separate runs.", check: persist}
+    checks:
+      - {id: add, run: python3 -m unittest acceptance.test_add, timeout: 60}
+      - {id: list, run: python3 -m unittest acceptance.test_list, timeout: 60}
+      - {id: done, run: python3 -m unittest acceptance.test_done, timeout: 60}
+      - {id: delete, run: python3 -m unittest acceptance.test_delete, timeout: 60}
+      - {id: persist, run: python3 -m unittest acceptance.test_persist, timeout: 60}

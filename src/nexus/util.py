@@ -83,4 +83,6 @@ def clip(text: str, limit: int, *, tail: bool = False) -> str:
     if len(text) <= limit:
         return text
     dropped = len(text) - limit
-    return f"[... {dropped} chars omitted]\n{text[-limit:]}" if tail else f"{text[:limit]}\n[... {dropped} chars omitted]"
+    return (
+        f"[... {dropped} chars omitted]\n{text[-limit:]}" if tail else f"{text[:limit]}\n[... {dropped} chars omitted]"
+    )

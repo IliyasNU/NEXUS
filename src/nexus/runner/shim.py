@@ -131,6 +131,8 @@ class Supervisor:
                     result.update(reason="setup_failed", detail=f"{command} exited with {code}")
                 if result["reason"] != "exited":
                     break
+            if result["reason"] == "exited" and (self.dir / "cancel.json").exists():
+                result.update(reason="cancelled")  # asked to stop before it began
             if result["reason"] == "exited":
                 self._run_one(self.spec["argv"], "stdout.log", "stderr.log", result)
         except OSError as error:

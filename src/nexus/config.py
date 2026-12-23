@@ -31,8 +31,8 @@ class Config:
     """A run without any output for this long is considered stuck."""
     stop_grace: float = 10.0
 
-    max_failures: int = 3
-    """Failed attempts on one task before NEXUS stops and asks a human."""
+    max_failures: int = 4
+    """Failed attempts on one task before NEXUS stops and asks a human. Two agents get two each."""
     max_continuations: int = 12
 
     quota_soft_limit: float = 0.95

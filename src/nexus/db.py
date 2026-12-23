@@ -103,6 +103,7 @@ objectives = _table(
     Column("held", Boolean, nullable=False, default=False),
     Column("autonomy", String, nullable=False),  # manual | supervised | autonomous
     Column("checks", JSON, nullable=False),
+    Column("protected", JSON, nullable=False, default=dict),  # check files owned by NEXUS: path -> sha256
     Column("base_commit", String, nullable=False),
     Column("head_commit", String, nullable=False),
     Column("published_branch", String),
@@ -132,7 +133,7 @@ tasks = _table(
     Column("result_commit", String),
     Column("failures", Integer, nullable=False, default=0),
     Column("continuations", Integer, nullable=False, default=0),
-    Column("note", Text),  # why the task is waiting or blocked
+    Column("note", JSON),  # why the task is waiting or blocked: {"code": ..., ...}
     Column("feedback", JSON, nullable=False, default=dict),  # what the next run has to fix
     Column("created_at", String, nullable=False),
     Column("updated_at", String, nullable=False),
@@ -350,6 +351,7 @@ class Tx:
     def event(
         self,
         kind: str,
+        /,  # so that event data may have a key named "kind"
         *,
         actor: str = "nexus",
         project_id: str | None = None,
