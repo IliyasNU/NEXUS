@@ -1,0 +1,37 @@
+# Handoff
+
+For whoever continues NEXUS, person or agent. Rules and commands are in [AGENTS.md](AGENTS.md), what is done
+and what is not in [PROJECT_STATE.md](PROJECT_STATE.md).
+
+## Next steps
+
+1. **Live check on the user's computer.** It needs WSL2 and signed-in accounts, so it cannot be done
+   anywhere else:
+
+   ```bash
+   scripts/setup.sh
+   uv run nexus doctor
+   uv run nexus demo
+   uv run nexus demo --agent codex --agent claude-code
+   ```
+
+   The last command spends a little of both plans. Then the reverse order, then Antigravity with one of them.
+   Expect to fix parsers: the Codex and Antigravity adapters have only seen scripted answers or none at all.
+   Record what happened in `docs/evidence/live-check.md` and raise the marks in
+   [providers.md](docs/providers.md).
+2. The list under "Next" in the [ROADMAP](ROADMAP.md).
+
+## Worth knowing
+
+Things that cost time and are not obvious from the code:
+
+- **Codex** cannot run commands inside our sandbox unless nested user namespaces are allowed, and it does not
+  fail then: it just changes nothing. `scripts/setup.sh` tests for it.
+- **Codex** signs the user out if `forced_login_method` does not match. Never pass it.
+- **Claude Code** reports `subtype: "success"` for a run that died at the limit. Only `is_error` counts.
+- **Handoffs in tests** need checks that fail before the work and pass after it. An agent that leaves everything
+  passing is not followed by a second one, on purpose.
+- **SQLite** needs a Linux file system. On `/mnt/c` its locks do not work.
+- **The dashboard** has no state of its own. If a page shows something wrong, look at
+  [queries.py](src/nexus/queries.py) first.
+- CSS modules rename classes. A global one inside of them has to be written `:global(.input)`.

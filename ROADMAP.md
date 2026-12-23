@@ -18,8 +18,8 @@ not when the code exists. Current status and evidence: [PROJECT_STATE.md](PROJEC
 
 Ordered by value. None of this is built.
 
-1. **All providers on the target machine**: `nexus demo --agents` with Codex, Claude Code and
-   Antigravity signed in, and the matrix updated from what happens.
+1. **All providers on the target machine**: `nexus demo --agent codex --agent claude-code`, then with
+   Antigravity, and the matrix updated from what happens. Steps: [HANDOFF.md](HANDOFF.md).
 2. **Verification in containers**, for projects whose checks need services.
 3. **Notifications** when an approval is waiting or a pool has reset.
 4. **Remote collaborators**: an authenticated, tunnelled MCP endpoint, if dots or Duet turn out
