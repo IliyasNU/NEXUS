@@ -401,6 +401,9 @@ class Runs:
         """What happened, from the exit record and the signals in the output."""
         reason, signals = result["reason"], run["signals"]
         detail = result.get("detail") or ""
+        # Before every other reason: a run that was also paused or timed out has billed all the same.
+        if signals.get("billing") and run["pool_id"] and not self._may_spend(run):
+            return "billing_blocked", signals["billing"]
         if reason == "cancelled":
             return INTENT_OUTCOME.get(run["stop_intent"], "interrupted"), detail
         if reason in ("timeout", "idle_timeout", "output_limit"):
@@ -413,8 +416,6 @@ class Runs:
             return "setup_failed", detail
         if reason == "spawn_failed":
             return "agent_unavailable", detail
-        if signals.get("billing") and run["pool_id"] and not self._may_spend(run):
-            return "billing_blocked", signals["billing"]
         if limit := signals.get("limit"):
             return "quota_exhausted", limit["message"]
         if signals.get("auth"):

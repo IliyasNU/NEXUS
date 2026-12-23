@@ -7,6 +7,7 @@ import importlib.util
 import py_compile
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -80,3 +81,23 @@ def test_paid_overage_stops_every_agent_of_the_same_subscription(lab, user_repo)
     assert [r["agent_id"] for r in lab.runs()] == ["alpha", "beta"]
     assert not agent_row(lab, "alpha")["enabled"] and not agent_row(lab, "alpha-2")["enabled"]
     assert agent_row(lab, "beta")["enabled"]
+
+
+def wait_for_output(lab, run_id, text):
+    """Until the agent has written `text`, without letting NEXUS read it."""
+    log = lab.config.runs / run_id / "stdout.log"
+    deadline = time.monotonic() + 20
+    while not (log.exists() and text in log.read_text()):
+        assert time.monotonic() < deadline, f"the agent never wrote {text!r}"
+        time.sleep(0.01)
+
+
+def test_a_pause_does_not_hide_that_a_run_started_to_bill(lab, user_repo):
+    lab.agent("alpha", billing="subscription", stop={"after": 0, "how": "billing"}, **FILES)
+    objective = one_task(lab, user_repo)
+    lab.run_until(lambda: lab.runs() and lab.runs()[0]["state"] == "running")
+    wait_for_output(lab, lab.runs()[0]["id"], '"billing"')
+    lab.nexus.set_held("objective", objective["id"], True)
+    lab.run_until(lambda: lab.runs()[0]["state"] == "finished")
+    assert lab.runs()[0]["outcome"] == "billing_blocked"
+    assert not agent_row(lab, "alpha")["enabled"]
