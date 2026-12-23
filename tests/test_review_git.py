@@ -101,3 +101,35 @@ def test_a_result_is_not_called_published_while_it_cannot_be(tmp_path, user_repo
         assert run_git(user_repo, "branch", "--list", "nexus/result").strip() == "nexus/result"
     finally:
         lab.store.close()
+
+
+def test_merging_keeps_files_that_the_merged_work_added_even_if_they_are_ignored_here(tmp_path, database_url):
+    """One task adds `local.env`, the other one an ignore rule for it. Resolving must not delete the file."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_git(repo, "init", "-q", "-b", "main")
+    (repo / "shared.txt").write_text("base\n")
+    (repo / ".gitignore").write_text("*.log\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "-c", "user.name=u", "-c", "user.email=u@localhost", "commit", "-qm", "first")
+    lab = Lab(tmp_path / "home", database_url)
+    try:
+        first = {"shared.txt": "from the first\n", "local.env": "A=1\n"}
+        second = {"shared.txt": "from the second\n", ".gitignore": "*.log\n*.env\n"}
+        lab.agent("adds", recipe="files", files={"one": first})
+        lab.agent("ignores", recipe="files", files={"two": second}, delay=0.5)
+        project = lab.nexus.add_project(repo)
+        tasks = [
+            {"key": "one", "title": "One", "review": False, "agent": "adds"},
+            {"key": "two", "title": "Two", "review": False, "agent": "ignores"},
+        ]
+        for task in tasks:
+            task["criteria"] = [{"id": "c", "text": "the files are written"}]
+        objective = lab.nexus.create_objective(project["id"], {"title": "Both", "tasks": tasks})
+        lab.run_until(lambda: lab.task("two")["state"] in ("done", "blocked"))
+        hub = lab.nexus.hub(project["id"])
+        head = lab.objective(objective["id"])["head_commit"]
+        assert lab.events("integration.conflict"), lab.describe()  # the case under test
+        assert "local.env" in hub.files(head), lab.describe()
+    finally:
+        lab.store.close()

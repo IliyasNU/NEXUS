@@ -343,17 +343,24 @@ class Runs:
         with self.store.read() as tx:
             task = tx.get(db.tasks, run["task_id"])
             protected = list(tx.get(db.objectives, run["objective_id"])["protected"])
+        c = db.checkpoints.c
+        with self.store.read() as tx:
+            first = tx.find(db.checkpoints, c.run_id == run["id"], order=c.seq, limit=1)
+            earlier = tx.find(db.checkpoints, c.run_id == run["id"], order=c.seq.desc(), limit=1)
+        # What the workspace was built from. After a merge it holds files of the other side too, and
+        # those have to be known to the snapshot: untracked, an ignore rule would silently delete them.
+        merged_with = task["merge_parent"]
+        if first and not merged_with:  # the first checkpoint of this run records it as a second parent
+            merged_with = next(iter(hub.parents(first[0]["commit_sha"])[1:]), None)
+        seed = hub.merge(run["start_commit"], merged_with).tree if merged_with else run["start_commit"]
         absorbed: list[str] = []
         if reason == "interval":
             try:
-                tree = hub.snapshot(workspace, directory / "snapshot.index", run["start_commit"], protected)
+                tree = hub.snapshot(workspace, directory / "snapshot.index", seed, protected)
             except NexusError:
                 return  # the agent is changing files right now; the next round will succeed
         else:
-            tree, absorbed = hub.final_snapshot(workspace, directory / "snapshot.index", run["start_commit"], protected)
-        c = db.checkpoints.c
-        with self.store.read() as tx:
-            earlier = tx.find(db.checkpoints, c.run_id == run["id"], order=c.seq.desc(), limit=1)
+            tree, absorbed = hub.final_snapshot(workspace, directory / "snapshot.index", seed, protected)
         parent = earlier[0]["commit_sha"] if earlier else run["start_commit"]
         parents = [parent, *([task["merge_parent"]] if task["merge_parent"] else [])]
         if tree == hub.tree_of(parent) and len(parents) == 1:

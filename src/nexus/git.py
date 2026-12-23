@@ -116,6 +116,9 @@ class Hub:
     def tree_of(self, commit: str) -> str:
         return self._git("rev-parse", "--verify", f"{commit}^{{tree}}").strip()
 
+    def parents(self, commit: str) -> list[str]:
+        return self._git("rev-list", "--parents", "-n", "1", commit).split()[1:]
+
     def commit(
         self,
         tree: str,
