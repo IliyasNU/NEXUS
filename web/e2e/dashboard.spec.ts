@@ -146,6 +146,18 @@ test("a plan goes back to the agent with a comment, and another one comes", asyn
 
 test("a plan can be changed before it is approved, and then runs", async ({ page }) => {
   await open(page, PLAN);
+  // No command can tell whether a new criterion holds, so somebody has to look at the work.
+  await task(page, "Ограничить число запросов с одного адреса").click();
+  await panel(page, "limits").getByRole("button", { name: "Изменить" }).click();
+  await expect(page.getByLabel("Всегда проверять рецензентом")).not.toBeChecked();
+  await page.getByRole("button", { name: "Ещё критерий" }).click();
+  await page.getByLabel("Что должно быть верно").last().fill("Отказ объясняет, когда повторить запрос");
+  await page.getByRole("button", { name: "Сохранить задачу" }).click();
+  await expect(panel(page, "limits")).toContainText("Отказ объясняет, когда повторить запрос");
+  await panel(page, "limits").getByRole("button", { name: "Изменить" }).click();
+  await expect(page.getByLabel("Всегда проверять рецензентом")).toBeChecked();
+  await page.getByRole("dialog").getByRole("button", { name: "Отмена" }).click();
+
   await task(page, "Понятные ответы при превышении").click();
   await panel(page, "errors").getByRole("button", { name: "Изменить" }).click();
   const dialog = page.getByRole("dialog");
@@ -206,10 +218,12 @@ test("somebody outside of NEXUS gets the files and brings back a patch", async (
 
   const patch = stage("export.patch");
   const rows = Array.from({ length: 700 }, (_, i) => `+товар ${i + 1}\n`).join("");
+  const wide = Array.from({ length: 700 }, (_, i) => `+строка ${i + 1} ${"-".repeat(100)}\n`).join("");
   writeFileSync(
     patch,
     `--- /dev/null\n+++ b/export.py\n@@ -0,0 +1 @@\n+READY = True\n` +
-      `--- /dev/null\n+++ "b/товары \\"новые\\".csv"\n@@ -0,0 +1,700 @@\n${rows}`,
+      `--- /dev/null\n+++ "b/товары \\"новые\\".csv"\n@@ -0,0 +1,700 @@\n${rows}` +
+      `--- /dev/null\n+++ b/wide.txt\n@@ -0,0 +1,700 @@\n${wide}`,
   );
   await page.getByLabel("Что сделано и что осталось").fill("Выгрузка готова.");
   await page.getByLabel(/Архив с изменёнными файлами/).setInputFiles(patch);
@@ -226,6 +240,10 @@ test("somebody outside of NEXUS gets the files and brings back a patch", async (
   await expect(long.getByRole("row")).toHaveCount(0);
   await long.getByRole("button", { name: "Много изменений: 700 строк. Показать" }).click();
   await expect(long.getByRole("row", { name: "+ товар 700" })).toBeVisible();
+  const cut = dialog.locator("details").filter({ hasText: "wide.txt" });
+  await cut.getByRole("button", { name: "Показать файл до конца" }).click();
+  await expect(cut.getByRole("row", { name: /строка 700 / })).toBeVisible();
+  await expect(cut.getByRole("row", { name: /строка 1 / })).toBeVisible();
 });
 
 test("changes appear without reloading: a running agent loses its limit", async ({ page, context }) => {

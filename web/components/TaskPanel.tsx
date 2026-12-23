@@ -211,7 +211,9 @@ function EditDialog({ task, agents, onClose }: { task: Task; agents: Agent[]; on
   const save = async (event: FormEvent) => {
     event.preventDefault();
     const saved = await run(async () => {
-      const { title, description, review } = draft;
+      const { title, description } = draft;
+      // Sent only as a decision. Otherwise NEXUS adds a review if a new criterion has no command.
+      const review = draft.review === task.review ? undefined : draft.review;
       await send(`/api/tasks/${task.id}`, { title, description, review, ...criteriaOf(draft) }, "PATCH");
       if (draft.agent !== (task.pinned_agent ?? "")) {
         await send(`/api/tasks/${task.id}/reassign`, { agent_id: draft.agent || null });

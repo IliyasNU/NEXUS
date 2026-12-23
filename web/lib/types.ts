@@ -277,7 +277,7 @@ export interface RunDetail extends Run {
     why: string;
     score: number;
     passed: number;
-    tried: number;
+    tried?: number; // not recorded by early versions
     headroom: number | null;
     skills: number | null;
     other_provider: boolean;

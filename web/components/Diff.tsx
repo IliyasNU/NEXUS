@@ -46,12 +46,12 @@ export function DiffView({ source, live }: { source: string; live?: boolean }) {
 
 function OneFile({ id, file, source, live }: { id: string; file: ChangedFile; source: string; live?: boolean }) {
   const [whole, setWhole] = useState(false);
-  const [asked, setAsked] = useState(0);
   const alone = whole ? `/api/diff/${source}?path=${encodeURIComponent(file.path)}` : null;
   const { data, error } = useApi<Changes>(alone, live ? { refreshInterval: 5000 } : undefined);
   const { diff, cut } = data?.files[0] ?? file;
   const { binary, modes, lines } = useMemo(() => readDiff(diff), [diff]);
-  const limit = Math.max(asked, lines.length <= LARGE ? LARGE : 0);
+  // Only grows: what somebody is reading does not disappear when the file gets longer.
+  const [limit, setLimit] = useState(lines.length <= LARGE ? LARGE : 0);
   const note = binary ? t.diff.binary : lines.length || cut ? "" : modes.length ? t.diff.modes(modes) : t.diff.empty;
   return (
     <details className={css.file} id={id} open>
@@ -85,14 +85,22 @@ function OneFile({ id, file, source, live }: { id: string; file: ChangedFile; so
         </div>
       )}
       {lines.length > limit ? (
-        <button type="button" className="btn quiet" onClick={() => setAsked(limit + STEP)}>
+        <button type="button" className="btn quiet" onClick={() => setLimit(limit + STEP)}>
           {limit ? t.diff.more(lines.length - limit) : t.diff.large(file.added + file.deleted)}
         </button>
       ) : cut && data ? (
         <p className={`hint ${css.note}`}>{t.diff.cut}</p>
       ) : (
         cut && (
-          <button type="button" className="btn quiet" disabled={whole && !error} onClick={() => setWhole(true)}>
+          <button
+            type="button"
+            className="btn quiet"
+            disabled={whole && !error}
+            onClick={() => {
+              setWhole(true);
+              setLimit(limit + STEP);
+            }}
+          >
             {t.diff.whole}
           </button>
         )

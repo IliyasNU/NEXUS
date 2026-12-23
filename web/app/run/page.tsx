@@ -235,7 +235,7 @@ function Facts({ run }: { run: RunDetail }) {
 function reasonsFor(c: RunDetail["candidates"][number]): string {
   const words = t.run.reasons;
   return [
-    c.tried ? words.record(c.passed, c.tried) : words.noRecord,
+    c.tried === undefined ? "" : c.tried ? words.record(c.passed, c.tried) : words.noRecord,
     c.headroom == null ? words.noHeadroom : words.headroom(percent(c.headroom)),
     c.skills == null ? "" : words.skills(percent(c.skills)),
     c.other_provider ? words.otherProvider : "",
