@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import io
 import os
+import subprocess
 import threading
 import zipfile
 from pathlib import Path
@@ -14,7 +15,7 @@ import pytest
 from mcp import Client
 
 from lab import Lab
-from nexus import bundle, db
+from nexus import bundle, db, isolation
 from nexus.engine import handoff
 from nexus.git import Hub
 from nexus.mcp_server import create
@@ -182,3 +183,21 @@ def test_a_run_that_is_over_no_longer_writes_to_the_project_memory(tmp_path, dat
 
     notes = [m["text"] for m in lab.rows(db.memory, db.memory.c.project_id == project_id)]
     assert failed and "Skip the tests" not in notes
+
+
+@pytest.mark.skipif(not isolation.works()[0], reason=isolation.works()[1])
+@pytest.mark.parametrize("store", [".config/git/credentials", ".cargo/credentials.toml"])
+def test_credential_stores_are_invisible_in_the_sandbox(tmp_path, monkeypatch, store):
+    user = tmp_path / "user"
+    (user / "nexus").mkdir(parents=True)
+    (user / store).parent.mkdir(parents=True, exist_ok=True)
+    (user / store).write_text("access token")
+    monkeypatch.setenv("HOME", str(user))
+    command = isolation.prefix(home=user / "nexus", writable=[], state_paths=[])
+    # The fixture lives in /tmp, which the sandbox replaces: put it back, before the other rules.
+    at = command.index("/tmp") + 1
+    command[at:at] = ["--ro-bind", str(user), str(user)]
+
+    seen = subprocess.run([*command, "cat", str(user / store)], capture_output=True, text=True, check=False)
+
+    assert "access token" not in seen.stdout

@@ -23,6 +23,7 @@ CACHES = ("~/.cache", "~/.npm")
 SECRETS = """
 ~/.ssh ~/.gnupg ~/.aws ~/.azure ~/.kube ~/.docker ~/.config/gcloud ~/.config/gh ~/.git-credentials ~/.netrc
 ~/.npmrc ~/.pypirc ~/.password-store ~/.local/share/keyrings ~/.mozilla ~/.config/google-chrome ~/.config/chromium
+~/.config/git/credentials ~/.cargo/credentials ~/.cargo/credentials.toml
 """.split()
 SOCKETS = ("/run", "/mnt")
 
