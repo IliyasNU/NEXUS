@@ -1,0 +1,289 @@
+"""The HTTP API: who gets in, what can be done, and what the stream reports."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import threading
+import time
+import zipfile
+
+import httpx
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+
+from lab import Lab
+from nexus import db, demo
+from nexus.api import app as app_module
+from nexus.api.app import create_app
+
+
+@pytest.fixture
+def lab(tmp_path, database_url):
+    return Lab(tmp_path / "home", database_url)
+
+
+@pytest.fixture
+def api(lab):
+    client = TestClient(create_app(lab.nexus), base_url="http://localhost:8787")
+    client.headers["Authorization"] = f"Bearer {lab.config.token()}"
+    return client
+
+
+# -- access ----------------------------------------------------------------------------------------
+
+
+def test_nothing_without_the_token(lab):
+    client = TestClient(create_app(lab.nexus), base_url="http://localhost:8787")
+    assert client.get("/api/state").status_code == 401
+    assert client.get("/api/openapi.json").status_code == 401
+    assert client.get("/api/state", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.post("/api/session", json={"token": "wrong"}).status_code == 401
+
+
+def test_browser_login_uses_a_cookie_that_is_not_the_token(lab):
+    client = TestClient(create_app(lab.nexus), base_url="http://localhost:8787")
+    response = client.post("/api/session", json={"token": lab.config.token()})
+    cookie = response.headers["set-cookie"]
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie and lab.config.token() not in cookie
+    assert client.get("/api/state").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"host": "attacker.example"}, 421),  # DNS rebinding
+        ({"origin": "http://attacker.example"}, 403),
+        ({"origin": "http://localhost:3000"}, 403),  # another local program
+        ({"origin": "null"}, 403),
+        ({"content-type": "text/plain"}, 415),  # what a form on a foreign page can send without asking
+        ({"origin": "http://localhost:8787"}, 400),  # accepted, and then refused for its content
+    ],
+)
+def test_changes_from_other_web_pages_are_refused(api, headers, status):
+    body = json.dumps({"path": "/nowhere"})
+    response = api.post("/api/projects", content=body, headers={"content-type": "application/json", **headers})
+    assert response.status_code == status
+
+
+def test_errors_are_explained_in_russian(api):
+    response = api.post("/api/projects", json={"path": "/nowhere"})
+    assert response.json()["error"] == {
+        "message": "/nowhere: такого каталога нет",
+        "detail": "/nowhere is not a directory",
+    }
+    assert api.get("/api/objectives/obj_x").status_code == 404
+    bad = api.post("/api/projects", json={"path": "/x", "typo": 1})
+    assert bad.status_code == 422 and "typo" in bad.json()["error"]["message"]
+
+
+# -- the whole way through ----------------------------------------------------------------------------
+
+
+def test_from_project_to_accepted_result(api, lab, user_repo):
+    """What the dashboard does, using nothing but the API."""
+    for body in (
+        {"id": "a", "provider": "one", "label": "Plan A", "billing": "none"},
+        {"id": "b", "provider": "two", "label": "Plan B", "billing": "none"},
+    ):
+        assert api.post("/api/pools", json=body).status_code == 200
+    cut_off = {"behaviour": {"stop": {"after": 2, "how": "quota"}}}
+    first = {"id": "alpha", "adapter": "mock", "pool_id": "a", "priority": 1, "config": cut_off}
+    assert api.post("/api/agents", json=first).json()["health"] == "ready"
+    api.post("/api/agents", json={"id": "beta", "adapter": "mock", "pool_id": "b"})
+    project = api.post("/api/projects", json={"path": str(user_repo)}).json()
+    spec = demo.objective().model_dump()
+    objective_id = api.post(f"/api/projects/{project['id']}/objectives", json={"spec": spec}).json()["id"]
+    lab.until_objective(objective_id, "acceptance")
+
+    state = api.get("/api/state").json()
+    assert [o["state"] for o in state["objectives"]] == ["acceptance"]
+    assert {p["id"]: p["state"] for p in state["pools"]} == {"a": "exhausted", "b": "available"}
+    approval = state["approvals"][0]
+    assert (approval["kind"], approval["objective_title"]) == ("accept", "Command line todo list")
+
+    objective = api.get(f"/api/objectives/{objective_id}").json()
+    task = objective["tasks"][0]
+    assert {c["status"] for c in task["criteria"]} == {"passed"} and task["criteria_current"]
+    assert objective["final_check"]["passed"]
+    detail = api.get(f"/api/tasks/{task['id']}").json()
+    assert len(detail["runs"]) == 4 and len(detail["verifications"]) == 2
+    handoff = api.get(f"/api/handoffs/{detail['handoffs'][1]['id']}").json()
+    assert "[PASSES] **add**" in handoff["brief"] and handoff["to_agent"] == "beta"
+
+    work = [r for r in detail["runs"] if r["kind"] == "work"]
+    run = api.get(f"/api/runs/{work[1]['id']}").json()
+    assert {c["agent_id"]: c["reason"] for c in run["candidates"]} == {"alpha": "quota", "beta": ""}
+    events = api.get(f"/api/runs/{work[1]['id']}/events").json()
+    assert events[-1]["kind"] == "final"
+    assert api.get(f"/api/runs/{work[1]['id']}/events", params={"after": events[-2]["seq"]}).json() == events[-1:]
+    assert '"kind": "final"' in api.get(f"/api/runs/{work[1]['id']}/log").text
+    for kind, row in (("objective", objective_id), ("task", task["id"]), ("run", work[1]["id"])):
+        changes = api.get(f"/api/diff/{kind}/{row}").json()
+        assert "todo/store.py" in {f["path"] for f in changes["files"]} and "+++ b/todo/store.py" in changes["diff"]
+    checkpoint = detail["checkpoints"][0]["id"]
+    assert api.get(f"/api/diff/checkpoint/{checkpoint}").json()["files"]
+    history = api.get("/api/events", params={"objective_id": objective_id, "limit": 500}).json()
+    assert any("Передача: alpha → beta" in e["text"] for e in history)
+
+    assert api.post(f"/api/approvals/{approval['id']}", json={"approve": True}).status_code == 200
+    lab.until_objective(objective_id, "accepted")
+    assert api.post(f"/api/approvals/{approval['id']}", json={"approve": True}).status_code == 409
+
+
+def test_work_carried_to_a_chat_and_back(api, lab, user_repo):
+    """The route for ChatGPT dots and Claude Duet: a bundle out, a zip file or a patch in."""
+    api.post("/api/pools", json={"id": "chat", "provider": "openai", "label": "ChatGPT"})
+    api.post("/api/agents", json={"id": "dots", "adapter": "manual", "pool_id": "chat"})
+    lab.agent("beta", capabilities=["work"])
+    project = lab.nexus.add_project(user_repo)
+    task = {
+        "key": "hi", "title": "Say hi", "agent": "dots", "checks": [{"id": "hi", "run": "grep -q hi hi.txt"}],
+        "criteria": [{"id": "hi", "text": "hi.txt says hi", "check": "hi"}],
+    }  # fmt: skip
+    api.post(f"/api/projects/{project['id']}/objectives", json={"spec": {"title": "Hi", "tasks": [task]}})
+    run = lab.run_until(lambda: next((r for r in lab.runs() if r["state"] == "running"), None))
+
+    bundle = zipfile.ZipFile(io.BytesIO(api.get(f"/api/runs/{run['id']}/bundle").content))
+    assert set(bundle.namelist()) == {"BRIEF.md", "project/README.md"}
+    brief = bundle.read("BRIEF.md").decode()
+    assert "hi.txt says hi" in brief and "PROGRESS.md" not in brief and "How to return" in brief
+
+    # First answer: a zip file with the wrong content. NEXUS finds out by itself.
+    answer = io.BytesIO()
+    with zipfile.ZipFile(answer, "w") as archive:
+        archive.writestr("project/hi.txt", "hello")
+    body = {"summary": "Done", "archive_base64": base64.b64encode(answer.getvalue()).decode()}
+    assert api.post(f"/api/runs/{run['id']}/submit", json=body).json()["changed"] == ["hi.txt"]
+    again = lab.run_until(lambda: next((r for r in lab.runs() if r["seq"] == 2 and r["state"] == "running"), None))
+    assert lab.task("hi")["failures"] == 1
+
+    patch = "--- a/hi.txt\n+++ b/hi.txt\n@@ -1 +1 @@\n-hello\n\\ No newline at end of file\n+hi\n"
+    refused = api.post(f"/api/runs/{again['id']}/submit", json={"summary": "x", "patch": patch.replace("hello", "bye")})
+    assert refused.status_code == 400 and "Патч не подходит" in refused.json()["error"]["message"]
+    assert api.post(f"/api/runs/{again['id']}/submit", json={"summary": "Fixed", "patch": patch}).status_code == 200
+    lab.run_until(lambda: lab.approval("accept"))
+    assert api.get(f"/api/runs/{again['id']}/bundle").status_code == 409
+
+
+def test_memory_can_be_inspected_and_corrected(api, lab, user_repo):
+    project = lab.nexus.add_project(user_repo)
+    url = f"/api/projects/{project['id']}/memory"
+    entry = api.post(url, json={"kind": "constraint", "text": "Only the standard library"}).json()
+    assert api.post(url, json={"kind": "note", "text": "only the standard  library!"}).status_code == 409
+    api.patch(f"/api/memory/{entry['id']}", json={"text": "Any library with an MIT licence"})
+    api.patch(f"/api/memory/{entry['id']}", json={"status": "retired"})
+    found = api.get(url).json()[0]
+    assert (found["text"], found["status"]) == ("Any library with an MIT licence", "retired")
+
+
+def test_private_agent_settings_are_not_shown(api, lab):
+    api.post("/api/pools", json={"id": "p", "provider": "x", "label": "X"})
+    settings = {"env": {"HTTPS_PROXY": "http://user:secret@proxy"}}
+    answer = api.post("/api/agents", json={"id": "a", "adapter": "mock", "pool_id": "p", "config": settings})
+    assert "secret" not in answer.text and "secret" not in api.get("/api/state").text
+    # ... and a key that would start to cost money is refused outright.
+    paid = {"id": "b", "adapter": "claude-code", "pool_id": "p", "config": {"env": {"ANTHROPIC_API_KEY": "k"}}}
+    refused = api.post("/api/agents", json=paid)
+    assert refused.status_code == 400 and "платный API" in refused.json()["error"]["message"]
+
+
+# -- live updates -----------------------------------------------------------------------------------
+
+
+def wait_until(done, timeout: float = 20) -> None:
+    deadline = time.monotonic() + timeout
+    while not done():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+@pytest.fixture
+def live(lab):
+    server = uvicorn.Server(uvicorn.Config(create_app(lab.nexus), port=0, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    with httpx.Client(
+        base_url=f"http://127.0.0.1:{port}", headers={"Authorization": f"Bearer {lab.config.token()}"}, timeout=10
+    ) as client:
+        yield client
+    server.should_exit = True
+    server.force_exit = True
+    thread.join(5)
+
+
+@pytest.fixture
+def engine(lab):
+    stop = threading.Event()
+    thread = threading.Thread(target=lab.engine.run_forever, args=(stop,))
+    thread.start()
+    yield
+    stop.set()
+    thread.join(10)
+
+
+def test_stream_reports_changes_and_resumes(live, engine, lab, user_repo):
+    lab.agent("solo", recipe="files", files={"one": {"a.txt": "a"}}, delay=0.3)
+    project = lab.nexus.add_project(user_repo)
+    seen: list[dict] = []
+    with live.stream("GET", "/api/stream") as response:
+        assert response.headers["content-type"].startswith("text/event-stream")
+        lines = response.iter_lines()
+        assert next(lines) == "retry: 2000"
+        lab.nexus.create_objective(project["id"], {"title": "One", "tasks": [{"key": "one", "title": "One"}]})
+        last_id = None
+        for line in lines:
+            if line.startswith("id: "):
+                last_id = int(line[4:])
+            if line.startswith("data: ") and len(line) > 8:
+                seen.append(json.loads(line[6:]))
+            if any(e["type"] == "run.finished" for m in seen for e in m["events"]):
+                break
+    kinds = [e["type"] for m in seen for e in m["events"]]
+    assert kinds[0] == "objective.created" and "run.started" in kinds
+    assert any(m["activity"] for m in seen)  # new output of a running agent, which is not an event of its own
+    ids = [e["id"] for m in seen for e in m["events"]]
+    assert ids == sorted(set(ids))
+
+    wait_until(lambda: lab.approval("review"))
+    lab.nexus.remember(project["id"], "note", "Written while nobody was listening")
+    with live.stream("GET", "/api/stream", headers={"Last-Event-ID": str(last_id)}) as response:
+        for line in response.iter_lines():
+            if line.startswith("data: ") and len(line) > 8:
+                first = json.loads(line[6:])["events"]
+                break
+    with lab.store.read() as tx:
+        missed = [e["id"] for e in tx.find(db.events, db.events.c.id > last_id, order=db.events.c.id)]
+    assert [e["id"] for e in first] == missed and first[-1]["type"] == "memory.added"
+
+
+def test_stream_ends_when_the_browser_leaves(live, lab, monkeypatch):
+    """A closed tab must not leave a loop behind that reads the database forever."""
+    reads: list[int] = []
+    read = lab.store.read
+    monkeypatch.setattr(lab.store, "read", lambda: reads.append(1) or read())
+    monkeypatch.setattr(app_module, "STREAM_INTERVAL", 0.02)
+
+    def quiet() -> bool:
+        before = len(reads)
+        time.sleep(0.3)
+        return len(reads) == before
+
+    with live.stream("GET", "/api/stream") as response:
+        lines = response.iter_lines()  # kept, because dropping the iterator closes the connection
+        assert next(lines) == "retry: 2000"
+        wait_until(lambda: len(reads) > 5)
+        assert not quiet()
+    wait_until(quiet, timeout=5)
+
+
+def test_responses_forbid_what_the_dashboard_does_not_need(api):
+    for headers in (api.get("/api/state").headers, api.get("/").headers, api.get("/api/nothing").headers):
+        assert headers["x-frame-options"] == "DENY" and headers["x-content-type-options"] == "nosniff"
+        assert "frame-ancestors 'none'" in headers["content-security-policy"]
+    assert api.get("/api/state").headers["cache-control"] == "no-store"

@@ -7,8 +7,13 @@ vendor's tool to another's.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
+import subprocess
+import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -170,3 +175,58 @@ def test_codex_reviews_with_a_schema(lab, user_repo):
     assert lab.rows(db.reviews)[0]["verdict"] == "approve"
     sent = next(body for path, body in fake.requests if path.endswith("/responses"))
     assert sent["text"]["format"]["type"] == "json_schema"
+
+
+@needs["claude"]
+def test_claude_code_as_an_mcp_client(tmp_path, lab, user_repo):
+    """A product with its own MCP client takes a task by itself. NEXUS does not start it."""
+    lab.nexus.add_pool("claude", "anthropic", "Claude plan")
+    lab.nexus.add_agent("desktop", "mcp", "claude", capabilities=["work"])
+    project = lab.nexus.add_project(user_repo)
+    task = {
+        "key": "hi", "title": "Say hi", "checks": [{"id": "hi", "run": "grep -q hi hi.txt"}],
+        "criteria": [{"id": "hi", "text": "hi.txt says hi", "check": "hi"}],
+    }  # fmt: skip
+    lab.nexus.create_objective(project["id"], {"title": "Greeting", "tasks": [task]})
+    lab.run_until(lambda: lab.task("hi")["state"] == "ready")
+
+    stop = threading.Event()
+    daemon = threading.Thread(target=lab.engine.run_forever, args=(stop,))
+    daemon.start()
+    env = {"NEXUS_HOME": str(lab.config.home), "NEXUS_DATABASE_URL": lab.config.db_url}
+    server = {"command": sys.executable, "args": ["-m", "nexus", "mcp", "--agent", "desktop"], "env": env}
+
+    class Model(FakeModels):
+        """Like the script, but with the ids that NEXUS handed out."""
+
+        def next_step(self, body: dict) -> dict:
+            step = super().next_step(body)
+            found = re.findall(r"run_[0-9a-f]{10}", json.dumps(body["messages"]))
+            return json.loads(json.dumps(step).replace("RUN", found[-1] if found else ""))
+
+    write = f"echo hi > {lab.config.workspaces}/RUN/hi.txt"
+    script = [
+        {"tool": "mcp__nexus__list_tasks", "input": {}},
+        {"tool": "mcp__nexus__claim_task", "input": {"task_id": lab.task("hi")["id"]}},
+        {"tool": "Bash", "input": {"command": write}},
+        {"tool": "mcp__nexus__submit_result", "input": {"run_id": "RUN", "summary": "Said hi"}},
+        {"text": "Handed in."},
+    ]
+    try:
+        with Model(script) as fake:
+            command = ["claude", "-p", "Take a task from NEXUS and finish it.", "--strict-mcp-config", "--mcp-config"]
+            command += [json.dumps({"mcpServers": {"nexus": server}}), "--allowedTools", "mcp__nexus", "Bash"]
+            sign_in = {"ANTHROPIC_BASE_URL": fake.url, "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-fake"}
+            clean = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC", "CLAUDE"))}
+            result = subprocess.run(
+                command, env={**clean, **sign_in}, cwd=tmp_path, capture_output=True, text=True, timeout=50
+            )
+        assert result.stdout.strip() == "Handed in.", result.stdout + result.stderr
+        deadline = time.monotonic() + 20
+        while not lab.approval("accept"):
+            assert time.monotonic() < deadline, lab.describe()
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        daemon.join(10)
+    assert [(r["agent_id"], r["outcome"], r["executor"]) for r in lab.runs()] == [("desktop", "completed", "external")]
