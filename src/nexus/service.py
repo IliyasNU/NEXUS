@@ -147,8 +147,8 @@ class Nexus:
     ) -> Row:
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", agent_id):
             raise NexusError("Agent ids consist of lower case letters, digits, '.', '_' and '-'")
-        if agent_id == HUMAN:  # what an agent does is recorded under its id, and this one means the user
-            raise NexusError("The id '{id}' is reserved for the user", id=agent_id)
+        if agent_id in (HUMAN, "nexus"):  # authors are recorded by agent id
+            raise NexusError("The agent id {id} is reserved", id=agent_id)
         implementation = adapter_for(adapter, config)
         with self.store.write() as tx:
             pool = tx.get(db.pools, pool_id)

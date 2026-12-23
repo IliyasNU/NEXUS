@@ -15,6 +15,7 @@ from lab import Lab
 from nexus import db
 from nexus.engine import handoff, prompts
 from nexus.engine.handoff import place_check_files
+from nexus.util import NexusError
 
 
 @pytest.fixture
@@ -209,3 +210,12 @@ def test_the_reviewer_learns_which_files_a_long_diff_leaves_out(lab, user_repo, 
     brief = brief_of(lab, lab.runs("review")[0])
     assert "diff --git a/z_backdoor.sh" not in brief
     assert "- A z_backdoor.sh" in brief and f"git diff {objective['base_commit'][:12]}" in brief
+
+
+@pytest.mark.parametrize("name", ["human", "nexus"])
+def test_no_agent_can_be_named_like_the_user_or_nexus(lab, name):
+    """Who wrote a plan or a note is recorded by agent id: an agent "human" would approve its own plans."""
+    lab.nexus.add_pool("mcp", "mcp", "MCP", "none")
+    with pytest.raises(NexusError, match="reserved"):
+        lab.nexus.add_agent(name, "mcp", "mcp")
+    assert lab.rows(db.agents) == []
