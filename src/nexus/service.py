@@ -224,9 +224,13 @@ class Nexus:
         if usd < 0:
             raise NexusError("The amount cannot be negative")
         with self.store.write() as tx:
-            if tx.get(db.pools, pool_id)["billing"] != "api":
+            pool = tx.get(db.pools, pool_id)
+            if pool["billing"] != "api":
                 raise NexusError("Only pools with billing 'api' can spend money")
             tx.update(db.pools, pool_id, authorized_usd=usd)
+            if usd < pool["authorized_usd"]:
+                # A running CLI keeps the limit it was started with. It has to start again under the new one.
+                stop_runs(tx, "pause", db.runs.c.pool_id == pool_id)
             tx.event("pool.authorized", actor=principal, pool_id=pool_id, usd=usd)
             withdraw_approvals(tx, f"pool:{pool_id}")
 

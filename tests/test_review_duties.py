@@ -113,3 +113,15 @@ def test_a_paid_run_that_never_says_what_it_cost_ends_the_authorisation(lab, use
     assert len(lab.runs()) == 1
     assert pool(lab, "pool-paid")["authorized_usd"] == 0
     assert pool(lab, "pool-paid")["spent_usd"] == 0  # nothing was reported, so nothing is claimed
+
+
+def test_withdrawing_an_amount_stops_the_run_that_is_spending_it(lab, user_repo):
+    lab.agent("paid", billing="api", stop={"after": 0, "how": "hang"}, **FILES)
+    lab.nexus.authorize_spending("pool-paid", 5.0)
+    one_task(lab, user_repo)
+    lab.run_until(lambda: lab.runs() and lab.runs()[0]["state"] == "running")
+    lab.nexus.authorize_spending("pool-paid", 0.0)
+    lab.run_until(lambda: lab.runs()[0]["state"] == "finished", timeout=10)
+    assert lab.runs()[0]["outcome"] == "paused"
+    lab.run_until(lambda: lab.approval("spend"))
+    assert len(lab.runs()) == 1 and pool(lab, "pool-paid")["authorized_usd"] == 0
