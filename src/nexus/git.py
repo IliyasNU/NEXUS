@@ -19,7 +19,7 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 PRIVATE_DIR = ".nexus"
 # Never part of a snapshot unless the project tracks it or its .gitignore says otherwise (`!node_modules/`).
 EXCLUDED = [
-    f"/{PRIVATE_DIR}/", "__pycache__/", "*.pyc", "node_modules/", ".venv/", ".pytest_cache/", ".mypy_cache/",
+    f"/{PRIVATE_DIR}", "__pycache__/", "*.pyc", "node_modules/", ".venv/", ".pytest_cache/", ".mypy_cache/",
     ".ruff_cache/", ".DS_Store",
 ]  # fmt: skip
 NEXUS_IDENTITY = ("NEXUS", "nexus@localhost")
