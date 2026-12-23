@@ -135,14 +135,15 @@ Write the summary and the findings in the language of the task.
 """
 
 
-def planning(objective: Row, previous_error: str, answer: Row | None) -> str:
-    """`answer` is the user's decision that led to another attempt, with a comment and the plan it is about."""
+def planning(objective: Row, previous_error: str, answers: list[Row]) -> str:
+    """`answers` are the user's decisions that led to another attempt, with a comment and the plan it is about."""
     checks = "\n".join(f"- `{c['run']}`" for c in objective["checks"]) or "- none"
     retry = f"\n## The previous plan could not be used\n{previous_error}\n" if previous_error else ""
-    if answer and (declined := answer["detail"].get("declined")):
-        retry += f"\n## The plan the user has declined\n```json\n{json.dumps(declined, ensure_ascii=False)}\n```\n"
-    if answer and answer["comment"]:
-        retry += f"\n## From the user\n{answer['comment']}\n"
+    if declined := [a["detail"]["declined"] for a in answers if a["detail"].get("declined")]:
+        shown = json.dumps(declined[-1], ensure_ascii=False)
+        retry += f"\n## The plan the user has declined\n```json\n{shown}\n```\n"
+    if comments := [a["comment"] for a in answers if a["comment"]]:  # an earlier wish holds as well
+        retry += "\n## From the user\n" + "\n\n".join(comments) + "\n"
     return f"""# Plan: {objective["title"]}
 
 Break this objective into tasks for independent coding agents. The current directory contains the project.

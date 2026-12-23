@@ -20,10 +20,11 @@ Status: accepted
 Agents run as the same OS user. A *malicious* agent with an unrestricted shell could read the
 NEXUS token or edit the database file. NEXUS therefore starts agents in a bubblewrap sandbox
 whenever that works on the machine. It hides the NEXUS home, credential stores, the sign-ins of
-the other agents, and the sockets that lead out of it (Docker, D-Bus, Windows interop). The settings
-of the agent's own CLI are read-only, because the user's sessions read them too, and those have no
-sandbox. Without it, the rules hold against mistakes, not against attacks. `nexus doctor` reports
-which case applies.
+the other agents, and the sockets that lead out of it (Docker, D-Bus, Windows interop). In the
+directory of the agent's own CLI, settings, instructions and scripts are read-only, and the other
+directories (conversations, shell snapshots) are out of reach: the user's sessions use them too, and
+those have no sandbox. Without it, the rules hold against mistakes, not against attacks.
+`nexus doctor` reports which case applies.
 
 What stays open:
 
@@ -31,9 +32,12 @@ What stays open:
 - An MCP client is started by the user, not by NEXUS, so it runs outside of the sandbox.
 - An agent can read what the user can read, apart from the places named above. Other projects are
   not hidden, only protected from changes.
-- A settings file of a CLI that does not exist yet can be created, because the directory has to stay
-  writable for the renewal of the sign-in. Starting NEXUS with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
-  set to a directory of its own, and signing in there, separates the two completely.
+- The directory of a CLI has to stay writable for the renewal of the sign-in. So a settings file that
+  does not exist yet can be created, and one that is a symbolic link, as tools for dotfiles make them,
+  can be replaced: a mount covers neither. The data next to the sign-in, such as the databases of
+  Codex, can be read and changed. Starting NEXUS with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to a
+  directory of its own, and signing in there, separates the two completely: the usual directory is
+  then hidden.
 - `~/.cache` and `~/.npm` are shared by all agents, the checks and the user. Without them every
   install starts from zero. A manipulated package in such a cache would reach all of them.
 - The checks run the project's code, and that is the agent's code. A `conftest.py` or a module that

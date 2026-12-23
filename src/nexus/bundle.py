@@ -53,6 +53,8 @@ def export(workspace: Path) -> bytes:
 
 def apply_patch(hub: Hub, workspace: Path, patch: str) -> list[str]:
     """Apply a git patch to the workspace. All or nothing."""
+    if re.search(r"^@@ .*\r$", patch, re.M):  # an editor gave the patch Windows line ends, not just the files in it
+        patch = patch.replace("\r\n", "\n")
     text = patch if patch.endswith("\n") else patch + "\n"
     names = re.findall(r"^\+\+\+ (?:b/)?(\S.*?)\t?$", text, re.M) + re.findall(r"^--- (?:a/)?(\S.*?)\t?$", text, re.M)
     changed = sorted({n.removeprefix("project/") for n in names if n != "/dev/null"})

@@ -167,6 +167,11 @@ def test_a_declined_plan_is_written_again_with_the_comment(lab, user_repo):
     brief = (Path(run["workspace"]) / ".nexus" / "BRIEF.md").read_text()
     assert "## From the user\nSplit off the storage" in brief and '"key": "todo"' in brief
     lab.run_until(lambda: lab.approval("plan"))  # the same keys as before are no problem
+    lab.nexus.decide(lab.approval("plan")["id"], False, "Fewer tasks")
+    [run] = lab.run_until(lambda: [r for r in lab.runs("plan") if r["state"] == "running"])
+    brief = (Path(run["workspace"]) / ".nexus" / "BRIEF.md").read_text()
+    assert "## From the user\nSplit off the storage\n\nFewer tasks\n" in brief and brief.count('"key": "todo"') == 1
+    lab.run_until(lambda: lab.approval("plan"))
     lab.nexus.cancel_task(lab.task("todo")["id"])
     lab.nexus.decide(lab.approval("plan")["id"], False)
     assert lab.objective(objective["id"])["state"] == "cancelled"  # without a comment, that is what it means

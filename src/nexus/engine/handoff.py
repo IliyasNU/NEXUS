@@ -164,6 +164,7 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
         "project": {
             "name": project["name"],
             "allowed_commands": project["settings"].get("commands", []),
+            "setup": project["settings"].get("setup", []),
             "guides": [p for p in GUIDES if p in hub.files(objective["base_commit"])],
         },
         "objective": {"title": objective["title"], "description": objective["description"]},
@@ -344,26 +345,28 @@ def _render_context(packet: dict[str, Any]) -> list[str]:
 
 def _render_rules(packet: dict[str, Any], protected: list[str]) -> list[str]:
     checks = [c for c in packet["criteria"] if c["command"]]
-    out = [
-        "## How to work",
-        "",
-        "1. Look at the existing files before changing anything."
+    rules = [
+        "Look at the existing files before changing anything."
         + (f" The project has its own rules in {names}: read and follow them." if (names := guides(packet)) else ""),
-        "2. Keep `.nexus/PROGRESS.md` current *while* you work: after every finished step, and as soon as you decide "
+        "Keep `.nexus/PROGRESS.md` current *while* you work: after every finished step, and as soon as you decide "
         "something others must know. You can be interrupted at any moment, and there will be no chance to write a "
         "summary then. Keep its headings: Done, Remaining, Decisions, Risks.",
-        "3. Stay inside this directory. Do not push, and do not change git configuration. Commits are not needed.",
-        "4. You are finished when every criterion holds. End with a short summary of what you did and what is open. "
+        "Stay inside this directory. Do not push, and do not change git configuration. Commits are not needed.",
+        "You are finished when every criterion holds. End with a short summary of what you did and what is open. "
         "NEXUS runs the checks itself on a clean copy, so do not claim more than you verified.",
     ]
+    if setup := packet.get("project", {}).get("setup"):  # packets from before this field existed lack it
+        rules.append(
+            f"NEXUS prepares every clean copy with {', then '.join(f'`{c}`' for c in setup)}. That has to work with "
+            "your changes too. If it fails here already, repairing it is part of this task."
+        )
     if protected and checks:
         shown = ", ".join(f"`{name}`" for name in protected[:12]) + (" and others" if len(protected) > 12 else "")
-        out.append(
-            f"5. These files belong to the checks: {shown}. You can read and run them. NEXUS uses its own originals, "
+        rules.append(
+            f"These files belong to the checks: {shown}. You can read and run them. NEXUS uses its own originals, "
             "so changes to them have no effect and are not saved."
         )
-    out.append("")
-    return out
+    return ["## How to work", "", *(f"{i}. {rule}" for i, rule in enumerate(rules, 1)), ""]
 
 
 def guides(packet: dict[str, Any]) -> str:

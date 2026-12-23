@@ -129,6 +129,8 @@ class Supervisor:
             for command in self.spec.get("setup", []):
                 code = self._run_one(command, "setup.log", "setup.log", result)
                 if result["reason"] == "exited" and code != 0:
+                    if not self.spec.get("setup_required", True):
+                        break
                     result.update(reason="setup_failed", detail=f"{command} exited with {code}")
                 if result["reason"] != "exited":
                     break

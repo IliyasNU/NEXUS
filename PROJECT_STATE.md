@@ -16,7 +16,7 @@ As of 2026-12-23. The state of every single feature is in the
 | M4 Control and trust | done, with simulated agents | [test_integrity.py](tests/test_integrity.py), [test_spending.py](tests/test_spending.py) |
 | M5 API and MCP | done | [test_api.py](tests/test_api.py), [test_mcp.py](tests/test_mcp.py) |
 | M6 Dashboard | done | [dashboard.spec.ts](web/e2e/dashboard.spec.ts) clicks through it in Chromium |
-| M7 Hardening | done | [test_isolation.py](tests/test_isolation.py). Reviewers who had not written the code went through the core, then through the command line, the API and the dashboard, and last through the fixes that came out of it. What they found is fixed and has a test: `tests/test_review_*.py` for the core, the rest next to what it concerns |
+| M7 Hardening | done | [test_isolation.py](tests/test_isolation.py). Reviewers who had not written the code went through the core, then through the command line, the API and the dashboard, and last through the fixes that came out of it. What they found is fixed and has a test, `tests/test_review_*.py` for the core and the rest next to what it concerns, or it is named as a limit in [ADR 0005](docs/adr/0005-separation-of-duties.md) |
 
 CI runs all of this on every push: the suite on SQLite and on PostgreSQL, with the sandbox and the real
 `codex` and `claude` programs, and the dashboard in a browser.

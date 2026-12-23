@@ -771,7 +771,7 @@ def manual_submit(
     with found.store.read() as tx:
         run = handed_out(tx, given)
     if patch or archive:
-        text = patch.read_text(encoding="utf-8") if patch else ""
+        text = patch.read_bytes().decode() if patch else ""
         changed = found.deliver(run["id"], text, archive.read_bytes() if archive else b"")
         console.print(f"Изменено файлов: {len(changed)}")
     found.submit(run["id"], run["agent_id"], summary, not unfinished)

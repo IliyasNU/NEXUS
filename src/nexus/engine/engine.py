@@ -40,7 +40,7 @@ from ..util import NexusError, clip, in_seconds, new_id, now, read_json
 from . import handoff, prompts
 from .runs import FAILURES, Runs, checks_for
 from .selection import Decision, authors, choose, overlaps
-from .states import TASK_FINAL, move_objective, move_task, planning_answer, refs, request_approval
+from .states import TASK_FINAL, move_objective, move_task, planning_answers, refs, request_approval
 
 log = logging.getLogger("nexus.engine")
 
@@ -65,6 +65,7 @@ class Engine:
         self.runs = Runs(nexus, self._finish)
         self.wake = threading.Event()
         self._errors: dict[str, str] = {}
+        self._started = False
         self._swept = 0.0
         self._clock = time.time() - time.monotonic()
 
@@ -97,14 +98,24 @@ class Engine:
     def _notice_sleep(self) -> None:
         """The time of day jumps ahead when the computer has slept. Agents outside of NEXUS could not report then."""
         clock = time.time() - time.monotonic()
-        slept, self._clock = clock - self._clock, clock
-        if slept > SLEEP:
+        if clock - self._clock > SLEEP:
             with self.store.write() as tx:
                 for run in tx.find(db.runs, db.runs.c.state != "finished", db.runs.c.lease_until.is_not(None)):
                     tx.update(db.runs, run["id"], lease_until=in_seconds(EXTERNAL_LEASE))
+        self._clock = clock  # not before: the database may need another moment to wake up
+
+    def _forget_errors(self) -> None:
+        """What failed before a restart may work now, and nobody else would take the note away. If not, it returns."""
+        if not self._started:
+            with self.store.write() as tx:
+                for row in [*tx.find(db.tasks), *tx.find(db.objectives)]:
+                    if (row["note"] or {}).get("code") == "engine_error":
+                        self._note(tx, row, None, silent=True)
+            self._started = True
 
     def tick(self) -> None:
         self._notice_sleep()
+        self._forget_errors()
         reap_children()
         with self.store.read() as tx:
             runs = tx.find(db.runs, db.runs.c.state != "finished", order=db.runs.c.created_at)
@@ -431,8 +442,8 @@ class Engine:
         if any(x["state"] != "finished" for x in mine):
             return
         # Attempts from before the user said "try again" are not held against the new ones.
-        answer = planning_answer(tx, objective["id"])
-        attempts = [x for x in mine if x["created_at"] > (answer["decided_at"] if answer else "")]
+        answers = planning_answers(tx, objective["id"])
+        attempts = [x for x in mine if x["created_at"] > (answers[-1]["decided_at"] if answers else "")]
         if sum(x["outcome"] in ("completed", *FAILURES) for x in attempts) >= 3:
             self._block_objective(tx, objective, "planning_failed", "planning")
             return

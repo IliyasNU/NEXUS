@@ -26,6 +26,8 @@ class Spec:
     cwd: str
     env: dict[str, str]
     setup: list[list[str]] = field(default_factory=list)
+    setup_required: bool = True
+    """Whether a setup command that fails ends the run."""
     timeout: float | None = None
     idle_timeout: float | None = None
     grace: float = 10.0

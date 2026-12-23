@@ -1,9 +1,10 @@
 """Optional OS-level isolation with bubblewrap (ADR 0005).
 
 Inside, everything is read-only except the workspace, a private /tmp, package caches and the
-CLI's own state, without the settings in it. Not visible at all: the NEXUS home with its token and
-database, common credential stores, the sign-in data of other agents, and the sockets below /run
-and /mnt that lead out of the sandbox (Docker, D-Bus, systemd, Windows interop).
+CLI's own sign-in and data, without its settings. Not visible at all: the NEXUS home with its token
+and database, common credential stores, the sign-in data of other agents, the conversations of the
+user's own sessions, and the sockets below /run and /mnt that lead out of the sandbox (Docker, D-Bus,
+systemd, Windows interop).
 
 The network stays available, because agents have to reach their provider. This keeps mistakes
 and curiosity in check. It is not a cage for hostile software.
@@ -32,12 +33,12 @@ OWN = (sys.prefix, str(Path(__file__).parent))  # the simulated agents are part 
 # What tells a CLI how to behave and what to run. The sessions the user starts read the same files,
 # and those have no sandbox: a hook written here would be a way out.
 SETTINGS = """
-settings.json settings.local.json config.toml config.json hooks.json mcp.json mcp_config.json requirements.toml
-CLAUDE.md AGENTS.md AGENTS.override.md GEMINI.md hooks plugins extensions commands prompts agents skills rules
-policies output-styles workflows bin local packages
+settings.json settings.local.json remote-settings.json config.json hooks.json mcp.json mcp_config.json
+keybindings.json trustedFolders.json .claude.json .env
+hooks plugins extensions commands prompts agents skills rules policies output-styles workflows bin local packages
 """.split()
-# Conversations and memories of other sessions. A run neither needs them nor leaves any.
-HISTORY = ("projects", "sessions", "archived_sessions", "memories")
+# Instructions, settings and scripts of any name, such as a status line or what a CLAUDE.md imports.
+SOURCES = ".md .toml .yaml .yml .sh .bash .zsh .fish .py .js .mjs .cjs .ts .rb .pl .lua".split()
 
 
 @functools.cache
@@ -66,14 +67,14 @@ def _existing(*paths: str) -> list[Path]:
 def _own_state(directory: Path) -> list[str]:
     """The state directory of a CLI: writable, because it renews its sign-in there, with exceptions."""
     args = ["--bind", str(directory), str(directory)]
-    for path in sorted([*directory.glob("*"), *directory.glob("*/*")]):
-        top = path.parent == directory
+    for path in sorted(directory.glob("*")):
         if path.is_symlink():
             continue  # what it points to is read-only already
-        if top and path.name in HISTORY and path.is_dir():
-            args += ["--tmpfs", str(path)]
-        elif path.name in SETTINGS or (top and path.is_file() and os.access(path, os.X_OK)):
+        source = path.is_file() and (path.suffix in SOURCES or os.access(path, os.X_OK))
+        if path.name in SETTINGS or source:
             args += ["--ro-bind", str(path), str(path)]
+        elif path.is_dir():  # conversations, shell snapshots, tools: a run needs none of it and leaves none
+            args += ["--tmpfs", str(path)]
     return args
 
 

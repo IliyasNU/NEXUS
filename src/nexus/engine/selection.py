@@ -92,7 +92,7 @@ def pool_block(pool: Row, soft_limit: float) -> tuple[str, str | None] | None:
 
 
 def track_record(tx: Tx, agent_id: str) -> tuple[int, int]:
-    """How many of the recent attempts passed the checks, and how many there were."""
+    """How many of the recent attempts passed the checks, and how many there were. Without checks, none counts."""
     r, v = db.runs.c, db.verifications.c
     recent = tx.find(
         db.runs,
@@ -103,8 +103,9 @@ def track_record(tx: Tx, agent_id: str) -> tuple[int, int]:
         limit=30,
     )
     commits = [run["end_commit"] for run in recent if run["outcome"] == "completed"]
-    passed = set(tx.connection.execute(select(v.commit_sha).where(v.commit_sha.in_(commits), v.passed)).scalars())
-    return sum(c in passed for c in commits), len(recent)
+    verdicts = tx.connection.execute(select(v.commit_sha, v.passed).where(v.commit_sha.in_(commits))).all()
+    passed, checked = {commit for commit, ok in verdicts if ok}, {commit for commit, _ in verdicts}
+    return sum(c in passed for c in commits), len(recent) - sum(c not in checked for c in commits)
 
 
 def _or_neutral(value: float | None) -> float:

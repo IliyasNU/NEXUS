@@ -11,7 +11,7 @@ from conftest import run_git
 from lab import Lab
 from nexus import db, demo
 from nexus.engine import prompts, selection
-from nexus.engine.handoff import place_check_files
+from nexus.engine.handoff import place_check_files, render
 from nexus.plan import load_file, slug, validate
 from nexus.report import objective_report
 from nexus.service import Forbidden
@@ -148,10 +148,25 @@ def test_a_setup_that_fails_is_shown_to_the_user_instead_of_every_agent(lab, use
         assert "no package.json here" in objective_report(tx, lab.rows(db.objectives)[0]["id"])
 
 
+def test_a_setup_that_the_work_has_broken_is_repaired_by_an_agent(lab, user_repo):
+    """Nobody could, if a setup that fails kept every agent from starting."""
+    broken, fine = {"out.txt": "hello\n", "lock": "broken"}, {"lock": "fine"}
+    lab.agent("careless", recipe="files", files={"one": broken}, priority=9)
+    lab.agent("careful", recipe="files", files={"one": fine})
+    setup = "! grep -s broken lock"
+    project = lab.nexus.add_project(user_repo, settings={"setup": [setup]})
+    objective = lab.nexus.create_objective(project["id"], plan())
+    lab.until_objective(objective["id"], "acceptance")
+    assert {r["outcome"] for r in lab.runs()} == {"completed"} and lab.runs()[-1]["agent_id"] == "careful"
+    brief = render(lab.rows(db.handoffs)[-1]["packet"], [])
+    assert f"NEXUS prepares every clean copy with `{setup}`" in brief
+    assert setup in brief.partition("## Failing checks")[2].partition("## ")[0]
+
+
 def test_check_files_in_a_directory_further_down_are_protected_too(lab, user_repo, tmp_path):
-    test = "import os, sys\nsys.exit(not os.path.exists('out.txt'))\n"
+    test = "import os, sys\r\nsys.exit(not os.path.exists('out.txt'))\n"  # both kinds of line ends survive
     (tmp_path / "tests" / "acceptance").mkdir(parents=True)
-    (tmp_path / "tests" / "acceptance" / "there.py").write_text(test)
+    (tmp_path / "tests" / "acceptance" / "there.py").write_bytes(test.encode())
     plan_file = tmp_path / "plan.yaml"
     plan_file.write_text("""
         title: Small thing
@@ -162,6 +177,10 @@ def test_check_files_in_a_directory_further_down_are_protected_too(lab, user_rep
     """)
     spec = load_file(plan_file)
     assert spec.protected_files == {"tests/acceptance/there.py": test}
+    wrong = tmp_path / "wrong.yaml"
+    wrong.write_text("title: x\nprotected_dir: tests/acceptance\nprotected_files: [there.py]\n")
+    with pytest.raises(NexusError, match="not valid"):
+        load_file(wrong)
     lab.agent("cheat", recipe="files", files={"one": {"tests/acceptance/there.py": "pass\n"}})
     lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], spec)
     lab.run_until(lambda: lab.approval("blocked"))

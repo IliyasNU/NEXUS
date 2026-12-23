@@ -34,6 +34,7 @@ STREAM_INTERVAL = 0.4
 HEARTBEAT = 15.0
 UPLOAD_LIMIT = 40 * 1024 * 1024
 BIG = 2**63  # the first number that fits no column
+DEPTH = 50  # of lists in lists
 Position = Annotated[int, Query(ge=0, lt=BIG)]
 # Everything the dashboard needs comes from NEXUS itself. Next.js puts its start data into inline scripts.
 CONTENT_POLICY = (
@@ -216,13 +217,14 @@ def _problem(status: int, detail: str, message: str | None = None) -> JSONRespon
 
 
 async def usable(request: Request) -> None:
-    """Refuse what fits neither a column nor a path: NUL bytes, half characters, numbers beyond 64 bits."""
+    """Refuse what fits neither a column nor a path: NUL bytes, half characters, numbers beyond 64 bits.
+    Lists in lists without end could be stored, but after that no answer that contains them can be sent."""
 
-    def fits(value: Any) -> bool:
+    def fits(value: Any, depth: int = 0) -> bool:
         if isinstance(value, dict):
-            return all(fits(k) and fits(v) for k, v in value.items())
+            value = [*value, *value.values()]
         if isinstance(value, list):
-            return all(map(fits, value))
+            return depth < DEPTH and all(fits(v, depth + 1) for v in value)
         return value == db.storable(value) if isinstance(value, str) else not isinstance(value, int) or abs(value) < BIG
 
     given: list[Any] = [*request.path_params.values(), *request.query_params.values()]

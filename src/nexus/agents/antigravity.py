@@ -31,7 +31,9 @@ class Antigravity(Adapter):
     )  # fmt: skip
 
     def state_paths(self) -> list[str]:
-        return ["~/.gemini", "~/.antigravity", "~/.config/antigravity", "~/.local/share/antigravity"]
+        # The first of these belongs to Gemini CLI as well. Directories inside of it count only if they are listed.
+        shared = ["~/.gemini", "~/.gemini/antigravity-cli", "~/.gemini/antigravity"]
+        return [*shared, "~/.antigravity", "~/.config/antigravity", "~/.local/share/antigravity"]
 
     def launch(self, job: Job) -> Launch:
         # In our sandbox nothing outside the workspace can be changed, so commands need no further approval.

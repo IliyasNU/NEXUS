@@ -85,14 +85,11 @@ def request_approval(tx: Tx, kind: str, subject: str, title: str, detail: dict[s
     tx.event("approval.requested", **references, approval_id=row["id"], kind=kind, title=title)
 
 
-def planning_answer(tx: Tx, objective_id: str) -> Row | None:
-    """The user's latest answer that sent an objective back to its planner: another try, or another plan."""
+def planning_answers(tx: Tx, objective_id: str) -> list[Row]:
+    """What the user said each time an objective went back to its planner: another try, or another plan."""
     a = db.approvals.c
     again = ((a.kind == "blocked") & (a.state == "approved")) | ((a.kind == "plan") & (a.state == "rejected"))
-    found = tx.find(
-        db.approvals, a.subject == f"objective:{objective_id}", again, order=a.decided_at.desc(), limit=1
-    )  # fmt: skip
-    return found[0] if found else None
+    return tx.find(db.approvals, a.subject == f"objective:{objective_id}", again, order=a.decided_at)
 
 
 def withdraw_approvals(tx: Tx, *subjects: str) -> None:

@@ -80,6 +80,15 @@ def test_patches_in_the_forms_people_send(tmp_path, workspace, patch):
     assert (workspace / "README.md").read_text() == "# Changed\n"
 
 
+def test_windows_line_ends_belong_to_the_files_or_to_the_patch(tmp_path, workspace):
+    hub = Hub(tmp_path / "hub.git")
+    bundle.apply_patch(hub, workspace, patch_for("README.md").replace("\n", "\r\n"))  # saved by an editor
+    assert (workspace / "README.md").read_bytes() == b"# Changed\n"
+    (workspace / "README.md").write_bytes(b"# Sample\r\n")
+    bundle.apply_patch(hub, workspace, patch_for("README.md").replace("Sample\n", "Sample\r\n"))
+    assert (workspace / "README.md").read_bytes() == b"# Changed\n"
+
+
 def test_patch_cannot_leave_the_workspace(tmp_path, workspace):
     (tmp_path / "victim").write_text("# Sample\n")
     with pytest.raises(NexusError, match="does not fit"):

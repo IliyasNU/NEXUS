@@ -166,7 +166,8 @@ def test_mistakes_are_explained_in_one_line(nexus, lab, user_repo, tmp_path, mon
         ("port = 70000", {}, "port: нужно номер порта"),
         ("max_parallel_runs = 0", {}, "max_parallel_runs: нужно целое число больше нуля"),
         ("max_parallel_runs = true", {}, "нужно целое число больше нуля, а указано True"),
-        ('idle_timeout = "900"', {}, "idle_timeout: нужно число больше нуля"),
+        ('idle_timeout = "900"', {}, "idle_timeout: нужно число секунд или 0"),
+        ("run_timeout = -1", {}, "run_timeout: нужно число секунд или 0"),
         ("keep_workspaces = 1", {}, "keep_workspaces: нужно true или false"),
         ("", {"NEXUS_KEEP_WORKSPACES": "maybe"}, "keep_workspaces: нужно true или false"),
         ('isolation = "docker"', {}, "isolation: auto, bwrap или none"),
@@ -187,8 +188,10 @@ def test_settings_from_every_place(lab, monkeypatch):
     monkeypatch.setenv("NEXUS_PORT", "9001")
     monkeypatch.setenv("NEXUS_KEEP_WORKSPACES", "no")
     monkeypatch.setenv("NEXUS_HOST", "")  # as good as not set
+    monkeypatch.setenv("NEXUS_IDLE_TIMEOUT", "0")  # without a limit
     found = config.load(lab.config.home, tick_interval=1)
     assert (found.port, found.run_timeout, found.keep_workspaces, found.host) == (9001, 60, False, "127.0.0.1")
+    assert found.idle_timeout == 0
 
 
 def test_the_settings_of_a_project(nexus, user_repo):

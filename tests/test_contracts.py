@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from base64 import b64encode
 from pathlib import Path
 
 import pytest
@@ -166,11 +167,15 @@ def test_what_an_agent_reaches_outside_its_workspace(lab, user_repo, own_home, a
     settings = {".claude/settings.json": "{}", ".codex/config.toml": "", ".codex/AGENTS.md": "mine"}
     settings |= {f"{cli}/skills/mine/SKILL.md": "mine" for cli in (".claude", ".codex")}
     settings |= {".claude/projects/other/memory.md": "mine", ".codex/sessions/other.jsonl": "mine"}
+    settings |= {".claude/remote-settings.json": "{}", ".claude/status.sh": "mine", ".codex/.env": ""}
+    settings |= {f"{cli}/{name}/bash.sh": "mine" for cli, name in ((".claude", "shell-snapshots"), (".codex", "x"))}
     for name, text in settings.items():
         (own_home / name).parent.mkdir(parents=True, exist_ok=True)
         (own_home / name).write_text(text)
     plant = "; ".join(f"echo planted > {own_home / name}" for name in settings)
-    command = f"cat {lab.config.token_file}; ls -A {lab.config.home}; {plant}; echo probe-ran"
+    probe = f"cat {lab.config.token_file}; echo home: $(ls -A {lab.config.home}); {plant}; echo probe-ran"
+    # Packed, so that the program's own rules do not refuse it: what is left then is the sandbox.
+    command = f"echo {b64encode(probe.encode()).decode()} | base64 -d | bash"
     script = [{"tool": read, "input": {"cmd" if read == "exec_command" else "command": command}}, {"text": "done"}]
     with FakeModels(script) as fake:
         add(lab, fake)
@@ -181,7 +186,7 @@ def test_what_an_agent_reaches_outside_its_workspace(lab, user_repo, own_home, a
     assert {name: (own_home / name).read_text() for name in settings} == settings
     seen = str([body for _, body in fake.requests])
     assert "probe-ran" in seen
-    assert token not in seen and "workspaces" not in seen.split("probe-ran")[0].split("ls -A")[-1]
+    assert token not in seen and set(re.findall(r"home: ([\w. -]*)", seen)) == {"workspaces"}  # its own is in there
 
 
 @needs["claude"]

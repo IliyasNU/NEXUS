@@ -12,6 +12,7 @@ from lab import Lab
 from nexus import db, demo
 from nexus.agents.base import Launch
 from nexus.agents.mock import MockAdapter
+from nexus.engine.engine import Engine
 from nexus.util import Conflict, in_seconds
 
 
@@ -107,6 +108,20 @@ def test_retrying_a_plan_that_could_not_be_written_tries_again(lab, user_repo):
 
 
 # -- external agents --------------------------------------------------------------------------
+
+
+def test_a_problem_that_a_restart_has_solved_is_not_shown_any_more(lab, user_repo, monkeypatch):
+    lab.agent("worker", stop={"after": 0, "how": "hang"})
+    objective = lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], demo.objective())
+    lab.run_until(lambda: [r for r in lab.runs() if r["state"] == "running"])
+    with monkeypatch.context() as patch:
+        patch.setattr(lab.engine.runs, "advance", lambda _: 1 / 0)
+        lab.engine.tick()
+        assert lab.task("todo")["note"]["code"] == "engine_error"
+        Engine(lab.nexus).tick()  # as after a restart
+    assert lab.task("todo")["note"] is None
+    lab.nexus.cancel_objective(objective["id"])
+    lab.run_until(lambda: lab.runs()[0]["state"] == "finished")
 
 
 def test_a_submission_that_was_accepted_is_not_recorded_as_expired(lab, user_repo):

@@ -97,8 +97,13 @@ experimental until it has run against the real binary.**
   therefore no proof of completed work, which is one more reason to verify independently.
 - "AI credits" are paid overage controlled by a user setting. NEXUS cannot see that setting, so
   keep it off.
+- The sign-in is kept in the system keyring [D]. On Linux that is a service on the D-Bus of the user,
+  which the sandbox hides, because the same bus can start programs outside of it. Whether `agy` finds
+  its sign-in then is unknown [?]. If it does not, `"writable": ["/run/user/1000/bus"]` in the `config`
+  of the agent opens the bus for this agent, and with it a way out of the sandbox.
 
 Sources: [repository and changelog](https://github.com/google-antigravity/antigravity-cli),
+[README](https://github.com/google-antigravity/antigravity-cli/blob/main/README.md),
 [headless mode](https://antigravity.google/docs/cli/headless/).
 
 ## ChatGPT dots

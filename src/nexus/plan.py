@@ -162,13 +162,14 @@ def load_file(path: Path) -> ObjectiveSpec:
     data = parse_yaml(_read(path), str(path))
     if "protected_dir" in data:
         files = _directory(path.parent, str(data.pop("protected_dir")))
-        data["protected_files"] = files | dict(data.get("protected_files") or {})
+        more = data.get("protected_files") or {}
+        data["protected_files"] = files | more if isinstance(more, dict) else more  # `validate` objects to the rest
     return validate(data)
 
 
 def _read(path: Path) -> str:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_bytes().decode()  # `read_text` would change the line ends of a check file
     except (OSError, UnicodeDecodeError) as error:
         raise NexusError("Cannot read {path}: {error}", path=path, error=error) from error
 

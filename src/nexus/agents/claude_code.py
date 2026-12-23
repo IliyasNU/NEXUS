@@ -20,6 +20,7 @@ class ClaudeCode(Adapter):
     executable = "claude"
     install_hint = "npm install -g @anthropic-ai/claude-code"
     login_hint = "claude auth login"
+    usual_paths = ("~/.claude", "~/.claude.json")
     capabilities = Capabilities(
         automated=True, structured_output=True, usage=True, quota=True, cost=True, status="verified",
         note="Quota is reported while a run is going. Costs are Claude Code's own estimate.",
@@ -29,7 +30,8 @@ class ClaudeCode(Adapter):
         return [os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"]
 
     def config_paths(self) -> list[str]:
-        return ["~/.claude.json"]  # parallel runs must not fight over the user's main config file
+        # Parallel runs must not fight over the user's main config file. With a directory of its own it is in there.
+        return [] if os.environ.get("CLAUDE_CONFIG_DIR") else ["~/.claude.json"]
 
     def launch(self, job: Job) -> Launch:
         work = job.kind == "work"

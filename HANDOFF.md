@@ -29,6 +29,10 @@ Things that cost time and are not obvious from the code:
   fail then: it just changes nothing. `scripts/setup.sh` tests for it.
 - **The simulated agents** are real processes and get the real sandbox, wherever bubblewrap works.
 - **Codex** signs the user out if `forced_login_method` does not match. Never pass it.
+- **Antigravity** keeps its sign-in in the system keyring, and the sandbox hides the way there. If its runs
+  end with a sign-in error although `agy` itself works, see [providers.md](docs/providers.md).
+- **Claude Code** guards its own settings files. A test that wants to see the sandbox at work has to get past
+  that first, or it proves nothing.
 - **Claude Code** reports `subtype: "success"` for a run that died at the limit. Only `is_error` counts.
 - **Handoffs in tests** need checks that fail before the work and pass after it. An agent that leaves everything
   passing is not followed by a second one, on purpose.

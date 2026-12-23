@@ -121,6 +121,8 @@ class Adapter:
     install_hint: ClassVar[str] = ""
     login_hint: ClassVar[str] = ""
     capabilities: ClassVar[Capabilities]
+    usual_paths: ClassVar[tuple[str, ...]] = ()
+    """Where the CLI keeps things unless a variable says otherwise. The user's own sessions may still do so."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = config or {}

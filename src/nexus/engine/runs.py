@@ -21,7 +21,7 @@ from ..runner.rundir import RunDir, Spec
 from ..service import EXTERNAL_LEASE, Nexus, record_quota, run_refs, stop_runs
 from ..util import NexusError, age_seconds, clip, from_epoch, in_seconds, new_id, now, write_json
 from . import handoff, prompts, verify_worker
-from .states import planning_answer
+from .states import planning_answers
 
 FAILURES = ("failed", "timeout", "setup_failed")
 """Outcomes that say something about the attempt itself, not about quota, sign-in or restarts."""
@@ -134,14 +134,16 @@ class Runs:
             return None, None
 
         adapter = adapter_for(agent["adapter"], agent["config"])
+        settings = project["settings"]
+        setup, checks = settings.get("setup", []), [c["run"] for c in (task or {}).get("checks", [])]
         job = Job(
             kind=run["kind"],
             workspace=workspace,
             run_dir=directory.path,
             prompt=brief,
             schema=schema,
-            # The task's checks run in any case, so the agent may try them as well.
-            commands=[*project["settings"].get("commands", []), *(c["run"] for c in (task or {}).get("checks", []))],
+            # The setup and the task's checks run in any case, so the agent may try them as well.
+            commands=[*settings.get("commands", []), *setup, *checks],
             billing=pool["billing"],
             budget_usd=pool["authorized_usd"] - pool["spent_usd"] if pool["billing"] == "api" else None,
             isolated=isolation.enabled(self.config.isolation),
@@ -151,13 +153,14 @@ class Runs:
         except NexusError as error:
             raise CannotLaunch(str(error)) from error
         wrap = self._sandbox(workspace, adapter)
-        setup = project["settings"].get("setup", []) if run["kind"] == "work" else []
         spec = Spec(
             run_id=run["id"],
             argv=[*wrap, *launch.argv],
             cwd=str(workspace),
             env=launch.env,
-            setup=[[*wrap, "/bin/bash", "-c", command] for command in setup],
+            setup=[[*wrap, "/bin/bash", "-c", command] for command in setup] if run["kind"] == "work" else [],
+            # Changes made so far may be what breaks it, and then only an agent can repair that.
+            setup_required=not task or (run["start_commit"] == task["base_commit"] and not task["merge_parent"]),
             timeout=self.config.run_timeout,
             idle_timeout=self.config.idle_timeout,
             grace=self.config.stop_grace,
@@ -191,14 +194,14 @@ class Runs:
                 )  # fmt: skip
             return packet
 
-    def _planning_so_far(self, run: Row) -> tuple[str, Row | None]:
-        """What was wrong with the last attempt, and what the user has answered."""
+    def _planning_so_far(self, run: Row) -> tuple[str, list[Row]]:
+        """What was wrong with the last attempt, and what the user has answered so far."""
         with self.store.read() as tx:
             r = db.runs.c
             conditions = [r.objective_id == run["objective_id"], r.kind == "plan", r.state == "finished"]
             previous = tx.find(db.runs, *conditions, order=r.created_at.desc(), limit=1)
-            answer = planning_answer(tx, run["objective_id"])
-        return (previous[0]["error"] or "" if previous and previous[0]["outcome"] == "failed" else ""), answer
+            answers = planning_answers(tx, run["objective_id"])
+        return (previous[0]["error"] or "" if previous and previous[0]["outcome"] == "failed" else ""), answers
 
     def _prepare_verify(self, run: Row, directory: RunDir) -> Spec:
         with self.store.read() as tx:
@@ -231,7 +234,11 @@ class Runs:
             return []
         own, extra = (adapter.state_paths(), adapter.config.get("writable", [])) if adapter else ([], [])
         visible = {*own, *extra, *(adapter.config_paths() if adapter else [])}
-        private = {path for cls in ADAPTERS.values() for path in (*cls().state_paths(), *cls().config_paths())}
+        private = {
+            path
+            for cls in ADAPTERS.values()
+            for path in (*cls.usual_paths, *cls().state_paths(), *cls().config_paths())
+        }
         return isolation.prefix(
             home=self.config.home,
             writable=[workspace],

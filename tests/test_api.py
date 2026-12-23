@@ -74,6 +74,17 @@ def test_changes_from_other_web_pages_are_refused(api, headers, status):
     assert response.status_code == status
 
 
+def test_lists_in_lists_without_end_are_refused(api, lab):
+    """Up to some depth they could be stored, and from then on no page could be shown any more."""
+    lab.nexus.add_pool("a", "one", "Plan A", "none")
+    agent = '{"id": "a%d", "adapter": "mock", "pool_id": "a", "config": {"behaviour": {"files": %s}}}'
+    for depth, status in ((5, 200), (300, 400), (900, 400), (5_000, 400), (50_000, 400)):
+        body = agent % (depth, "[" * depth + "]" * depth)
+        response = api.post("/api/agents", content=body, headers={"content-type": "application/json"})
+        assert response.status_code == status, depth
+        assert api.get("/api/state").status_code == 200, depth
+
+
 def test_errors_are_explained_in_russian(api):
     response = api.post("/api/projects", json={"path": "/nowhere"})
     assert response.json()["error"] == {

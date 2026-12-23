@@ -195,6 +195,17 @@ def test_preference_goes_to_priority_then_skills_then_headroom(lab, user_repo):
     assert (skilled["passed"], skilled["tried"], skilled["headroom"]) == (0, 0, None)  # not known yet, so not a number
 
 
+def test_work_that_nothing_checks_says_nothing_about_an_agent(lab, user_repo):
+    lab.agent("worker", recipe="files", files=files("a", "b", "c"), capabilities=["work"])
+    lab.agent("critic", capabilities=["review"], verdicts=["approve"])
+    unchecked = {"key": "a", "title": "Write a"}
+    objective = start(lab, user_repo, [unchecked, task("b", "a"), task("c", "b")])
+    lab.until_objective(objective["id"], "acceptance")
+    created = [e["data"] for e in lab.events("run.created") if e["data"]["kind"] == "work"]
+    chosen = [next(c for c in data["candidates"] if c["agent_id"] == "worker") for data in created]
+    assert [(c["passed"], c["tried"]) for c in chosen] == [(0, 0), (0, 0), (1, 1)]
+
+
 def test_an_agent_that_failed_twice_is_not_asked_again_first(lab, user_repo):
     lab.agent("favourite", priority=9, stop={"after": 0, "how": "fail"})
     lab.agent("other", recipe="files", files=files("a"))

@@ -23,6 +23,7 @@ class Codex(Adapter):
     executable = "codex"
     install_hint = "npm install -g @openai/codex"
     login_hint = "codex login"
+    usual_paths = ("~/.codex",)
     capabilities = Capabilities(
         automated=True, structured_output=True, usage=True, quota=True, status="contract-tested",
         note="Quota is read from the Codex app server. Costs are not reported, so paid API use is not supported.",
