@@ -23,6 +23,9 @@ EXCLUDED = [
     ".ruff_cache/", ".DS_Store",
 ]  # fmt: skip
 NEXUS_IDENTITY = ("NEXUS", "nexus@localhost")
+# The last two have defaults in the home directory, which apply even without a global config.
+_SET = ("core.quotepath=off", "core.excludesFile=/dev/null", "core.attributesFile=/dev/null")
+SETTINGS = [part for setting in _SET for part in ("-c", setting)]
 
 
 class GitError(NexusError):
@@ -49,7 +52,7 @@ def git(
     env: dict[str, str] | None = None,
 ) -> str:
     result = subprocess.run(
-        ["git", "-c", "core.quotepath=off", *args],
+        ["git", *SETTINGS, *args],
         cwd=cwd,
         env=_env(env),
         input=data,

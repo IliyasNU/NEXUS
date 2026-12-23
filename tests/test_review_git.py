@@ -152,3 +152,17 @@ def test_publishing_does_not_start_maintenance_in_the_users_repository(hub, tmp_
     hub.publish(user_repo, commit, "nexus/result")
     assert run_git(user_repo, "rev-parse", "nexus/result").strip() == commit
     assert not list((user_repo / ".git" / "objects" / "pack").iterdir())  # nothing was repacked or pruned
+
+
+def test_personal_git_ignore_rules_do_not_drop_work(hub, tmp_path, monkeypatch):
+    """Git reads ~/.config/git/ignore even with the global config switched off."""
+    config = tmp_path / "home" / ".config" / "git"
+    config.mkdir(parents=True)
+    (config / "ignore").write_text("notes.txt\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    workspace = tmp_path / "ws"
+    hub.create_workspace(base_of(hub), workspace)
+    (workspace / "notes.txt").write_text("the work of the agent\n")
+    tree = hub.snapshot(workspace, tmp_path / "i", base_of(hub))
+    assert "notes.txt" in hub.files(hub.commit(tree, [base_of(hub)], "x"))
