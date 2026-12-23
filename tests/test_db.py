@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from nexus import db
@@ -93,6 +94,26 @@ def test_listeners_hear_committed_events_only(store):
     with store.write() as tx:
         tx.event("x")
     assert calls == [1]
+
+
+def test_a_database_of_the_version_before_is_brought_up_to_date(store, database_url):
+    with store.write() as tx:
+        seed(tx)
+        tx.connection.execute(text("ALTER TABLE objectives DROP COLUMN note"))
+        tx.connection.execute(db.meta.update().values(value="1"))
+    again = Store(database_url)
+    with again.read() as tx:
+        assert [o["note"] for o in tx.find(db.objectives)] == [None]
+        assert tx.scalar(select(db.meta.c.value)) == str(db.SCHEMA_VERSION)
+    again.close()
+
+
+def test_opening_does_not_wait_for_a_writer(store, database_url):
+    """Every command opens the database. `nexus status` must work while something large is being written."""
+    with store.write():
+        started = time.monotonic()
+        Store(database_url).close()
+        assert time.monotonic() - started < 5
 
 
 def test_reopening_keeps_data_and_checks_the_version(store, database_url):

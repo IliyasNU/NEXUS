@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from .. import db
+from .. import db, messages
 from ..db import Row, Tx
 from ..faults import fault
 from ..git import Hub, identity_of
@@ -31,7 +31,7 @@ from ..util import NexusError, clip, new_id, now, read_json
 from . import handoff, prompts
 from .runs import FAILURES, Runs, checks_for
 from .selection import Decision, authors, choose, overlaps
-from .states import TASK_FINAL, move_objective, move_task, refs, request_approval
+from .states import TASK_FINAL, move_objective, move_task, planning_answer, refs, request_approval
 
 log = logging.getLogger("nexus.engine")
 
@@ -105,16 +105,32 @@ class Engine:
         """One broken run or repository must not stop everything else. Failures are retried."""
         try:
             action(*args)
-            self._errors.pop(what, None)
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
-            if self._errors.get(what) != message:  # report each problem once, not on every tick
-                self._errors[what] = message
-                log.exception("%s failed", what)
-                with self.store.write() as tx:
-                    run = tx.maybe(db.runs, what)
-                    where = run_refs(run) if run else {}
-                    tx.event("engine.error", **where, what=what, error=clip(message, 1000))
+            if self._errors.get(what) == message:  # report each problem once, not on every tick
+                return
+            self._errors[what] = message
+            log.exception("%s failed", what)
+            words = messages.error(error) if isinstance(error, NexusError) else message
+            with self.store.write() as tx:
+                run, row = self._concerned(tx, what)
+                where = run_refs(run) if run else refs(tx, objective=row) if row else {}
+                tx.event("engine.error", **where, what=what, error=clip(message, 1000))
+                if row:
+                    self._note(tx, row, {"code": "engine_error", "error": clip(words, 1000)}, silent=True)
+            return
+        if self._errors.pop(what, None):
+            with self.store.write() as tx:
+                _, row = self._concerned(tx, what)
+                if row and (row["note"] or {}).get("code") == "engine_error":
+                    self._note(tx, row, None, silent=True)
+
+    def _concerned(self, tx: Tx, what: str) -> tuple[Row | None, Row | None]:
+        """A run with that id, and the task or objective that does not move on because of a problem with it."""
+        run = tx.maybe(db.runs, what)
+        if run and run["task_id"]:
+            return run, tx.get(db.tasks, run["task_id"])
+        return run, tx.maybe(db.objectives, run["objective_id"] if run else what)
 
     def _sweep(self) -> None:
         """Remove what nothing refers to any more: git locks after a power failure, and old workspaces."""
@@ -344,6 +360,7 @@ class Engine:
             end_commit=commit, signals={}, usage={}, out_offset=0, err_offset=0, event_seq=0, created_at=now(),
         )  # fmt: skip
         tx.event("run.created", **run_refs(run), kind=kind, agent_id=run["agent_id"], candidates=decision.report())
+        self._note(tx, task or objective, None, silent=True)  # it does not wait any more
 
     def _finish_review(self, run: Row, result: dict[str, Any]) -> None:
         outcome, error = self.runs.outcome(run, result)
@@ -389,20 +406,21 @@ class Engine:
         if any(x["state"] != "finished" for x in mine):
             return
         # Attempts from before the user said "try again" are not held against the new ones.
-        a = db.approvals.c
-        asked = tx.find(
-            db.approvals, a.subject == f"objective:{objective['id']}", a.kind == "blocked", a.state == "approved",
-            order=a.decided_at.desc(), limit=1,
-        )  # fmt: skip
-        since = asked[0]["decided_at"] if asked else ""
-        attempts = [x for x in mine if x["created_at"] > since]
+        answer = planning_answer(tx, objective["id"])
+        attempts = [x for x in mine if x["created_at"] > (answer["decided_at"] if answer else "")]
         if sum(x["outcome"] in ("completed", *FAILURES) for x in attempts) >= 3:
             self._block_objective(tx, objective, "planning_failed", "planning")
             return
         pseudo_task: Row = {"id": None, "needs": [], "pinned_agent": None}
         decision = choose(tx, self.config, pseudo_task, "plan", _failed(attempts))
-        if decision.agent and self._capacity(tx) > 0:
+        if not decision.agent:
+            note = decision.waiting_note()
+            self._note(tx, objective, {"code": "no_planner"} if note["code"] == "no_agent" else note)
+            self._ask_for_budget(tx, decision, **refs(tx, objective=objective))
+        elif self._capacity(tx) > 0:
             self._record_agent_run(tx, objective, None, "plan", decision)
+        else:
+            self._note(tx, objective, {"code": "capacity"})
 
     def _finish_plan(self, run: Row, result: dict[str, Any]) -> None:
         outcome, error = self.runs.outcome(run, result)
@@ -643,11 +661,11 @@ class Engine:
                     started = True
                     continue
                 self._note(tx, task, decision.waiting_note())
-                self._ask_for_budget(tx, task, objective, decision)
+                self._ask_for_budget(tx, decision, **refs(tx, task=task))
         if started:
             fault("launch.recorded")
 
-    def _ask_for_budget(self, tx: Tx, task: Row, objective: Row, decision: Decision) -> None:
+    def _ask_for_budget(self, tx: Tx, decision: Decision, **where: Any) -> None:
         """If only paid agents could help, ask. Never start them without an answer."""
         if decision.waiting_note()["code"] != "needs_authorization":
             return
@@ -658,13 +676,18 @@ class Engine:
             return
         request_approval(
             tx, "spend", f"pool:{pool['id']}", f"Allow paid API usage of {pool['label']}, up to $5",
-            {"pool_id": pool["id"], "usd": 5.0, "spent_usd": pool["spent_usd"]}, **refs(tx, task=task),
+            {"pool_id": pool["id"], "usd": 5.0, "spent_usd": pool["spent_usd"]}, **where,
         )  # fmt: skip
 
-    def _note(self, tx: Tx, task: Row, note: dict[str, Any]) -> None:
-        if task["note"] != note:
-            tx.connection.execute(db.tasks.update().where(db.tasks.c.id == task["id"]).values(note=note))
-            tx.event("task.waiting", **refs(tx, task=task), **note)
+    def _note(self, tx: Tx, row: Row, note: dict[str, Any] | None, silent: bool = False) -> None:
+        """Say why a task or an objective waits. Not a change of the row itself, so `updated_at` stays."""
+        if row["note"] == note:
+            return
+        table = db.tasks if "objective_id" in row else db.objectives
+        tx.connection.execute(table.update().where(table.c.id == row["id"]).values(note=note))
+        if note and not silent:
+            where = refs(tx, task=row) if table is db.tasks else refs(tx, objective=row)
+            tx.event("task.waiting" if table is db.tasks else "objective.waiting", **where, **note)
 
     def _release_pools(self) -> None:
         with self.store.write() as tx:

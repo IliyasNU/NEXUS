@@ -456,6 +456,8 @@ def place_check_files(tree: Path, originals: Path, protected: dict[str, str]) ->
         elif target.is_dir():
             shutil.rmtree(target)
         target.write_bytes(content)
+        if content.startswith(b"#!"):  # a plan holds only the text, and a command may call the script directly
+            target.chmod(0o755)
         _remove_stand_ins(target, tree, protected)
 
 

@@ -135,9 +135,14 @@ Write the summary and the findings in the language of the task.
 """
 
 
-def planning(objective: Row, previous_error: str) -> str:
+def planning(objective: Row, previous_error: str, answer: Row | None) -> str:
+    """`answer` is the user's decision that led to another attempt, with a comment and the plan it is about."""
     checks = "\n".join(f"- `{c['run']}`" for c in objective["checks"]) or "- none"
-    retry = f"\n## Your previous plan was rejected\n{previous_error}\n" if previous_error else ""
+    retry = f"\n## The previous plan could not be used\n{previous_error}\n" if previous_error else ""
+    if answer and (declined := answer["detail"].get("declined")):
+        retry += f"\n## The plan the user has declined\n```json\n{json.dumps(declined, ensure_ascii=False)}\n```\n"
+    if answer and answer["comment"]:
+        retry += f"\n## From the user\n{answer['comment']}\n"
     return f"""# Plan: {objective["title"]}
 
 Break this objective into tasks for independent coding agents. The current directory contains the project.

@@ -88,7 +88,9 @@
     "no_progress": "три запуска подряд ничего не изменили",
     "checks_cannot_run": "проверки не удаётся запустить",
     "final_checks_fail": "итоговые проверки не проходят и после исправлений",
-    "planning_failed": "агенты не смогли составить план"
+    "planning_failed": "агенты не смогли составить план",
+    "engine_error": "NEXUS не может продолжить: {error}",
+    "no_planner": "нет агента, который составит план: включите кому-нибудь роль «планирование» или добавьте готовый план"
   },
   "candidate": {
     "disabled": "выключен",
@@ -275,7 +277,8 @@
     "approval.decided": "{kind:approval}: {state:approval_state}",
     "memory.added": "В память проекта: {text}",
     "memory.edited": "Запись в памяти проекта изменена",
-    "engine.error": "Внутренняя ошибка, будет повтор: {error}"
+    "engine.error": "Внутренняя ошибка, будет повтор: {error}",
+    "objective.waiting": "Ждёт: {why}"
   },
   "verified": {
     "true": "пройдена",
@@ -337,7 +340,6 @@
     "Agent {id} has unfinished work already": "У агента {id} уже есть незаконченная работа",
     "Agent {id} has no run {run}": "У агента {id} нет запуска {run}",
     "This run is {state}": "Этот запуск уже {state:run_state}",
-    "Branch {branch} already exists in {repo} with other content": "Ветка {branch} уже есть в {repo}, и в ней другое содержимое",
     "{path} is not a directory": "{path}: такого каталога нет",
     "{path} is not a usable git repository: {error}": "{path}: это не git-репозиторий или его нельзя прочитать",
     "{path} has a detached HEAD. Check out a branch first.": "{path}: не выбрана ветка (detached HEAD). Сначала переключитесь на ветку.",
@@ -348,7 +350,6 @@
     "Cannot read {path}: {error}": "Не удалось прочитать {path}: {error}",
     "{path} does not contain a plan": "{path}: здесь нет плана",
     "protected_dir {path} does not exist": "Каталога protected_dir {path} нет",
-    "The database has schema version {found}, this NEXUS needs {needed}. Use the matching NEXUS version or start with a new NEXUS_HOME.": "Версия базы данных {found}, а нужна {needed}. Возьмите подходящую версию NEXUS или новый каталог NEXUS_HOME.",
     "The plan is not valid:\n{issues}": "В плане есть ошибки:\n{issues}",
     "A proposal needs a plan with tasks": "Предложение должно содержать план с задачами",
     "Only a task that was handed out by hand can receive files": "Файлы можно сдать только по задаче, которую вы передавали вручную",
@@ -370,7 +371,9 @@
     "The brief is missing from the workspace {path}": "В рабочем каталоге {path} нет файла с заданием",
     "{repo} has no branch {branch}": "В репозитории {repo} нет ветки {branch}",
     "The agent id {id} is reserved": "Имя агента «{id}» занято самим NEXUS",
-    "The amount must be a finite number": "Сумма должна быть обычным числом"
+    "The amount must be a finite number": "Сумма должна быть обычным числом",
+    "protected_dir must be a directory next to the plan, for example tests/acceptance": "protected_dir: укажите каталог рядом с планом, например tests/acceptance",
+    "The database has schema version {found}, this NEXUS knows versions up to {known}. Update NEXUS, or start with a new NEXUS_HOME.": "База данных создана более новой версией NEXUS ({found}, а здесь {known}). Обновите NEXUS или возьмите новый каталог NEXUS_HOME."
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",

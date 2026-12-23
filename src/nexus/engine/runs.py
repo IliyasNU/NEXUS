@@ -21,6 +21,7 @@ from ..runner.rundir import RunDir, Spec
 from ..service import EXTERNAL_LEASE, Nexus, record_quota, run_refs, stop_runs
 from ..util import NexusError, age_seconds, clip, from_epoch, in_seconds, new_id, now, write_json
 from . import handoff, prompts, verify_worker
+from .states import planning_answer
 
 FAILURES = ("failed", "timeout", "setup_failed")
 """Outcomes that say something about the attempt itself, not about quota, sign-in or restarts."""
@@ -113,7 +114,7 @@ class Runs:
         schema = None
         if run["kind"] == "plan":
             context: dict[str, Any] = {"kind": "plan"}
-            brief, schema = prompts.planning(objective, self._planning_error(run)), prompts.PLAN_SCHEMA
+            brief, schema = prompts.planning(objective, *self._planning_so_far(run)), prompts.PLAN_SCHEMA
         else:
             assert task
             context = self._packet(run, task)
@@ -190,12 +191,14 @@ class Runs:
                 )  # fmt: skip
             return packet
 
-    def _planning_error(self, run: Row) -> str:
+    def _planning_so_far(self, run: Row) -> tuple[str, Row | None]:
+        """What was wrong with the last attempt, and what the user has answered."""
         with self.store.read() as tx:
             r = db.runs.c
-            conditions = [r.objective_id == run["objective_id"], r.kind == "plan", r.outcome == "failed"]
+            conditions = [r.objective_id == run["objective_id"], r.kind == "plan", r.state == "finished"]
             previous = tx.find(db.runs, *conditions, order=r.created_at.desc(), limit=1)
-        return previous[0]["error"] or "" if previous else ""
+            answer = planning_answer(tx, run["objective_id"])
+        return (previous[0]["error"] or "" if previous and previous[0]["outcome"] == "failed" else ""), answer
 
     def _prepare_verify(self, run: Row, directory: RunDir) -> Spec:
         with self.store.read() as tx:

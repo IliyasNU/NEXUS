@@ -7,7 +7,15 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from .util import NexusError
@@ -84,8 +92,8 @@ class ObjectiveSpec(Strict):
     autonomy: Autonomy = "supervised"
     checks: list[CheckSpec] = []
     tasks: list[TaskSpec] | None = None
-    protected_files: dict[str, str] = {}
-    """Check files owned by NEXUS: path in the repository to content."""
+    protected_files: dict[str, Annotated[str, StringConstraints(strip_whitespace=False)]] = {}
+    """Check files owned by NEXUS: path in the repository to content, to the last byte."""
 
     @field_validator("protected_files")
     @classmethod
@@ -151,20 +159,30 @@ def parse_yaml(text: str, name: str) -> dict[str, Any]:
 
 def load_file(path: Path) -> ObjectiveSpec:
     """Read a plan from YAML. `protected_dir` pulls in check files from next to the plan."""
+    data = parse_yaml(_read(path), str(path))
+    if "protected_dir" in data:
+        files = _directory(path.parent, str(data.pop("protected_dir")))
+        data["protected_files"] = files | dict(data.get("protected_files") or {})
+    return validate(data)
+
+
+def _read(path: Path) -> str:
     try:
-        text = path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise NexusError("Cannot read {path}: {error}", path=path, error=error) from error
-    data = parse_yaml(text, str(path))
-    if directory := data.pop("protected_dir", None):
-        root = (path.parent / directory).resolve()
-        if not root.is_dir():
-            raise NexusError("protected_dir {path} does not exist", path=root)
-        files = data.setdefault("protected_files", {})
-        for file in sorted(root.rglob("*")):
-            if file.is_file() and "__pycache__" not in file.parts:
-                files[f"{root.name}/{file.relative_to(root).as_posix()}"] = file.read_text(encoding="utf-8")
-    return validate(data)
+
+
+def _directory(parent: Path, name: str) -> dict[str, str]:
+    """The files of a directory next to the plan. Its name, as written there, is also its place in the project."""
+    place = PurePosixPath(name)
+    if place.is_absolute() or ".." in place.parts or not place.parts:
+        raise NexusError("protected_dir must be a directory next to the plan, for example tests/acceptance")
+    root = parent / place
+    if not root.is_dir():
+        raise NexusError("protected_dir {path} does not exist", path=root)
+    found = (f for f in sorted(root.rglob("*")) if f.is_file() and "__pycache__" not in f.parts)
+    return {(place / file.relative_to(root).as_posix()).as_posix(): _read(file) for file in found}
 
 
 _LATIN = "a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh shch  y  e yu ya".split(" ")

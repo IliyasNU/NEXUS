@@ -56,11 +56,13 @@ def move_task(tx: Tx, task: Row, state: str, *, actor: str = "nexus", note: Any 
     tx.event("task.state", actor=actor, **refs(tx, task=task), old=current, new=state, note=note)
 
 
-def move_objective(tx: Tx, objective: Row, state: str, *, actor: str = "nexus", **values: Any) -> None:
+def move_objective(
+    tx: Tx, objective: Row, state: str, *, actor: str = "nexus", note: Any = None, **values: Any
+) -> None:
     current = tx.get(db.objectives, objective["id"])["state"]
     if state not in OBJECTIVE_FLOW[current]:
         raise Conflict("The objective is {state} and cannot become {wanted}", state=current, wanted=state)
-    tx.update(db.objectives, objective["id"], state=state, **values)
+    tx.update(db.objectives, objective["id"], state=state, note=note, **values)
     tx.event("objective.state", actor=actor, **refs(tx, objective=objective), old=current, new=state)
 
 
@@ -81,6 +83,16 @@ def request_approval(tx: Tx, kind: str, subject: str, title: str, detail: dict[s
         **references,
     )
     tx.event("approval.requested", **references, approval_id=row["id"], kind=kind, title=title)
+
+
+def planning_answer(tx: Tx, objective_id: str) -> Row | None:
+    """The user's latest answer that sent an objective back to its planner: another try, or another plan."""
+    a = db.approvals.c
+    again = ((a.kind == "blocked") & (a.state == "approved")) | ((a.kind == "plan") & (a.state == "rejected"))
+    found = tx.find(
+        db.approvals, a.subject == f"objective:{objective_id}", again, order=a.decided_at.desc(), limit=1
+    )  # fmt: skip
+    return found[0] if found else None
 
 
 def withdraw_approvals(tx: Tx, *subjects: str) -> None:

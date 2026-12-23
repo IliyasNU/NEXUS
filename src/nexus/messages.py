@@ -50,7 +50,7 @@ def event(row: dict[str, Any]) -> str:
     data = dict(row["data"])
     if "error" in data:
         data["error"] = clip(str(data["error"]).split("\n")[0], 200)
-    if row["type"] == "task.waiting":
+    if row["type"] in ("task.waiting", "objective.waiting"):
         data["why"] = note(data)
     elif row["type"] == "task.state":
         data["why"] = note(data.get("note"))

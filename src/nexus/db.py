@@ -28,6 +28,7 @@ from sqlalchemy import (
     create_engine,
     event,
     insert,
+    inspect,
     select,
     text,
     update,
@@ -35,7 +36,9 @@ from sqlalchemy import (
 
 from .util import NexusError, NotFound, now
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+UPGRADES = {2: "ALTER TABLE objectives ADD COLUMN note JSON"}
+"""What turns a database of the version before into this one. New tables are created by themselves."""
 Row = dict[str, Any]
 
 metadata = MetaData()
@@ -107,6 +110,7 @@ objectives = _table(
     Column("base_commit", String, nullable=False),
     Column("head_commit", String, nullable=False),
     Column("published_branch", String),
+    Column("note", JSON),  # why it waits: {"code": ...}, as for tasks
     Column("created_at", String, nullable=False),
     Column("updated_at", String, nullable=False),
 )
@@ -407,17 +411,26 @@ class Store:
         self._migrate()
 
     def _migrate(self) -> None:
+        version_row = select(meta.c.value).where(meta.c.key == "schema_version")
+        if inspect(self.engine).has_table("meta"):
+            with self.read() as tx:  # the usual case must not wait for whoever is writing
+                if tx.scalar(version_row) == str(SCHEMA_VERSION):
+                    return
         with self.write() as tx:
             metadata.create_all(tx.connection)
-            version = tx.scalar(select(meta.c.value).where(meta.c.key == "schema_version"))
-            if version is None:
+            found = tx.scalar(version_row)
+            if found is None:
                 tx.connection.execute(insert(meta).values(key="schema_version", value=str(SCHEMA_VERSION)))
-            elif int(version) != SCHEMA_VERSION:
+                return
+            if int(found) > SCHEMA_VERSION:
                 raise NexusError(
-                    "The database has schema version {found}, this NEXUS needs {needed}. "
-                    "Use the matching NEXUS version or start with a new NEXUS_HOME.",
-                    found=version, needed=SCHEMA_VERSION,
+                    "The database has schema version {found}, this NEXUS knows versions up to {known}. "
+                    "Update NEXUS, or start with a new NEXUS_HOME.",
+                    found=found, known=SCHEMA_VERSION,
                 )  # fmt: skip
+            for version in range(int(found) + 1, SCHEMA_VERSION + 1):
+                tx.connection.execute(text(UPGRADES[version]))
+            tx.connection.execute(update(meta).where(meta.c.key == "schema_version").values(value=str(SCHEMA_VERSION)))
 
     def on_events(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Call `listener` after each commit that wrote events. Returns an unsubscribe function."""

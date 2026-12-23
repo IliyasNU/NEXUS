@@ -33,7 +33,7 @@ def overview(tx: Tx, finished_limit: int = 40) -> dict[str, Any]:
         "projects": [project(tx, p) for p in tx.find(db.projects, order=db.projects.c.name)],
         "agents": [agent(a) for a in tx.find(db.agents, order=(db.agents.c.priority.desc(), db.agents.c.id))],
         "pools": [pool(p) for p in tx.find(db.pools, order=db.pools.c.id)],
-        "objectives": [{**x, "tasks": counts.get(x["id"], {})} for x in objectives],
+        "objectives": [{**x, "tasks": counts.get(x["id"], {}), "why": messages.note(x["note"])} for x in objectives],
         "approvals": approvals(tx),
         "active_runs": active_runs(tx),
         "cursor": last_event(tx),
@@ -120,6 +120,7 @@ def objective(tx: Tx, objective_id: str) -> dict[str, Any]:
     )
     return {
         **row,
+        "why": messages.note(row["note"]),
         "project_name": tx.get(db.projects, row["project_id"])["name"],
         "tasks": tasks,
         "runs": runs,

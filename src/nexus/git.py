@@ -49,6 +49,8 @@ def git(
     data: bytes | None = None,
     env: dict[str, str] | None = None,
 ) -> str:
+    if cwd and not cwd.is_dir():  # a repository that was moved
+        raise NexusError("{path} is not a directory", path=cwd)
     result = subprocess.run(
         ["git", *SETTINGS, *args],
         cwd=cwd,

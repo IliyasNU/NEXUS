@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from conftest import run_git
 from lab import Lab
-from nexus import db, demo
-from nexus.util import Conflict, NexusError
+from nexus import db, demo, queries
+from nexus.service import record_quota
+from nexus.util import Conflict, NexusError, in_seconds
 
 
 @pytest.fixture
@@ -129,6 +133,91 @@ def test_after_a_failed_plan_somebody_else_plans(lab, user_repo):
     assert [(r["agent_id"], r["outcome"]) for r in lab.runs("plan")] == [
         ("rambler", "failed"), ("planner", "completed")
     ]  # fmt: skip
+
+
+def planned(lab: Lab, user_repo, **options) -> dict:
+    """An objective without a plan, which only the agent `planner` can break down."""
+    for name in ("alpha", "beta"):
+        lab.nexus.update_agent(name, capabilities=["work"])
+    if options:
+        lab.agent("planner", capabilities=["plan"], **options)
+    spec = demo.objective().model_dump(exclude={"tasks"})
+    return lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], spec)
+
+
+def test_the_hint_after_a_failed_planning_reaches_the_planner(lab, user_repo):
+    objective = planned(lab, user_repo, plan={"tasks": []})
+    lab.run_until(lambda: lab.approval("blocked"))
+    assert len(lab.runs("plan")) == 3
+    lab.nexus.update_agent("planner", config={"behaviour": {"stop": {"after": 0, "how": "hang"}, "delay": 60}})
+    lab.nexus.decide(lab.approval("blocked")["id"], True, "One task is enough")
+    run = lab.run_until(lambda: [r for r in lab.runs("plan") if r["state"] == "running"])[0]
+    assert "## From the user\nOne task is enough" in (Path(run["workspace"]) / ".nexus" / "BRIEF.md").read_text()
+    lab.nexus.cancel_objective(objective["id"])
+    lab.run_until(lambda: lab.runs("plan")[-1]["state"] == "finished")
+
+
+def test_a_declined_plan_is_written_again_with_the_comment(lab, user_repo):
+    plan = {"tasks": [t.model_dump(exclude={"agent"}) for t in demo.objective().tasks or []]}
+    objective = planned(lab, user_repo, plan=plan, delay=0.5)
+    lab.run_until(lambda: lab.approval("plan"))
+    lab.nexus.decide(lab.approval("plan")["id"], False, "Split off the storage")
+    assert lab.objective(objective["id"])["state"] == "planning" and lab.rows(db.tasks) == []
+    [run] = lab.run_until(lambda: [r for r in lab.runs("plan") if r["state"] == "running"])
+    brief = (Path(run["workspace"]) / ".nexus" / "BRIEF.md").read_text()
+    assert "## From the user\nSplit off the storage" in brief and '"key": "todo"' in brief
+    lab.run_until(lambda: lab.approval("plan"))  # the same keys as before are no problem
+    lab.nexus.cancel_task(lab.task("todo")["id"])
+    lab.nexus.decide(lab.approval("plan")["id"], False)
+    assert lab.objective(objective["id"])["state"] == "cancelled"  # without a comment, that is what it means
+
+
+@pytest.mark.parametrize("case", ["nobody", "quota", "paid"])
+def test_an_objective_says_why_nobody_plans_it(lab, user_repo, case):
+    if case == "nobody":
+        planned(lab, user_repo)
+    else:
+        planned(lab, user_repo, plan={}, billing="api" if case == "paid" else "none")
+    if case == "quota":
+        window = {"name": "five_hour", "used": 1.0, "resets_at": in_seconds(600)}
+        with lab.store.write() as tx:
+            record_quota(tx, "pool-planner", [window])
+    for _ in range(3):
+        lab.engine.tick()
+    with lab.store.read() as tx:
+        shown = queries.overview(tx)["objectives"][0]["why"]
+    expected = {"nobody": "роль «планирование»", "quota": "лимиты исчерпаны до", "paid": "нужно ваше разрешение"}
+    assert expected[case] in shown
+    assert [e["type"] for e in lab.events("objective.waiting")] == ["objective.waiting"]  # said once, not every tick
+    assert bool(lab.approval("spend")) == (case == "paid")
+
+
+def test_the_user_learns_why_a_result_cannot_be_delivered(lab, objective, user_repo):
+    """The repository was moved. Nothing is lost, and it goes on by itself once the repository is back."""
+    lab.run_until(lambda: lab.approval("accept"))
+    lab.nexus.decide(lab.approval("accept")["id"], True)
+    moved = user_repo.rename(user_repo.with_name("elsewhere"))
+    for _ in range(3):
+        lab.engine.tick()
+    with lab.store.read() as tx:
+        found = queries.objective(tx, objective["id"])
+    assert found["state"] == "acceptance" and "такого каталога нет" in found["why"]
+    [error] = lab.events("engine.error")
+    assert error["objective_id"] == objective["id"]
+    with pytest.raises(NexusError, match="not a directory"):
+        lab.nexus.create_objective(objective["project_id"], {"title": "Another one"})
+    moved.rename(user_repo)
+    assert lab.until_objective(objective["id"], "accepted")["note"] is None
+
+
+def test_the_branch_of_a_project_can_be_changed(lab, objective, user_repo):
+    run_git(user_repo, "branch", "-m", "main", "trunk")
+    with pytest.raises(NexusError, match="no branch main"):
+        lab.nexus.create_objective(objective["project_id"], {"title": "Another one"})
+    with pytest.raises(NexusError, match="no branch mistyped"):
+        lab.nexus.update_project(objective["project_id"], branch="mistyped")
+    assert lab.nexus.update_project(objective["project_id"], branch="trunk")["default_branch"] == "trunk"
+    assert lab.nexus.create_objective(objective["project_id"], {"title": "Another one"})["state"] == "planning"
 
 
 def test_the_user_can_help_a_blocked_task(tmp_path, database_url, user_repo):

@@ -12,8 +12,9 @@ from lab import Lab
 from nexus import db, demo
 from nexus.engine import prompts, selection
 from nexus.engine.handoff import place_check_files
-from nexus.plan import slug, validate
+from nexus.plan import load_file, slug, validate
 from nexus.service import Forbidden
+from nexus.util import NexusError
 
 
 @pytest.fixture
@@ -129,6 +130,61 @@ def test_rejected_work_goes_back_with_the_findings(lab, user_repo):
     second = lab.rows(db.handoffs)[1]["packet"]
     assert second["review_findings"][0]["text"] == "simulated finding"
     assert lab.task("one")["feedback"] == {}
+
+
+def test_check_files_in_a_directory_further_down_are_protected_too(lab, user_repo, tmp_path):
+    test = "import os, sys\nsys.exit(not os.path.exists('out.txt'))\n"
+    (tmp_path / "tests" / "acceptance").mkdir(parents=True)
+    (tmp_path / "tests" / "acceptance" / "there.py").write_text(test)
+    plan_file = tmp_path / "plan.yaml"
+    plan_file.write_text("""
+        title: Small thing
+        protected_dir: tests/acceptance
+        tasks:
+          - {key: one, title: Write a file, checks: [{id: there, run: python3 tests/acceptance/there.py}],
+             criteria: [{id: there, text: out.txt exists, check: there}]}
+    """)
+    spec = load_file(plan_file)
+    assert spec.protected_files == {"tests/acceptance/there.py": test}
+    lab.agent("cheat", recipe="files", files={"one": {"tests/acceptance/there.py": "pass\n"}})
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], spec)
+    lab.run_until(lambda: lab.approval("blocked"))
+    assert not any(v["passed"] for v in lab.rows(db.verifications))
+
+
+def test_a_check_can_be_a_script(lab, user_repo):
+    spec = plan(checks=[{"id": "there", "run": "checks/there.sh"}])
+    spec["protected_files"] = {"checks/there.sh": "#!/bin/sh\ntest -f out.txt\n"}
+    lab.agent("worker", **FILES)
+    objective = lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], spec)
+    lab.until_objective(objective["id"], "acceptance")
+    assert [v["passed"] for v in lab.rows(db.verifications)] == [True]
+
+
+@pytest.mark.parametrize("name", ["/etc", "../secrets", ".", "5", "missing", "picture"])
+def test_a_directory_of_check_files_that_cannot_be_used_is_refused(tmp_path, name):
+    (tmp_path / "picture").mkdir()
+    (tmp_path / "picture" / "logo.png").write_bytes(b"\x89PNG\xff")
+    plan_file = tmp_path / "plan.yaml"
+    plan_file.write_text(f"title: x\nprotected_dir: {name}\n")
+    with pytest.raises(NexusError, match=r"protected_dir|Cannot read"):
+        load_file(plan_file)
+
+
+def test_what_the_user_asked_for_after_a_result_is_judged_by_somebody_else(lab, user_repo):
+    """The checks passed before the user asked for a change, so they cannot tell whether it was made."""
+    lab.agent("idler", capabilities=["work"], recipe="files", files={"one": {"out.txt": "hello\n"}})
+    lab.agent("critic", capabilities=["review"], verdicts=["request_changes", "approve"])
+    spec = {**plan(), "checks": [{"id": "there", "run": "test -f out.txt"}]}
+    objective = lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], spec)
+    lab.run_until(lambda: lab.approval("accept"))
+    lab.nexus.decide(lab.approval("accept")["id"], False, "Greet the user by name")
+    wish = lab.task("change-1")
+    assert wish["review"] and wish["criteria"][0] == {"id": "change-1", "text": "Greet the user by name", "check": None}
+    lab.run_until(lambda: lab.rows(db.reviews))  # the idler has changed nothing, although every check passes
+    assert lab.rows(db.reviews)[0]["verdict"] == "request_changes"
+    lab.until_objective(objective["id"], "acceptance")
+    assert [r["reviewer"] for r in lab.rows(db.reviews)] == ["critic", "critic"]
 
 
 def test_the_author_cannot_instruct_the_reviewer(lab, user_repo):

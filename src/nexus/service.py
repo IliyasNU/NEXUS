@@ -15,7 +15,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from . import bundle, db
 from .agents.registry import ADAPTERS, adapter_for
@@ -114,11 +114,22 @@ class Nexus:
             shutil.rmtree(hub.path, ignore_errors=True)
             raise
 
-    def update_project(self, project_id: str, settings: dict[str, Any]) -> Row:
+    def update_project(self, project_id: str, settings: dict[str, Any] | None = None, branch: str | None = None) -> Row:
+        """`branch` is where new objectives start. Those that exist already keep their start."""
+        with self.store.read() as tx:
+            project = tx.get(db.projects, project_id)
+        if branch:
+            self.hub(project_id).import_source(Path(project["repo_path"]), branch)  # refuses one that is not there
         with self.store.write() as tx:
             project = tx.get(db.projects, project_id)
-            tx.update(db.projects, project_id, settings=_project_settings({**project["settings"], **settings}))
-            tx.event("project.updated", actor=HUMAN, project_id=project_id, changes=sorted(settings))
+            changes: dict[str, Any] = {"default_branch": branch} if branch else {}
+            if settings:
+                changes["settings"] = _project_settings({**project["settings"], **settings})
+            if changes:
+                tx.update(db.projects, project_id, **changes)
+                tx.event(
+                    "project.updated", actor=HUMAN, project_id=project_id, changes=sorted({*changes, *(settings or {})})
+                )
             return tx.get(db.projects, project_id)
 
     # -- agents and pools ------------------------------------------------------------------
@@ -390,8 +401,19 @@ class Nexus:
         if approve:
             activate(tx, objective, principal)
             return
-        for task in tx.find(db.tasks, db.tasks.c.objective_id == objective["id"]):
-            move_task(tx, task, "cancelled", actor=principal)
+        tasks = tx.find(db.tasks, db.tasks.c.objective_id == objective["id"])
+        if comment and approval["detail"]["planned_by"] != HUMAN:  # an agent can write another plan
+            fields = ("key", "title", "description", "paths", "criteria", "checks")
+            declined = [{k: task[k] for k in fields} for task in tasks]
+            tx.update(db.approvals, approval["id"], detail={**approval["detail"], "declined": declined})
+            ids = [task["id"] for task in tasks]
+            tx.connection.execute(delete(db.task_deps).where(db.task_deps.c.task_id.in_(ids)))
+            tx.connection.execute(delete(db.tasks).where(db.tasks.c.id.in_(ids)))
+            move_objective(tx, objective, "planning", actor=principal)
+            return
+        for task in tasks:
+            if task["state"] not in TASK_FINAL:
+                move_task(tx, task, "cancelled", actor=principal)
         move_objective(tx, objective, "cancelled", actor=principal)
 
     def _decide_review(self, tx: Tx, approval: Row, approve: bool, comment: str, principal: str) -> None:
@@ -607,13 +629,15 @@ def add_followup(tx: Tx, objective: Row, prefix: str, text: str, checks: list[di
     Its words are in the user's language, like those of the tasks the user or a planner has written.
     """
     keys = {t["key"] for t in tx.find(db.tasks, db.tasks.c.objective_id == objective["id"])}
-    number = next(n for n in range(1, 1000) if f"{prefix}-{n}" not in keys)
+    key = next(k for n in range(1, 1000) if (k := f"{prefix}-{n}") not in keys)
+    criteria = [{"id": c["id"], "text": label("followup", "criterion"), "check": c["id"]} for c in checks]
+    judged = prefix == "change" or not checks
+    if judged:  # the checks passed before the user asked for a change, so they cannot tell whether it was made
+        criteria.insert(0, {"id": key, "text": text, "check": None})
     task = tx.insert(
-        db.tasks, id=new_id("tsk"), objective_id=objective["id"], key=f"{prefix}-{number}",
-        title=label("followup", prefix), description=text,
-        state="pending", held=False, needs=[], checks=checks, paths=[], priority=0, review=not checks,
-        criteria=[{"id": c["id"], "text": label("followup", "criterion"), "check": c["id"]} for c in checks]
-        or [{"id": "request", "text": text, "check": None}],
+        db.tasks, id=new_id("tsk"), objective_id=objective["id"], key=key,
+        title=label("followup", prefix), description=text, criteria=criteria, review=judged,
+        state="pending", held=False, needs=[], checks=checks, paths=[], priority=0,
         failures=0, continuations=0, feedback={}, created_at=now(), updated_at=now(),
     )  # fmt: skip
     tx.event("task.added", **refs(tx, task=task), key=task["key"])
