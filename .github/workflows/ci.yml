@@ -119,10 +119,37 @@ jobs:
           name: dist
           path: dist
 
+  wsl:
+    name: Windows with WSL2
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      WSL_UTF8: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: dist
+          path: dist
+      - name: Install Ubuntu, with an ordinary user
+        run: |
+          wsl --version
+          wsl --install Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root --exec useradd --create-home --shell /bin/bash --groups sudo dana
+          wsl -d Ubuntu-24.04 -u root --exec sh -c 'echo dana ALL=NOPASSWD:ALL > /etc/sudoers.d/dana'
+          wsl --manage Ubuntu-24.04 --set-default-user dana
+      - run: tests/wsl.ps1
+      - name: All tests inside of WSL, with the real programs of the agents
+        run: |
+          wsl -d Ubuntu-24.04 --exec bash -lc 'curl -fsSL https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz | tar -xz --strip-components=1 -C ~/.local'
+          wsl -d Ubuntu-24.04 --exec bash -lc 'npm install -g @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.357'
+          wsl -d Ubuntu-24.04 --exec bash -lc 'git clone -q . ~/nexus && cd ~/nexus && uv sync --locked && uv run pytest tests -n 4'
+
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, tests, dashboard, package]
+    needs: [lint, tests, dashboard, package, wsl]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

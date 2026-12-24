@@ -1,0 +1,2 @@
+# Git for Windows would otherwise write scripts with line ends that Linux does not understand.
+* text=auto eol=lf
