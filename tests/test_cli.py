@@ -283,6 +283,7 @@ def test_agents_resources_and_work_done_by_hand(nexus, lab, user_repo, tmp_path)
         ("serve --port abc", "--port: нужно целое число"),
         ("autostart maybe", "on|off: «maybe» не подходит, допустимо: 'on', 'off'"),
         ("approve a b", "лишние слова: b"),
+        ("demo --agent codex", "нужны хотя бы два агента"),
     ],
 )
 def test_the_command_line_explains_itself_in_russian(nexus, command, said):

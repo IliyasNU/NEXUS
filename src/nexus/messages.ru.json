@@ -548,6 +548,7 @@
     "Option '{name}' requires an argument.": "после {name} нужно значение",
     "Got unexpected extra argument(s) ({names})": "лишние слова: {names}",
     "Invalid value for '{name}': {why}": "{name}: {why}",
+    "Invalid value: {why}": "{why}",
     "Value error, {why}": "{why}",
     "'{value}' is not one of {names}.": "«{value}» не подходит, допустимо: {names}",
     "Input should be a valid integer, unable to parse string as an integer": "нужно целое число"
