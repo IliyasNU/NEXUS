@@ -166,6 +166,6 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           test -f "dist/nexus_orchestrator-$version-py3-none-any.whl"
-          awk -v wanted="## $version" '$0 ~ /^## / {on = index($0, wanted) == 1; next} on' CHANGELOG.md > notes.md
+          awk -v wanted="## $version" '/^## / {on = $0 == wanted; next} on' CHANGELOG.md > notes.md
           test -s notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "NEXUS $version" --notes-file notes.md
