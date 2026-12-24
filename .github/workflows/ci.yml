@@ -161,7 +161,8 @@ jobs:
         with:
           name: dist
           path: dist
-      # Exactly the files that were installed and used above. The notes are the section of this version.
+      # Exactly the files that were installed and used above. The notes are the section of this version. Whoever
+      # makes the tag on the page for new releases has made the release as well, and it only lacks these.
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -169,4 +170,9 @@ jobs:
           test -f "dist/nexus_orchestrator-$version-py3-none-any.whl"
           awk -v wanted="## $version" '/^## / {on = $0 == wanted; next} on' CHANGELOG.md > notes.md
           test -s notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "NEXUS $version" --notes-file notes.md
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "NEXUS $version" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "NEXUS $version" --notes-file notes.md
+          fi

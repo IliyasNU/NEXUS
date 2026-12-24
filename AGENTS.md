@@ -41,8 +41,9 @@ scripts/release.sh                        # builds what a release consists of in
 
 `scripts/setup.sh` also puts a command `nexus` into `~/.local/bin` that runs this clone from everywhere.
 `tests/wsl.ps1` tries NEXUS on a real Windows with WSL2. It is for CI only, because it shuts WSL down.
-A release: raise `__version__`, add its section to [CHANGELOG.md](CHANGELOG.md), push, wait for CI, then push
-the tag `v1.2.3`. CI builds, installs and tries the package and publishes exactly those files.
+A release: raise `__version__`, add its section to [CHANGELOG.md](CHANGELOG.md), push, wait for CI, then make
+the tag `v1.2.3`, with git or on the page for new releases. CI builds, installs and tries the package and publishes
+exactly those files, some ten minutes later.
 
 `uv run python web/e2e/stage.py DIRECTORY PORT` serves a NEXUS with simulated agents in many states, to look at
 the pages. The first browser test needs `npx playwright install chromium`.
