@@ -271,6 +271,54 @@ def test_agents_resources_and_work_done_by_hand(nexus, lab, user_repo, tmp_path)
     assert lab.rows(db.agents)[0]["enabled"]
 
 
+@pytest.mark.parametrize(
+    ("command", "said"),
+    [
+        ("bogus", "нет команды «bogus»"),
+        ("statu", "нет команды «statu». Возможно, 'status'"),
+        ("events --folow", "нет параметра --folow. Похожие: --follow"),
+        ("submit", "не указано: PROJECT"),
+        ("manual submit x", "не указан параметр --message"),
+        ("serve --port", "после --port нужно значение"),
+        ("serve --port abc", "--port: нужно целое число"),
+        ("autostart maybe", "on|off: «maybe» не подходит, допустимо: 'on', 'off'"),
+        ("approve a b", "лишние слова: b"),
+    ],
+)
+def test_the_command_line_explains_itself_in_russian(nexus, command, said):
+    assert f"Ошибка: {said}" in nexus(*command.split(), code=2)
+
+
+def test_what_agents_will_not_see_is_said_before(nexus, lab, user_repo, tmp_path):
+    (user_repo / "draft.py").write_text("x")
+    assert "Незакоммиченных файлов: 1" in nexus("project", "add", user_repo)
+    index = (user_repo / ".git" / "index").stat().st_mtime_ns
+    assert "Незакоммиченных файлов: 1" in nexus("submit", "user-repo", "--title", "Something")
+    assert (user_repo / ".git" / "index").stat().st_mtime_ns == index
+    run_git(user_repo, "add", "-A")
+    run_git(user_repo, "commit", "-qm", "draft")
+    assert "Незакоммиченных" not in nexus("submit", "user-repo", "--title", "Something else")
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "app.py").write_text("x")
+    for wish in ((), ("--new",)):
+        assert "git init" in nexus("project", "add", tmp_path / "code", *wish, code=1)
+
+
+def test_a_result_of_an_older_run_names_the_new_one(nexus, lab, user_repo):
+    lab.nexus.add_pool("chat", "openai", "Chat")
+    lab.nexus.add_agent("dots", "manual", "chat", capabilities=["work"])
+    checks = [{"id": "there", "run": "test -f x"}]
+    spec = {"title": "One", "tasks": [{"key": "one", "title": "One", "agent": "dots", "checks": checks}]}
+    lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], spec)
+    open_run = lambda n: lambda: len(lab.runs()) == n and lab.runs()[-1]["state"] == "running"  # noqa: E731
+    lab.run_until(open_run(1))
+    nexus("manual", "submit", lab.runs()[0]["id"], "-m", "half", "--unfinished")
+    lab.run_until(open_run(2))
+    first, second = lab.runs()
+    assert first["error"] is None and first["summary"] == "half"
+    assert second["id"] in nexus("manual", "submit", first["id"], "-m", "again", code=1)
+
+
 def test_the_drive_of_windows_fills_up_first(tmp_path, monkeypatch):
     """In WSL, Linux sees a terabyte that is a file on a drive with much less."""
     sizes = {tmp_path: 1000, tmp_path / "c": 7}

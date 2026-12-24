@@ -146,6 +146,7 @@ export function TaskGraph({ objective, selected, onSelect }: Props) {
   }
   return (
     <div className={css.graph} style={{ height }} ref={area}>
+      {!whole && <p className={`hint ${css.partial}`}>{t.graph.partial}</p>}
       <ReactFlow
         nodes={nodes.map((n) => ({ ...n, selected: n.id === selected, data: { ...n.data, onSelect } }))}
         edges={edges}

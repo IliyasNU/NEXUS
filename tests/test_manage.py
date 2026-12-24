@@ -172,3 +172,52 @@ def test_a_removed_project_leaves_nothing_but_the_repository(lab, user_repo, tmp
     assert len(list(lab.config.runs.iterdir())) == left["runs"]
     assert "nexus/write-two" in run_git(user_repo, "branch")
     assert [p["name"] for p in lab.rows(db.projects)] == ["kept"]
+
+
+def test_an_objective_in_which_nothing_can_happen_says_so(lab, user_repo):
+    writer(lab, "only", "one")
+    project = lab.nexus.add_project(user_repo)
+    lab.nexus.update_agent("only", enabled=False)
+    checks = [{"id": "there", "run": "test -f one.txt && test -f two.txt"}]
+    spec = {"title": "O", "tasks": [{"key": "one", "title": "One", "checks": checks}]}
+    objective = lab.nexus.create_objective(project["id"], spec)
+
+    def shown() -> dict:
+        with lab.store.read() as tx:
+            [row] = queries.overview(tx)["objectives"]
+            alone = queries.objective(tx, row["id"])
+            assert (alone["why"], alone["waits"]) == (row["why"], row["waits"])
+            return row
+
+    lab.run_until(lambda: lab.task("one")["note"])
+    assert shown()["waits"] and shown()["why"] == "one: нет подходящего агента"
+    lab.nexus.update_agent("only", enabled=True)
+    lab.run_until(lambda: lab.task("one")["state"] == "running")
+    assert not shown()["waits"] and shown()["why"] == ""
+    request = lab.run_until(lambda: lab.approval("blocked"))
+    assert shown()["waits"] and shown()["why"] == "one: три запуска подряд ничего не изменили"
+    with lab.store.read() as tx:
+        [help_wanted] = queries.approvals(tx)
+    assert [x["run"] for x in help_wanted["failing"]] == ["test -f one.txt && test -f two.txt"]
+    lab.nexus.decide(request["id"], False)
+    assert not shown()["waits"]
+    assert lab.objective(objective["id"])["state"] == "active"
+
+
+def test_what_the_user_has_approved_counts_as_met(lab, user_repo):
+    writer(lab, "only", "one")
+    criteria = [{"id": "there", "text": "It is there", "check": "there"}, {"id": "nice", "text": "It reads well"}]
+    task = {"key": "one", "title": "One", "checks": [{"id": "there", "run": "test -f one.txt"}], "criteria": criteria}
+    objective = lab.nexus.create_objective(lab.nexus.add_project(user_repo)["id"], {"title": "O", "tasks": [task]})
+    request = lab.run_until(lambda: lab.approval("review"))
+
+    def statuses() -> list[str]:
+        with lab.store.read() as tx:
+            return [c["status"] for c in queries.objective(tx, objective["id"])["tasks"][0]["criteria"]]
+
+    with lab.store.read() as tx:
+        assert queries.approvals(tx)[0]["judge"] == ["It reads well"]  # the other one has a command
+    assert statuses() == ["passed", "unverified"]
+    lab.nexus.decide(request["id"], True, "Fine")
+    lab.until_objective(objective["id"], "acceptance")
+    assert statuses() == ["passed", "passed"]

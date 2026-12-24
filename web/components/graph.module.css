@@ -3,6 +3,16 @@
   border-block: 1px solid var(--line);
 }
 
+.partial {
+  position: absolute;
+  bottom: 8px;
+  left: 0;
+  z-index: 5;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--page);
+}
+
 .graph :global(.react-flow) {
   background: transparent;
 }

@@ -120,6 +120,10 @@ def test_a_drill_hands_over_like_a_real_limit(lab, objective):
     assert [r["outcome"] for r in lab.runs()] == ["quota_exhausted", "completed"]
     with lab.store.read() as tx:
         assert tx.get(db.pools, "pool-alpha")["reset_source"] == "simulated"
+        texts = [e["text"] for e in queries.events(tx, limit=1000)]
+        small = {e["type"] for e in queries.events(tx, limit=1000)} - {e["type"] for e in queries.events(tx, main=True)}
+    assert "Окончено: работа, alpha — исчерпан лимит: учебный обрыв, лимит не израсходован" in texts
+    assert {"checkpoint.created", "task.state"} <= small and "handoff.created" not in small
 
 
 def test_declined_result_comes_back_with_the_wish(lab, objective):
