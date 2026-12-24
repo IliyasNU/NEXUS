@@ -28,6 +28,9 @@ dashboard had to be built with Node.js, and the libraries were whatever was newe
 
 ## Evidence
 
-The installer, the update, the background and systemd run in CI on every push. The PowerShell commands were
-parsed and executed by PowerShell 7.7 on Linux, with stand-ins for what only Windows has. Nobody has run them on
-Windows yet.
+CI runs the installer, the update, the background and systemd on every push, and on a real Windows with WSL2
+[tests/wsl.ps1](../../tests/wsl.ps1): installed, started, left alone for longer than Windows waits, opened in
+the browser of Windows, started with Windows, removed. It also shows that the hidden process is needed: without
+it, Windows ends WSL although something still runs in it. Then the whole test suite runs inside of WSL. The
+machines of GitHub have Windows Server 2025, build 26100 like Windows 11 24H2. Windows 11 itself has not been
+tried.

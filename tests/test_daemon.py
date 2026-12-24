@@ -154,7 +154,7 @@ if command.startswith("Start-Process") and "wsl.exe" in command:
     assert "-WindowStyle Hidden wsl.exe -ArgumentList '-d Ubuntu-24.04 -u " in ran
     assert opened.startswith("Start-Process 'http://localhost:") and "#token=" in opened
     background("stop")
-    background("autostart on", **env)
+    assert "свёрнутое окно" in background("autostart on", **env)
     background("autostart off", **env)
     added, removed = calls.read_text().splitlines()[2:]
     assert "$link.Arguments = '-d Ubuntu-24.04 -u " in added and "Remove-Item" in removed

@@ -220,6 +220,10 @@ def autostart(wanted: Annotated[Switch, typer.Argument(metavar="on|off")]) -> No
     """Запускать NEXUS при входе в систему: `on` включает, `off` выключает."""
     background.autostart(nexus().config, wanted is Switch.on)
     console.print("NEXUS будет запускаться сам." if wanted is Switch.on else "NEXUS больше не запускается сам.")
+    if wanted is Switch.on and background.on_wsl():
+        console.print(
+            "После входа в Windows на панели задач будет свёрнутое окно. Не закрывайте его: в нём работает NEXUS."
+        )
 
 
 @app.command(name="open", rich_help_panel=RUN)

@@ -18,7 +18,7 @@ and what is not in [PROJECT_STATE.md](PROJECT_STATE.md).
    `--agent antigravity` with one of them. Keep the files in `docs/evidence/` and raise the marks in
    [providers.md](docs/providers.md) and the [README](README.md). Expect to fix parsers: the Codex and
    Antigravity adapters have only seen scripted answers or none at all. On that occasion look at
-   `nexus start`, `open` and `autostart` under Windows as well
+   `nexus start`, `open` and `autostart` under Windows 11 as well. CI knows only Windows Server
    ([ADR 0009](docs/adr/0009-one-package-one-installer.md)).
 2. The list under "Next" in the [ROADMAP](ROADMAP.md).
 

@@ -82,7 +82,7 @@ newer for the dashboard.
 | Large repositories: 60,000 files, 440 MB of history | Verified, with simulated agents | [ADR 0004](docs/adr/0004-git-hub-and-disposable-workspaces.md) |
 | Hours of work with agents that fail and a daemon that is killed | Verified, with simulated agents | [soak.py](tests/soak.py), [PROJECT_STATE.md](PROJECT_STATE.md) |
 | Installation, update and background operation on Ubuntu 24.04 | Verified in CI, also with systemd | [ci.yml](.github/workflows/ci.yml) |
-| The same in WSL2 | Written from Microsoft's documentation. The commands for PowerShell ran in a real one, but not on Windows | [test_daemon.py](tests/test_daemon.py), [ADR 0009](docs/adr/0009-one-package-one-installer.md) |
+| The same in WSL2: it outlives the last window, opens in the browser of Windows, starts with Windows, works on projects of drive C | Verified in CI on Windows Server 2025, build 26100 like Windows 11 24H2. Windows 11 itself has not been tried | [wsl.ps1](tests/wsl.ps1), [test_windows.py](tests/test_windows.py) |
 | SQLite, and PostgreSQL as an option | Verified: the whole suite runs on both | [ci.yml](.github/workflows/ci.yml) |
 | HTTP API | Verified | [test_api.py](tests/test_api.py) |
 | MCP server for agents that fetch their work | Verified; Claude Code as the client is contract-tested | [test_mcp.py](tests/test_mcp.py), [test_contracts.py](tests/test_contracts.py) |

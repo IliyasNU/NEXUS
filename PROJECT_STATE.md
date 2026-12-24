@@ -17,15 +17,16 @@ As of 2026-12-24. The state of every single feature is in the
 | M5 API and MCP | done | [test_api.py](tests/test_api.py), [test_mcp.py](tests/test_mcp.py) |
 | M6 Dashboard | done | [dashboard.spec.ts](web/e2e/dashboard.spec.ts) clicks through it in Chromium |
 | M7 Hardening | done | [test_isolation.py](tests/test_isolation.py). Reviewers who had not written the code went through the core, then through the command line, the API and the dashboard, and last through the fixes that came out of it. What they found is fixed and has a test, `tests/test_review_*.py` for the core and the rest next to what it concerns, or it is named as a limit in [ADR 0005](docs/adr/0005-separation-of-duties.md) |
-| M8 A product, not a repository | done on Ubuntu, **open in WSL2** | [test_daemon.py](tests/test_daemon.py), [test_manage.py](tests/test_manage.py), the jobs `package` and `dashboard` of [ci.yml](.github/workflows/ci.yml), and the measurements below |
+| M8 A product, not a repository | done | [test_daemon.py](tests/test_daemon.py), [test_manage.py](tests/test_manage.py), the jobs `package`, `wsl` and `dashboard` of [ci.yml](.github/workflows/ci.yml), and the measurements below |
 
-CI runs all of this on every push: the suite on SQLite and on PostgreSQL, with the sandbox and the real
-`codex` and `claude` programs, and the dashboard in a browser.
+CI runs all of this on every push: the suite on SQLite, on PostgreSQL and inside of WSL2 on Windows, with the
+sandbox and the real `codex` and `claude` programs, and the dashboard in a browser.
 
 ## Not checked by anybody yet
 
 - **Two real providers in one run.** The machine this was built on is signed in to Claude Code only.
-- **WSL2 itself.** Everything ran on Ubuntu 24.04, on a cloud machine and on GitHub's runners.
+- **Windows 11.** CI uses Windows Server 2025, build 26100 like Windows 11 24H2. A laptop with its firewall,
+  its virus scanner and other distributions next to Ubuntu has not been seen.
 - **Antigravity.** The adapter follows the vendor's documentation and has never met the program.
 - **ChatGPT dots and Claude Duet.** The exchange of files is tested, a real round trip is not.
 - **Long runs.** The longest real run took minutes. Hours with real agents, a laptop that sleeps, and
