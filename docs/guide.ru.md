@@ -5,7 +5,8 @@
 
 ## 1. Установка и запуск
 
-Нужна Ubuntu 24.04, обычная или внутри Windows (WSL2). В её терминале выполните:
+Нужна Ubuntu 24.04, обычная или внутри Windows (WSL2). В Windows её ставит команда `wsl --install Ubuntu-24.04`
+в PowerShell. В терминале Ubuntu выполните:
 
 ```bash
 curl -fsSL https://github.com/IliyasNU/NEXUS/releases/latest/download/setup.sh | bash
