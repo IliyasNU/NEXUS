@@ -214,7 +214,6 @@ class Soak:
             for step in (self.supply, self.decide, self.interfere, self.upset_an_agent):
                 with contextlib.suppress(NexusError):  # it changed at the same moment, and the user would be told
                     step()
-                    pass  # it changed at the same moment, which the user would be told
             if time.monotonic() > death:
                 self.stop(chance.choice((signal.SIGKILL, signal.SIGTERM)))
                 self.start()
