@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -31,11 +32,15 @@ POLL = 0.1
 
 def write_json(path: Path, value: Any) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(value, handle)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(value, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        os.unlink(tmp)
+        raise
 
 
 def marked_processes(run_id: str) -> list[int]:
@@ -142,7 +147,13 @@ class Supervisor:
             result.update(reason="spawn_failed", detail=str(error))
         result["strays"] = kill_strays(self.spec["run_id"])
         result.update(started_at=self.started, finished_at=time.time())
-        write_json(self.dir / "exit.json", result)
+        while True:
+            try:
+                return write_json(self.dir / "exit.json", result)
+            except OSError as error:
+                if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                    raise
+                time.sleep(5)  # without this file, work that is done would count as lost and be done again
 
     def _on_term(self, *_: Any) -> None:
         self.terminated = True

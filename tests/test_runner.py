@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -125,6 +126,24 @@ def test_a_computer_that_has_slept_is_no_reason_to_stop(tmp_path, monkeypatch):
     result: dict = {}
     supervisor._run_one([sys.executable, "-c", "import time; time.sleep(1)"], "out", "err", result)
     assert (result["reason"], result["exit_code"]) == ("exited", 0)
+
+
+def test_a_full_disk_does_not_turn_finished_work_into_lost_work(make):
+    run, _ = make("print('done')")
+    full = """
+import errno, os, time
+from nexus.runner import shim
+attempts, write = iter("12"), os.fsync
+def fsync(file):
+    if next(attempts, None):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    write(file)
+os.fsync, time.sleep = fsync, lambda seconds: None
+shim.main()
+"""
+    subprocess.run([sys.executable, "-c", full, str(run.path)], check=True, timeout=30)
+    assert (run.result()["reason"], run.result()["exit_code"]) == ("exited", 0)
+    assert not list(run.path.glob(".exit.json*"))
 
 
 def test_setup_failure_prevents_the_main_command(make, tmp_path):
