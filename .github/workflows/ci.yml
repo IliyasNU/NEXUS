@@ -136,11 +136,12 @@ jobs:
         run: |
           wsl --version
           wsl --install Ubuntu-24.04 --no-launch
-          wsl -d Ubuntu-24.04 -u root --exec useradd --create-home --shell /bin/bash --groups sudo dana
+          wsl -d Ubuntu-24.04 -u root --exec /usr/sbin/useradd --create-home --shell /bin/bash --groups sudo dana
           wsl -d Ubuntu-24.04 -u root --exec sh -c 'echo dana ALL=NOPASSWD:ALL > /etc/sudoers.d/dana'
           wsl --manage Ubuntu-24.04 --set-default-user dana
       - run: tests/wsl.ps1
       - name: All tests inside of WSL, with the real programs of the agents
+        if: ${{ !cancelled() }}
         run: |
           wsl -d Ubuntu-24.04 --exec bash -lc 'curl -fsSL https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz | tar -xz --strip-components=1 -C ~/.local'
           wsl -d Ubuntu-24.04 --exec bash -lc 'npm install -g @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.357'
