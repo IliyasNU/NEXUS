@@ -398,7 +398,9 @@
     "NEXUS is not running. The user has to start it with `nexus start`": "NEXUS не запущен. Запустите его командой `nexus start`",
     "NEXUS did not start: {why}": "NEXUS не запустился: {why}",
     "NEXUS runs in another terminal. Stop it there with Ctrl+C": "NEXUS работает в другом терминале. Остановите его там клавишами Ctrl+C",
-    "NEXUS is still finishing its last step. Try again in a moment": "NEXUS ещё заканчивает последний шаг. Повторите через несколько секунд"
+    "NEXUS is still finishing its last step. Try again in a moment": "NEXUS ещё заканчивает последний шаг. Повторите через несколько секунд",
+    "Windows did not allow it": "Windows не дал изменить автозапуск. Попробуйте добавить ярлык сами: это описано в руководстве",
+    "systemd did not allow it: {why}": "systemd не дал изменить автозапуск: {why}"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",

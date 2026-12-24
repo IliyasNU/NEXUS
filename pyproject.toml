@@ -1,6 +1,6 @@
 [project]
 name = "nexus-orchestrator"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Local-first orchestrator that lets independent AI coding agents continue each other's work"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -13,23 +13,26 @@ dependencies = [
   "fastapi>=0.115",
   "uvicorn>=0.34",
   "mcp>=2.4,<3",
+  "psycopg[binary]>=3.2",
 ]
-
-[project.optional-dependencies]
-postgres = ["psycopg[binary]>=3.2"]
 
 [project.scripts]
 nexus = "nexus.cli:app"
 
 [dependency-groups]
-dev = ["pytest>=8.3", "pytest-xdist>=3.6", "httpx>=0.28", "ruff>=0.9", "mypy>=1.14", "types-pyyaml", "psycopg[binary]>=3.2"]
+dev = ["pytest>=8.3", "pytest-xdist>=3.6", "httpx>=0.28", "ruff>=0.9", "mypy>=1.14", "types-pyyaml"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/nexus/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/nexus"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

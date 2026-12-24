@@ -1,4 +1,4 @@
-"""NEXUS without a terminal: what `nexus start`, `nexus stop` and `nexus open` do.
+"""NEXUS without a terminal: what `nexus start`, `stop`, `open` and `autostart` do.
 
 WSL needs its own way. Windows ends a distribution a few seconds after the last program that was started from
 Windows has gone, whatever is still running inside, services included. So there `nexus serve` runs under a hidden
@@ -79,11 +79,46 @@ def launcher(config: Config) -> Path:
     names = [n for n in os.environ if n in SAFE_ENV or n.startswith(("NEXUS_", "LC_"))]
     kept = {n: os.environ[n] for n in sorted(names) if not n.startswith("WSL_")}  # those belong to one window
     lines = [f"export {name}={shlex.quote(value)}" for name, value in {**kept, "NEXUS_HOME": str(config.home)}.items()]
-    command = f"{shlex.join([sys.executable, '-m', 'nexus', 'serve'])} >>{shlex.quote(str(log_file(config)))} 2>&1"
+    command = shlex.join([sys.executable, "-m", "nexus", "serve", "--quiet"])
     path = config.home / "serve.sh"
-    text = ["#!/bin/sh", "# Written by `nexus start`, each time anew.", *lines, f"exec {command}"]
+    ending = f"exec {command} >>{shlex.quote(str(log_file(config)))} 2>&1"
+    text = ["#!/bin/sh", "# Written by `nexus start`, each time anew.", *lines, ending]
     write_atomic(path, "\n".join(text) + "\n", 0o700)
     return path
+
+
+def autostart(config: Config, on: bool) -> None:
+    """Start NEXUS whenever the user signs in: to Windows if this is WSL, otherwise to Linux."""
+    script = launcher(config)
+    if on_wsl():
+        link = "([Environment]::GetFolderPath('Startup') + '\\NEXUS.lnk')"
+        steps = [f"Remove-Item {link} -ErrorAction Ignore"]
+        if on:
+            steps = [
+                f"$link = (New-Object -ComObject WScript.Shell).CreateShortcut({link})",
+                "$link.TargetPath = $env:SystemRoot + '\\System32\\wsl.exe'",
+                f"$link.Arguments = {_quoted(' '.join(_under_wsl(script)))}",
+                "$link.WindowStyle = 7",  # minimised
+                "$link.Save()",
+            ]
+        if not _powershell("; ".join(["$ErrorActionPreference = 'Stop'", *steps])):
+            raise NexusError("Windows did not allow it")
+        return
+    unit = Path.home() / ".config" / "systemd" / "user" / "nexus.service"
+    if on:
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        # The processes of the agents belong to the service. They have to survive when NEXUS alone is stopped.
+        service = ["[Service]", f'ExecStart="{script}"', "KillMode=process"]
+        unit.write_text(
+            "\n".join(["[Unit]", "Description=NEXUS", *service, "[Install]", "WantedBy=default.target", ""])
+        )
+    done = subprocess.run(
+        ["systemctl", "--user", "enable" if on else "disable", unit.name], capture_output=True, text=True, check=False
+    )
+    if not on:
+        unit.unlink(missing_ok=True)
+    if on and done.returncode:
+        raise NexusError("systemd did not allow it: {why}", why=done.stderr.strip())
 
 
 def on_wsl() -> bool:
@@ -91,9 +126,15 @@ def on_wsl() -> bool:
 
 
 def _from_windows(script: Path) -> bool:
+    return _powershell(
+        f"Start-Process -WindowStyle Hidden wsl.exe -ArgumentList {_quoted(' '.join(_under_wsl(script)))}"
+    )
+
+
+def _under_wsl(script: Path) -> list[str]:
+    """What `wsl.exe` has to be told to run the script, in the quotes of the Windows command line."""
     command = ["-d", os.environ["WSL_DISTRO_NAME"], "-u", getpass.getuser(), "--exec", str(script)]
-    given = ",".join(_quoted(f'"{part}"' if " " in part else part) for part in command)
-    return _powershell(f"Start-Process -WindowStyle Hidden wsl.exe -ArgumentList {given}")
+    return [f'"{part}"' if " " in part else part for part in command]
 
 
 def _powershell(command: str) -> bool:

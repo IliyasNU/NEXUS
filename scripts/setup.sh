@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Prepares a fresh clone of NEXUS on Ubuntu 24.04, also inside WSL2.
-# Safe to run again: what is already there is left alone. Asks before every use of sudo and before
-# every download that is not a package of the project.
+# Устанавливает NEXUS в Ubuntu 24.04, в том числе внутри WSL2. Повторный запуск обновляет его.
 #
-#   scripts/setup.sh          ask before each change to the system
-#   scripts/setup.sh --yes    answer every question with yes
+#   curl -fsSL https://github.com/IliyasNU/NEXUS/releases/latest/download/setup.sh | bash
+#       последний выпуск: команда nexus и готовый интерфейс
+#   scripts/setup.sh
+#       из клона репозитория: команда nexus работает прямо с этими файлами, интерфейс собирает Node.js
+#   … --yes
+#       ответить «да» на все вопросы
+#
+# То, что уже есть, скрипт не трогает. Перед каждым sudo и перед загрузкой uv он спрашивает.
+#
+# For developers: the texts are Russian because the user of NEXUS reads them (AGENTS.md).
 set -euo pipefail
 
+REPOSITORY=https://github.com/IliyasNU/NEXUS
 UV_INSTALLER=https://github.com/astral-sh/uv/releases/latest/download/uv-installer.sh
 APPARMOR_PROFILE=/etc/apparmor.d/nexus-bwrap
-
-yes=
-case "${1:-}" in
-  "") ;;
-  -y | --yes) yes=1 ;;
-  *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
-esac
 
 ok() { printf '✓ %s\n' "$*"; }
 warn() { printf '! %s\n' "$*"; }
@@ -24,51 +24,54 @@ fail() { printf '✗ %s\n' "$*" >&2; exit 1; }
 ask() {
   [ -n "$yes" ] && return 0
   local answer=
-  read -r -p "  $1 [y/N] " answer || echo # end of input counts as no
-  [[ $answer == [yY]* ]]
+  # The script itself may come through standard input. Without a terminal the answer is no.
+  { read -r -p "  $1 [y/N] " answer </dev/tty; } 2>/dev/null || echo
+  [[ $answer == [yYдД]* ]]
 }
 
 as_root() {
   if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+at_least() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
 
-# -- the machine ---------------------------------------------------------------------------------
+check_machine() {
+  [ "$(uname -s)" = Linux ] || fail "NEXUS работает в Linux. В Windows запустите этот скрипт внутри WSL2."
+  local kernel distribution
+  kernel=$(uname -r)
+  case "$kernel" in
+    *[Mm]icrosoft*)
+      [[ $kernel == *WSL2* || $kernel == *microsoft-standard* ]] ||
+        fail "Это WSL 1. Выполните в PowerShell: wsl --set-version <дистрибутив> 2"
+      ok "WSL2"
+      ;;
+  esac
+  # shellcheck source=/dev/null
+  distribution=$(. /etc/os-release && echo "${ID:-unknown} ${VERSION_ID:-}")
+  if [ "$distribution" = "ubuntu 24.04" ]; then ok "Ubuntu 24.04"; else warn "Проверено на Ubuntu 24.04, а здесь $distribution"; fi
+  case "${clone:-$HOME}" in
+    /mnt/[a-z]/*) warn "Каталог на диске Windows: это медленно. Лучше склонируйте NEXUS в домашний каталог Linux." ;;
+  esac
+}
 
-[ "$(uname -s)" = Linux ] || fail "NEXUS needs Linux. On Windows, run this inside WSL2."
-kernel=$(uname -r)
-case "$kernel" in
-  *[Mm]icrosoft*)
-    [[ $kernel == *WSL2* || $kernel == *microsoft-standard* ]] || fail "This is WSL 1. In PowerShell: wsl --set-version <distribution> 2"
-    ok "WSL2"
-    ;;
-esac
-# shellcheck source=/dev/null
-distribution=$(. /etc/os-release && echo "${ID:-unknown} ${VERSION_ID:-}")
-if [ "$distribution" = "ubuntu 24.04" ]; then ok "Ubuntu 24.04"; else warn "Made for Ubuntu 24.04, this is $distribution"; fi
-case "$PWD" in
-  /mnt/[a-z]/*) warn "This clone is on a Windows disk, which is slow. Better: clone it into your Linux home directory." ;;
-esac
-
-# -- system packages -----------------------------------------------------------------------------
-
-missing=()
-command -v git >/dev/null || missing+=(git)
-command -v curl >/dev/null || missing+=(curl ca-certificates)
-command -v bwrap >/dev/null || missing+=(bubblewrap)
-if [ ${#missing[@]} -gt 0 ]; then
-  warn "Missing packages: ${missing[*]}"
-  command -v apt-get >/dev/null || fail "Install them with the package manager of your system, then run this again."
-  if ask "Run: sudo apt-get install ${missing[*]} ?"; then
-    as_root apt-get update -q
-    as_root apt-get install -y -q "${missing[@]}"
+install_packages() {
+  local missing=() version
+  command -v git >/dev/null || missing+=(git)
+  command -v curl >/dev/null || missing+=(curl ca-certificates)
+  command -v bwrap >/dev/null || missing+=(bubblewrap)
+  if [ ${#missing[@]} -gt 0 ]; then
+    warn "Не хватает пакетов: ${missing[*]}"
+    command -v apt-get >/dev/null || fail "Установите их средствами вашей системы и запустите скрипт снова."
+    if ask "Выполнить: sudo apt-get install ${missing[*]} ?"; then
+      as_root apt-get update -q
+      as_root apt-get install -y -q "${missing[@]}"
+    fi
   fi
-fi
-command -v git >/dev/null || fail "NEXUS does not work without git."
-version=$(git version | awk '{print $3}')
-[ "$(printf '2.38\n%s\n' "$version" | sort -V | head -n 1)" = 2.38 ] || fail "git $version is too old, 2.38 is needed."
-ok "git $version"
+  command -v git >/dev/null || fail "Без git NEXUS не работает."
+  version=$(git version | awk '{print $3}')
+  at_least 2.38 "$version" || fail "git $version слишком старый, нужен 2.38 или новее."
+  ok "git $version"
+}
 
 # The same test as in src/nexus/isolation.py.
 sandbox=(bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid)
@@ -76,18 +79,19 @@ sandbox_works() { "${sandbox[@]}" true 2>/dev/null; }
 # Codex puts every command into a sandbox of its own, also when it already runs inside ours.
 nesting_works() { "${sandbox[@]}" bwrap --ro-bind / / --dev /dev --unshare-user --unshare-pid --unshare-net true 2>/dev/null; }
 
-# Ubuntu 24.04 forbids unprivileged user namespaces, which bubblewrap needs, unless an AppArmor profile
-# allows them. The one in Ubuntu's package apparmor-profiles is not enough: it blocks the nested sandbox,
-# and Codex then changes nothing. WSL2 normally has no such restriction.
-if command -v bwrap >/dev/null && ! sandbox_works &&
-  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] && [ ! -e "$APPARMOR_PROFILE" ]; then
-  warn "bubblewrap is installed, but AppArmor blocks it."
-  echo "  A profile in $APPARMOR_PROFILE can allow it. The price: every program on this machine can then"
-  echo "  use bubblewrap to create user namespaces, which Ubuntu 24.04 restricts to make kernel bugs harder"
-  echo "  to exploit. Without the profile, agents run without isolation. To undo it later, delete the file"
-  echo "  and restart."
-  if ask "Use sudo to add this profile?"; then
-    as_root tee "$APPARMOR_PROFILE" >/dev/null <<'PROFILE'
+prepare_sandbox() {
+  # Ubuntu 24.04 forbids unprivileged user namespaces, which bubblewrap needs, unless an AppArmor profile
+  # allows them. The one in Ubuntu's package apparmor-profiles is not enough: it blocks the nested sandbox,
+  # and Codex then changes nothing. WSL2 normally has no such restriction.
+  if command -v bwrap >/dev/null && ! sandbox_works &&
+    [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] && [ ! -e "$APPARMOR_PROFILE" ]; then
+    warn "bubblewrap установлен, но его блокирует AppArmor."
+    echo "  Это исправит профиль $APPARMOR_PROFILE. Цена: любая программа на этом компьютере сможет"
+    echo "  создавать через bubblewrap пространства имён, а Ubuntu 24.04 запрещает их, чтобы труднее было"
+    echo "  использовать ошибки ядра. Без профиля агенты работают без изоляции. Чтобы вернуть всё назад,"
+    echo "  удалите файл и перезагрузите компьютер."
+    if ask "Добавить профиль через sudo?"; then
+      as_root tee "$APPARMOR_PROFILE" >/dev/null <<'PROFILE'
 # Added by scripts/setup.sh of NEXUS: lets bubblewrap create user namespaces.
 abi <abi/4.0>,
 include <tunables/global>
@@ -96,55 +100,102 @@ profile nexus-bwrap /usr/bin/bwrap flags=(unconfined) {
   userns,
 }
 PROFILE
-    as_root apparmor_parser -r "$APPARMOR_PROFILE"
+      as_root apparmor_parser -r "$APPARMOR_PROFILE"
+    fi
   fi
-fi
 
-if ! command -v bwrap >/dev/null; then
-  warn "No sandbox: NEXUS works, but agents run without isolation (docs/adr/0005-separation-of-duties.md)."
-elif ! sandbox_works; then
-  warn "bubblewrap does not work here: NEXUS runs, but agents are not isolated. Details: uv run nexus doctor"
-elif ! nesting_works; then
-  warn "bubblewrap works, but not inside itself, so Codex cannot run commands in it. If you use Codex, put"
-  warn "isolation = \"none\" into ~/.nexus/nexus.toml. Agents can then read the NEXUS home."
-else
-  ok "bubblewrap works"
-fi
+  if ! command -v bwrap >/dev/null; then
+    warn "Изоляции нет: NEXUS работает, но агенты могут прочитать и изменить всё, что доступно вам."
+  elif ! sandbox_works; then
+    warn "bubblewrap здесь не работает: NEXUS запустится, но агенты не будут изолированы. Подробности: nexus doctor"
+  elif ! nesting_works; then
+    warn "bubblewrap работает, но не внутри самого себя, поэтому Codex не сможет выполнять в нём команды. Если вы"
+    warn "пользуетесь Codex, запишите isolation = \"none\" в ~/.nexus/nexus.toml. Изоляции тогда не будет."
+  else
+    ok "Изоляция агентов (bubblewrap)"
+  fi
+}
 
-# -- NEXUS ---------------------------------------------------------------------------------------
+install_uv() {
+  PATH="$HOME/.local/bin:$PATH" # where uv and nexus go; an older shell may not know it yet
+  if ! command -v uv >/dev/null; then
+    warn "Не хватает uv: он ставит Python и зависимости"
+    ask "Скачать uv с его страницы на GitHub в ~/.local/bin? sudo не нужен." || fail "Без uv установить NEXUS нельзя."
+    command -v curl >/dev/null || fail "Чтобы скачать uv, нужен curl."
+    installer=$(mktemp)
+    curl --proto '=https' -sSfL "$UV_INSTALLER" -o "$installer"
+    sh "$installer"
+  fi
+  ok "$(uv --version)"
+}
 
-new_uv=
-if ! command -v uv >/dev/null && [ -x "$HOME/.local/bin/uv" ]; then
-  PATH="$HOME/.local/bin:$PATH" # installed earlier, but this shell does not know it yet
-  new_uv=1
-fi
-if ! command -v uv >/dev/null; then
-  warn "Missing: uv, which installs Python and the dependencies"
-  ask "Download uv from its GitHub releases into ~/.local/bin? No sudo." || fail "NEXUS cannot be installed without uv."
-  command -v curl >/dev/null || fail "curl is needed to download uv."
-  installer=$(mktemp)
-  trap 'rm -f "$installer"' EXIT
-  curl --proto '=https' -sSfL "$UV_INSTALLER" -o "$installer"
-  sh "$installer"
-  PATH="$HOME/.local/bin:$PATH"
-  new_uv=1
-fi
-ok "$(uv --version)"
-uv sync
-ok "NEXUS $(uv run --no-sync nexus version)"
+install_clone() {
+  (cd "$clone" && uv sync)
+  local node
+  node=$(node --version 2>/dev/null || echo "нет") # Ubuntu's own package is too old
+  if command -v npm >/dev/null && at_least v22 "$node"; then
+    (cd "$clone/web" && npm ci && npm run build)
+    ok "Интерфейс собран"
+  else
+    warn "Интерфейс не собран: для этого нужен Node.js 22 или новее, а здесь: $node. Команды работают и без него."
+    warn "Установите текущую LTS-версию (https://nodejs.org) и запустите скрипт снова. В готовом выпуске Node.js не нужен."
+  fi
+  constraints=$(mktemp)
+  (cd "$clone" && uv export --quiet --frozen --no-dev --no-emit-project --no-hashes -o "$constraints" >/dev/null)
+  uv tool install --quiet --force --constraints "$constraints" --editable "$clone"
+}
 
-# -- dashboard -----------------------------------------------------------------------------------
+install_release() {
+  local files=${NEXUS_RELEASE_FILES:-} version # a directory or an address, for tests of a release that is not out yet
+  if [ -z "$files" ]; then
+    version=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$REPOSITORY/releases/latest") || fail "GitHub недоступен."
+    files="$REPOSITORY/releases/download/${version##*/}"
+  fi
+  constraints=$(mktemp)
+  fetch "$files/constraints.txt" "$constraints" || fail "Готовых выпусков пока нет. Склонируйте репозиторий и запустите scripts/setup.sh."
+  # The first line names the package. The rest are the versions of the libraries this release was tested with.
+  uv tool install --quiet --force --constraints "$constraints" "$files/$(head -n 1 "$constraints" | cut -c3-)"
+}
 
-node_version=$(node --version 2>/dev/null || echo none) # Ubuntu's own package is too old
-if ! command -v npm >/dev/null || [ "$(printf 'v22\n%s\n' "$node_version" | sort -V | head -n 1)" != v22 ]; then
-  warn "The dashboard was not built: it needs Node.js 22 or newer, this machine has: $node_version."
-  warn "Install a current LTS version (https://nodejs.org), then run this again. The command line works without it."
-else
-  (cd web && npm ci && npm run build)
-  ok "Dashboard built"
-fi
+fetch() {
+  case "$1" in
+    https://*) curl --proto '=https' -fsSL "$1" -o "$2" ;;
+    *) cp "$1" "$2" ;;
+  esac
+}
 
-echo
-[ -z "$new_uv" ] || echo "uv is new here: open a new terminal first, or run  export PATH=\"\$HOME/.local/bin:\$PATH\""
-echo "Next:  uv run nexus demo      (simulated agents, about 10 seconds, costs nothing)"
-echo "       uv run nexus doctor    (what is ready on this machine)"
+main() {
+  yes='' clone='' installed='' installer='' constraints=''
+  trap 'rm -f "$installer" "$constraints"' EXIT
+  case "${1:-}" in
+    "") ;;
+    -y | --yes) yes=1 ;;
+    *) fail "Есть только параметр --yes: ответить «да» на все вопросы." ;;
+  esac
+  local here=${BASH_SOURCE[0]:-} known=
+  if [ -n "$here" ] && [ -f "$(dirname "$here")/../src/nexus/cli.py" ]; then
+    clone=$(cd "$(dirname "$here")/.." && pwd)
+  fi
+
+  check_machine
+  install_packages
+  prepare_sandbox
+  command -v nexus >/dev/null && known=1
+  install_uv
+  if [ -n "$clone" ]; then install_clone; else install_release; fi
+  installed=$(nexus --version)
+  ok "NEXUS $installed"
+
+  echo
+  if [ -z "$known" ]; then
+    uv tool update-shell --quiet || true
+    echo "Команда nexus появится в новом терминале. Дальше:"
+  else
+    echo "Если NEXUS запущен, перейдите на эту версию: nexus restart. Дальше:"
+  fi
+  echo "  nexus demo      показать главное на имитации агентов: 10 секунд, бесплатно"
+  echo "  nexus doctor    что готово на этом компьютере"
+  echo "  nexus open      запустить NEXUS и открыть интерфейс"
+}
+
+main "$@" # the last line, so that a download that broke off runs nothing

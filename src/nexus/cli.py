@@ -12,6 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -27,7 +28,7 @@ from .engine.engine import daemon_running
 from .engine.states import OBJECTIVE_FINAL, TASK_FINAL
 from .messages import label
 from .plan import load_file, validate
-from .service import HUMAN, Nexus, present
+from .service import HUMAN, SUBSCRIPTIONS, Nexus, present
 from .util import NexusError, NotFound
 
 
@@ -47,11 +48,17 @@ class Commands(typer.core.TyperGroup):
         raise typer.Exit(1)
 
 
+class Switch(StrEnum):
+    on = "on"
+    off = "off"
+
+
 def group(text: str) -> typer.Typer:
     return typer.Typer(help=text, no_args_is_help=True)
 
 
 console, errors = Console(), Console(stderr=True)
+RUN, WORK, DECIDE, CONTROL, SETUP = "Запуск", "Цели и результаты", "Решения", "Управление", "Настройка"
 app = typer.Typer(
     help="NEXUS передаёт работу между независимыми ИИ-агентами так, чтобы ничего не терялось.",
     no_args_is_help=True, cls=Commands, pretty_exceptions_enable=False, add_completion=False,
@@ -62,7 +69,7 @@ pools = group("Ресурсы: лимиты подписок и разрешён
 memory = group("Память проекта: решения и ограничения, которые видят все агенты.")
 manual = group("Ручная передача: ChatGPT dots, Claude Duet или человек.")
 for name, sub in (("project", projects), ("agent", agents), ("pool", pools), ("memory", memory), ("manual", manual)):
-    app.add_typer(sub, name=name)
+    app.add_typer(sub, name=name, rich_help_panel=SETUP)
 
 Id = Annotated[str, typer.Argument(metavar="ID", help="Номер или его начало, например obj_1a2b")]
 Comment = Annotated[str, typer.Option("--message", "-m", help="Комментарий")]
@@ -122,13 +129,14 @@ def show(title: str, columns: Iterable[str], rows: Iterable[Iterable[Any]]) -> N
 # -- running -----------------------------------------------------------------------------------------
 
 
-@app.command()
+@app.command(rich_help_panel=RUN)
 def serve(
     port: Annotated[int | None, typer.Option(help="Порт")] = None,
     host: Annotated[
         str | None, typer.Option(help="Адрес. Менять не нужно, пока вы работаете на этом компьютере")
     ] = None,
     open_browser: Annotated[bool, typer.Option("--open", help="Открыть интерфейс в браузере")] = False,
+    quiet: Annotated[bool, typer.Option("--quiet", hidden=True)] = False,
 ) -> None:
     """Запустить NEXUS в этом терминале. Обычно удобнее `nexus start`: он работает в фоне."""
     from . import daemon
@@ -138,6 +146,8 @@ def serve(
     link = login_url(found)
 
     def ready() -> None:
+        if quiet:  # a log is no place for the key
+            return
         console.print(f"NEXUS {__version__}. Интерфейс: [link={link}]{link}[/link]", soft_wrap=True)
         console.print(
             "[dim]Ссылка содержит ключ доступа, не пересылайте её. Остановить: Ctrl+C. Агенты продолжат работу.[/dim]"
@@ -161,7 +171,7 @@ def log_to(file: Path | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, format=form, handlers=handlers)
 
 
-@app.command()
+@app.command(rich_help_panel=RUN)
 def start() -> None:
     """Запустить NEXUS в фоне. Терминал после этого можно закрыть."""
     found = nexus()
@@ -181,7 +191,7 @@ def launch(found: Nexus) -> None:
         )
 
 
-@app.command()
+@app.command(rich_help_panel=RUN)
 def stop() -> None:
     """Остановить NEXUS. Работающие агенты закончат сами, следующий запуск их подхватит."""
     found = nexus()
@@ -195,7 +205,7 @@ def stop() -> None:
         console.print(f"Ещё работают агенты: {', '.join(busy)}. NEXUS подхватит их после `nexus start`.")
 
 
-@app.command()
+@app.command(rich_help_panel=RUN)
 def restart() -> None:
     """Перезапустить NEXUS, например после обновления. Агентов это не прерывает."""
     found = nexus()
@@ -203,7 +213,14 @@ def restart() -> None:
     launch(found)
 
 
-@app.command(name="open")
+@app.command(rich_help_panel=RUN)
+def autostart(wanted: Annotated[Switch, typer.Argument(metavar="on|off")]) -> None:
+    """Запускать NEXUS при входе в систему: `on` включает, `off` выключает."""
+    background.autostart(nexus().config, wanted is Switch.on)
+    console.print("NEXUS будет запускаться сам." if wanted is Switch.on else "NEXUS больше не запускается сам.")
+
+
+@app.command(name="open", rich_help_panel=RUN)
 def open_() -> None:
     """Открыть интерфейс в браузере. Если NEXUS не запущен, сначала запустить его."""
     found = nexus()
@@ -217,7 +234,7 @@ def login_url(found: Nexus) -> str:
     return f"http://{host}:{found.config.port}/#token={found.config.token()}"  # the part after # is never sent
 
 
-@app.command()
+@app.command(rich_help_panel=RUN)
 def link() -> None:
     """Показать ссылку для входа в интерфейс."""
     print(login_url(nexus()))
@@ -231,7 +248,7 @@ def engine() -> None:
     daemon.run_engine_only(nexus())
 
 
-@app.command()
+@app.command(rich_help_panel=RUN)
 def demo(
     agent: Annotated[
         list[str] | None, typer.Option("--agent", help="Настоящие агенты, два: claude-code, codex, antigravity")
@@ -260,7 +277,7 @@ def demo(
     raise typer.Exit(0 if ok else 1)
 
 
-@app.command()
+@app.command(rich_help_panel=RUN)
 def doctor() -> None:
     """Проверить, всё ли готово к работе на этом компьютере."""
     from . import daemon
@@ -305,8 +322,11 @@ def doctor() -> None:
     else:
         line(None, "Интерфейс не собран", "scripts/setup.sh, нужен Node.js 22 или новее")
     for adapter in queries.adapters():
-        if adapter["automated"] and adapter["name"] != "mock":
-            state = adapter["probe"]["status"]
+        state = adapter["probe"]["status"]
+        # Others are supported too, but nobody misses them.
+        if adapter["name"] in SUBSCRIPTIONS or (
+            adapter["automated"] and adapter["name"] != "mock" and state == "ready"
+        ):
             hint = {"not_installed": adapter["install_hint"], "not_signed_in": adapter["login_hint"]}.get(state, "")
             detail = " · ".join(x for x in (label("probe", state), adapter["probe"]["version"], hint) if x)
             line(True if state == "ready" else None, adapter["title"], detail)
@@ -319,7 +339,7 @@ def doctor() -> None:
 # -- objectives --------------------------------------------------------------------------------------
 
 
-@app.command()
+@app.command(rich_help_panel=WORK)
 def submit(
     project: Annotated[str, typer.Argument(metavar="PROJECT", help="Имя проекта или путь к репозиторию")],
     plan: Annotated[Path | None, typer.Argument(metavar="[PLAN.yaml]", help="Готовый план")] = None,
@@ -343,7 +363,7 @@ def submit(
     remind_daemon(found)
 
 
-@app.command()
+@app.command(rich_help_panel=WORK)
 def status(given: Annotated[str | None, typer.Argument(metavar="[ID]")] = None) -> None:
     """Что происходит сейчас. С номером цели: её задачи и запуски."""
     found = nexus()
@@ -402,7 +422,7 @@ def show_objective(o: dict[str, Any]) -> None:
     )  # fmt: skip
 
 
-@app.command()
+@app.command(rich_help_panel=WORK)
 def events(
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Показывать новые события по мере появления")] = False,
     limit: Annotated[int, typer.Option(help="Сколько последних событий показать")] = 40,
@@ -425,7 +445,7 @@ def events(
             cursor = out(queries.events(tx, after=cursor, limit=500)) or cursor
 
 
-@app.command(name="report")
+@app.command(name="report", rich_help_panel=WORK)
 def report_(given: Id, output: Annotated[Path | None, typer.Option("--output", "-o", help="Файл")] = None) -> None:
     """Полная история цели в формате Markdown."""
     found = nexus()
@@ -438,7 +458,7 @@ def report_(given: Id, output: Annotated[Path | None, typer.Option("--output", "
         print(text)
 
 
-@app.command()
+@app.command(rich_help_panel=WORK)
 def diff(given: Id) -> None:
     """Что изменила цель, задача, запуск или контрольная точка."""
     found = nexus()
@@ -448,7 +468,7 @@ def diff(given: Id) -> None:
     print(found.hub(project_id).diff(old, new), end="")
 
 
-@app.command(name="export")
+@app.command(name="export", rich_help_panel=WORK)
 def export_(given: Id, directory: Annotated[Path, typer.Argument(metavar="DIR", help="Новый каталог")]) -> None:
     """Сохранить файлы цели, задачи или запуска, чтобы запустить и проверить их до приёмки."""
     found = nexus()
@@ -462,7 +482,7 @@ def export_(given: Id, directory: Annotated[Path, typer.Argument(metavar="DIR", 
     console.print(f"Готово: {escape(str(target))}", soft_wrap=True)
 
 
-@app.command()
+@app.command(rich_help_panel=WORK)
 def brief(given: Id) -> None:
     """Что именно агент получил от NEXUS перед запуском."""
     found = nexus()
@@ -498,7 +518,7 @@ def explain_approval(a: Row) -> str:
     return f"{subject}, задач: {detail.get('tasks', '?')}"
 
 
-@app.command()
+@app.command(rich_help_panel=DECIDE)
 def approvals() -> None:
     """Что ждёт вашего решения."""
     with nexus().store.read() as tx:
@@ -518,13 +538,13 @@ def decide(given: str, approve: bool, comment: str) -> None:
     remind_daemon(found)
 
 
-@app.command()
+@app.command(rich_help_panel=DECIDE)
 def approve(given: Id, comment: Comment = "") -> None:
     """Согласиться: план, результат задачи, приёмка, траты, повтор."""
     decide(given, True, comment)
 
 
-@app.command()
+@app.command(rich_help_panel=DECIDE)
 def reject(given: Id, comment: Comment = "") -> None:
     """Отклонить. Напишите в комментарии, что исправить. План без комментария отменяется вместе с целью."""
     decide(given, False, comment)
@@ -541,25 +561,25 @@ def on_work(given: str, for_task: Callable[[Nexus, str], None], for_objective: C
     remind_daemon(found, LATER)
 
 
-@app.command()
+@app.command(rich_help_panel=CONTROL)
 def pause(given: Id) -> None:
     """Поставить на паузу цель или задачу. Агент остановится, его работа сохранится."""
     on_work(given, lambda n, i: n.set_held("task", i, True), lambda n, i: n.set_held("objective", i, True))
 
 
-@app.command()
+@app.command(rich_help_panel=CONTROL)
 def resume(given: Id) -> None:
     """Продолжить после паузы."""
     on_work(given, lambda n, i: n.set_held("task", i, False), lambda n, i: n.set_held("objective", i, False))
 
 
-@app.command()
+@app.command(rich_help_panel=CONTROL)
 def cancel(given: Id) -> None:
     """Отменить цель или задачу вместе со всем, что от неё зависит."""
     on_work(given, lambda n, i: n.cancel_task(i), lambda n, i: n.cancel_objective(i))
 
 
-@app.command()
+@app.command(rich_help_panel=CONTROL)
 def reassign(
     given: Id, agent: Annotated[str | None, typer.Argument(metavar="[AGENT]", help="Пусто: выбирает NEXUS")] = None
 ) -> None:
@@ -572,7 +592,7 @@ def reassign(
     remind_daemon(found, LATER)
 
 
-@app.command()
+@app.command(rich_help_panel=DECIDE)
 def retry(given: Id, comment: Comment = "") -> None:
     """Вернуть в работу остановленную задачу. Комментарий прочитает агент."""
     found = nexus()
@@ -583,7 +603,7 @@ def retry(given: Id, comment: Comment = "") -> None:
     remind_daemon(found)
 
 
-@app.command()
+@app.command(rich_help_panel=CONTROL)
 def drill(given: Id) -> None:
     """Учение: оборвать работающего агента, как будто у него кончился лимит."""
     found = nexus()
@@ -906,7 +926,7 @@ def manual_submit(
     remind_daemon(found)
 
 
-@app.command()
+@app.command(rich_help_panel=SETUP)
 def mcp(agent: Annotated[str, typer.Option(help="Агент с типом mcp, от имени которого подключается клиент")]) -> None:
     """Сервер MCP для агентов, которые берут задачи сами. Его запускает клиент MCP."""
     from .mcp_server import create
@@ -919,16 +939,22 @@ def mcp(agent: Annotated[str, typer.Option(help="Агент с типом mcp, �
     create(found, agent).run("stdio")
 
 
-@app.command()
+@app.command(hidden=True)
 def version() -> None:
     """Показать версию."""
     print(__version__)
 
 
-@app.callback()
-def main(
-    version: Annotated[bool, typer.Option("--version", help="Показать версию", is_eager=True)] = False,
-) -> None:
-    if version:
+def show_version(wanted: bool) -> None:
+    if wanted:
         print(__version__)
         raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool, typer.Option("--version", help="Показать версию", callback=show_version, is_eager=True)
+    ] = False,
+) -> None:
+    pass

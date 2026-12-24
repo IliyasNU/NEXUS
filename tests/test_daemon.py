@@ -94,7 +94,8 @@ def background(tmp_path, database_url):
     def call(command: str, code: int = 0, **env: str) -> str:
         settings = {"NEXUS_HOME": str(home), "NEXUS_DATABASE_URL": database_url, "NEXUS_PORT": str(port), **env}
         done = subprocess.run(
-            [sys.executable, "-m", "nexus", command], env={**os.environ, **settings}, capture_output=True, text=True,
+            [sys.executable, "-m", "nexus", *command.split()], env={**os.environ, **settings},
+            capture_output=True, text=True,
             timeout=60, check=False,
         )  # fmt: skip
         assert done.returncode == code, done.stdout + done.stderr
@@ -139,8 +140,8 @@ def test_wsl_keeps_a_process_on_the_windows_side(background, tmp_path):
 import re, subprocess, sys
 command = sys.argv[-1]
 open({str(calls)!r}, "a").write(command + "\\n")
-if "wsl.exe" in command:
-    program = re.findall(r"'([^']*)'", command)[-1]
+if command.startswith("Start-Process") and "wsl.exe" in command:
+    program = re.search(r"--exec (\\S+)'", command)[1]
     subprocess.Popen([program], env={{}}, cwd="/", start_new_session=True)
 """)
     windows.chmod(0o755)
@@ -149,12 +150,33 @@ if "wsl.exe" in command:
     assert answers(started) and "только пока" not in started
     background("open", **env)
     ran, opened = calls.read_text().splitlines()
-    assert "-WindowStyle Hidden wsl.exe -ArgumentList '-d','Ubuntu-24.04','-u'," in ran
+    assert "-WindowStyle Hidden wsl.exe -ArgumentList '-d Ubuntu-24.04 -u " in ran
     assert opened.startswith("Start-Process 'http://localhost:") and "#token=" in opened
     background("stop")
+    background("autostart on", **env)
+    background("autostart off", **env)
+    added, removed = calls.read_text().splitlines()[2:]
+    assert "$link.Arguments = '-d Ubuntu-24.04 -u " in added and "Remove-Item" in removed
     windows.write_text("#!/bin/sh\nexit 1\n")
+    assert "Windows не дал" in background("autostart on", code=1, **env)
     started = background("start", **env)
     assert answers(started) and "только пока открыто" in started  # it works all the same, and says what follows
+
+
+def test_linux_starts_it_with_a_service(background, tmp_path):
+    (tmp_path / "bin").mkdir()
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/calls\n')
+    systemctl.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    background("autostart on", **env)
+    unit = tmp_path / ".config" / "systemd" / "user" / "nexus.service"
+    assert "KillMode=process" in unit.read_text()  # or a restart of NEXUS would take the agents down
+    assert f'ExecStart="{tmp_path / "home" / "serve.sh"}"' in unit.read_text()
+    background("autostart off", **env)
+    assert not unit.exists()
+    assert (tmp_path / "calls").read_text() == "--user enable nexus.service\n--user disable nexus.service\n"
+    background("autostart maybe", code=2)
 
 
 def test_health_checks_survive_a_database_that_is_away(tmp_path, database_url, monkeypatch):
