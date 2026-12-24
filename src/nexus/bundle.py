@@ -14,7 +14,7 @@ import stat
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from .engine.handoff import read_brief
+from .engine.handoff import RETURN, read_brief
 from .git import Hub
 from .util import NexusError
 
@@ -26,7 +26,8 @@ def export(workspace: Path) -> bytes:
     """The brief and the files of a workspace as a zip file."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("BRIEF.md", read_brief(workspace))
+        brief = read_brief(workspace)
+        archive.writestr("BRIEF.md", brief if RETURN in brief else brief + RETURN)  # written by an older version
         for root, directories, files in os.walk(workspace):
             directories[:] = sorted(d for d in directories if d not in SKIPPED)
             for name in sorted(files):

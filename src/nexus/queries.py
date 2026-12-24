@@ -59,16 +59,23 @@ def _waiting(objective: Row, idle: dict[str, str]) -> dict[str, Any]:
 
 def _standstill(tx: Tx, objectives: list[Row]) -> dict[str, str]:
     """For active objectives in which nobody works: which task has to wait, and for what."""
-    t = db.tasks.c
+    t, a = db.tasks.c, db.approvals.c
     active = [o["id"] for o in objectives if o["state"] == "active"]
     order = (t.state != "blocked", t.created_at, t.key)  # what needs the user comes first
     rows = tx.find(db.tasks, t.objective_id.in_(active), t.state.not_in(TASK_FINAL), order=order)
-    busy = {x["objective_id"] for x in rows if x["state"] in WORKING}
+    asked = {x["task_id"] for x in tx.find(db.approvals, a.objective_id.in_(active), a.state == "pending")}
+    busy = {x["objective_id"] for x in rows if x["state"] in WORKING and x["id"] not in asked}
     found: dict[str, str] = {}
     for task in rows:
-        waits = task["state"] == "blocked" or (task["note"] or {}).get("code") in STANDSTILL
-        if waits and task["objective_id"] not in busy:
-            found.setdefault(task["objective_id"], f"{task['key']}: {messages.note(task['note'])}")
+        why = ""
+        if task["held"]:
+            why = messages.label("task_state", "paused")
+        elif task["state"] == "blocked" or (task["note"] or {}).get("code") in STANDSTILL:
+            why = messages.note(task["note"])
+        elif task["id"] in asked:
+            why = messages.label("reason", "decision")
+        if why and task["objective_id"] not in busy:
+            found.setdefault(task["objective_id"], f"{task['key']}: {why}")
     return found
 
 

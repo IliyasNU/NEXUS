@@ -80,7 +80,7 @@ def issue(where: str, code: str, text: str, values: dict[str, Any]) -> str:
 def place(where: str) -> str:
     """Where a value is, in words: "tasks.0.key" is the key of the first task."""
     words: list[str] = []
-    for part in where.split(".") if where else ["plan"]:
+    for part in where.removeprefix("body.").split(".") if where else ["plan"]:
         if part.isdigit() and words:
             words[-1] = f"{label('one', words[-1])} {int(part) + 1}"
         else:

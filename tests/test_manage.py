@@ -203,6 +203,19 @@ def test_an_objective_in_which_nothing_can_happen_says_so(lab, user_repo):
     assert not shown()["waits"]
     assert lab.objective(objective["id"])["state"] == "active"
 
+    lab.nexus.cancel_objective(objective["id"])
+    one = {"key": "one", "title": "One", "review": True}
+    second = lab.nexus.create_objective(project["id"], {"title": "Second", "tasks": [one]})["id"]
+    lab.run_until(lambda: lab.approval("review"))  # nobody else could look at it
+
+    def why() -> str:
+        with lab.store.read() as tx:
+            return queries.objective(tx, second)["why"]
+
+    assert why() == "one: нужно ваше решение"
+    lab.nexus.set_held("task", lab.rows(db.tasks, db.tasks.c.objective_id == second)[0]["id"], True)
+    assert why() == "one: на паузе"
+
 
 def test_what_the_user_has_approved_counts_as_met(lab, user_repo):
     writer(lab, "only", "one")
