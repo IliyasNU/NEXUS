@@ -35,9 +35,10 @@ What stays open:
 - The directory of a CLI has to stay writable for the renewal of the sign-in. So a settings file that
   does not exist yet can be created, and one that is a symbolic link, as tools for dotfiles make them,
   can be replaced: a mount covers neither. The data next to the sign-in, such as the databases of
-  Codex, can be read and changed. Starting NEXUS with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to a
-  directory of its own, and signing in there, separates the two completely: the usual directory is
-  then hidden.
+  Codex, can be read and changed. `nexus agent login` closes this for Claude Code and Codex: the
+  agent gets a sign-in of its own below the NEXUS home, and the usual directory is then hidden. It is
+  not the default because it asks the user to sign in twice. `nexus doctor` names settings that are
+  links.
 - `~/.cache` and `~/.npm` are shared by all agents, the checks and the user. Without them every
   install starts from zero. A manipulated package in such a cache would reach all of them.
 - The checks run the project's code, and that is the agent's code. A `conftest.py` or a module that

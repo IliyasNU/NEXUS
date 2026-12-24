@@ -1,29 +1,51 @@
 # Руководство пользователя
 
 Вы ставите цель, агенты работают, NEXUS проверяет и передаёт работу между ними, а решения принимаете вы.
-Установка описана в [README](../README.md#quick-start). Как всё устроено внутри:
-[architecture.md](architecture.md).
+Как всё устроено внутри: [architecture.md](architecture.md).
 
-Команды ниже запускаются в каталоге NEXUS. Номера (`obj_…`, `tsk_…`, `run_…`, `apr_…`) можно сокращать до
-начала, если оно однозначно: `obj_1a2b`. У каждой команды есть справка, например
-`uv run nexus submit --help`. В сообщениях самого NEXUS команды написаны коротко, `nexus serve`: добавляйте
-к ним `uv run`, как здесь.
+## 1. Установка и запуск
 
-## 1. Подготовка
+Нужна Ubuntu 24.04, обычная или внутри Windows (WSL2). В её терминале выполните:
+
+```bash
+curl -fsSL https://github.com/IliyasNU/NEXUS/releases/latest/download/setup.sh | bash
+```
+
+Скрипт говорит, чего не хватает, и спрашивает перед каждым `sudo`. Откройте новый терминал, чтобы команда
+`nexus` появилась, и посмотрите главное на имитации агентов. Это бесплатно и занимает 10 секунд:
+
+```bash
+nexus demo
+```
 
 Войдите хотя бы в одну программу-агента, лучше в две от разных провайдеров: `claude auth login`,
 `codex login`. Тогда при лимите у одного работу подхватит другой, а проверять код сможет тот, кто его не
-писал.
+писал. Потом:
 
 ```bash
-uv run nexus doctor          # что готово, а чего не хватает
-uv run nexus agent detect    # добавить найденных агентов
-uv run nexus serve           # оставьте работать, остальное делайте во втором терминале
+nexus doctor    # что готово, а чего не хватает
+nexus open      # запустить NEXUS в фоне и открыть интерфейс
 ```
 
-`nexus serve` печатает ссылку для входа в интерфейс. В ней ключ доступа, поэтому не пересылайте её; показать
-ссылку ещё раз: `uv run nexus link`. Интерфейс собирает `scripts/setup.sh`, для этого нужен Node.js 22 или
-новее.
+Интерфейс сам проведёт через первые шаги: найти агентов, добавить проект, поставить цель. Ссылка для входа
+содержит ключ доступа, поэтому не пересылайте её. Показать её ещё раз: `nexus link`.
+
+| Команда | Что делает |
+|---|---|
+| `nexus start`, `nexus stop` | Запустить в фоне, остановить. Агенты при остановке доработают сами, следующий запуск их подхватит |
+| `nexus restart` | Перезапустить, например после обновления |
+| `nexus autostart on` | Запускать при входе в Windows или Linux. `off` выключает |
+| `nexus serve` | Запустить в этом терминале, без фона |
+
+**Обновить NEXUS**: выполните команду установки ещё раз, затем `nexus restart`. Данные сохраняются.
+
+**Windows и WSL.** Windows останавливает WSL через несколько секунд после закрытия последнего окна, вместе со
+всем, что внутри. Поэтому `nexus start` держит на стороне Windows скрытый процесс `wsl.exe`. Если запустить его
+не удалось, NEXUS скажет об этом: тогда оставьте открытым хотя бы одно окно Ubuntu. Сделанное не теряется в
+любом случае.
+
+**Удалить NEXUS**: `nexus autostart off`, `nexus stop`, `uv tool uninstall nexus-orchestrator`. Проекты, история
+и настройки лежат в `~/.nexus`, этот каталог удалите сами, если он больше не нужен.
 
 В интерфейсе можно всё то же, что и командами:
 
@@ -36,10 +58,11 @@ uv run nexus serve           # оставьте работать, остальн
 | Агенты и ресурсы | Поиск и настройка агентов, лимиты подписок, разрешённые суммы |
 | История | Все события, с отбором по цели |
 
-Дальше показаны команды: их проще скопировать.
+Колокольчик внизу слева включает уведомления: браузер сообщит, когда нужно ваше решение, даже если вкладка не
+на виду.
 
-Остановить NEXUS можно в любой момент клавишами Ctrl+C. Агенты продолжат работу, а после следующего запуска
-NEXUS подхватит их.
+Дальше показаны команды: их проще скопировать. Номера (`obj_…`, `tsk_…`, `run_…`, `apr_…`) можно сокращать до
+начала, если оно однозначно: `obj_1a2b`. У каждой команды есть справка, например `nexus submit --help`.
 
 ## 2. Первый проект
 
@@ -51,13 +74,15 @@ git config --global user.name "Ваше имя"
 git config --global user.email "you@example.com"
 ```
 
-Для пробы создайте маленький репозиторий:
+Новый проект можно начать с пустого места, а готовый добавить по его пути:
 
 ```bash
-git init -b main ~/hello
-git -C ~/hello commit --allow-empty -m "Начало"
-uv run nexus project add ~/hello
+nexus project add ~/hello --new          # создать пустой репозиторий
+nexus project add ~/code/my-app          # уже есть
 ```
+
+Путь можно вставить и так, как его копирует Windows: `"C:\Users\Dana\my-app"`. Но на диске Linux всё работает
+намного быстрее, чем в `/mnt/c`.
 
 NEXUS только читает репозиторий и работает с собственной копией. Агенты видят то, что закоммичено в ветке
 проекта: незакоммиченные правки в работу не попадут.
@@ -69,15 +94,17 @@ NEXUS только читает репозиторий и работает с с
 Настройки можно изменить и потом. Новая ветка действует для следующих целей, а не для тех, что уже в работе:
 
 ```bash
-uv run nexus project set hello                                  # показать
-uv run nexus project set hello --branch main --setup "npm ci"   # изменить
+nexus project set hello                                  # показать
+nexus project set hello --branch main --setup "npm ci"   # изменить
+nexus project set hello --path ~/work/hello              # репозиторий перенесён
+nexus project remove hello                               # забыть проект и его историю, репозиторий останется
 ```
 
 То, что должны знать все агенты, запишите в память проекта:
 
 ```bash
-uv run nexus memory add hello "Только стандартная библиотека Python" --kind constraint
-uv run nexus memory list hello
+nexus memory add hello "Только стандартная библиотека Python" --kind constraint
+nexus memory list hello
 ```
 
 ## 3. Первая цель
@@ -109,9 +136,9 @@ tasks:
 ```
 
 ```bash
-uv run nexus submit hello ~/hello.yaml
-uv run nexus status              # все цели; с номером цели: её задачи и запуски
-uv run nexus events --follow     # что происходит прямо сейчас, выход: Ctrl+C
+nexus submit hello ~/hello.yaml
+nexus status              # все цели; с номером цели: её задачи и запуски
+nexus events --follow     # что происходит прямо сейчас, выход: Ctrl+C
 ```
 
 **Качество результата зависит от проверок.** Проверка — это команда, которая завершается с кодом 0, только
@@ -126,7 +153,7 @@ uv run nexus events --follow     # что происходит прямо сей
 **Без плана** достаточно названия. План составит агент, а вы его согласуете:
 
 ```bash
-uv run nexus submit hello --title "Приветствие на английском" --check "python3 hello.py --en World"
+nexus submit hello --title "Приветствие на английском" --check "python3 hello.py --en World"
 ```
 
 Параметры команды работают и вместе с файлом плана. Они важнее того, что в нём написано, а `--check`
@@ -145,11 +172,12 @@ NEXUS останавливается и ждёт вас в пяти случая
 | Нужна помощь | Несколько попыток не удались | Ещё попытка, с учётом комментария | Задача отменится |
 
 ```bash
-uv run nexus approvals                       # что ждёт решения
-uv run nexus report obj_…                    # план с командами проверок и вся история
-uv run nexus diff obj_…                      # что изменилось в коде
-uv run nexus approve apr_…
-uv run nexus reject apr_… -m "Добавь подсказку, если имя не указано"
+nexus approvals                       # что ждёт решения
+nexus report obj_…                    # план с командами проверок и вся история
+nexus diff obj_…                      # что изменилось в коде
+nexus export obj_… ~/try              # сохранить файлы результата, чтобы запустить их до приёмки
+nexus approve apr_…
+nexus reject apr_… -m "Добавь подсказку, если имя не указано"
 ```
 
 Пока план ждёт согласования, любую его задачу можно исправить в интерфейсе, а лишнюю убрать там же или
@@ -183,10 +211,10 @@ git -C ~/hello merge nexus/privetstvie-v-terminale
 загружает.
 
 ```bash
-uv run nexus pool list                 # лимиты и время сброса
-uv run nexus pool available claude     # лимит уже есть, не ждать
-uv run nexus brief run_…               # что именно получил агент перед запуском
-uv run nexus drill run_…               # учение: оборвать агента, как будто кончился лимит
+nexus pool list                 # лимиты и время сброса
+nexus pool available claude     # лимит уже есть, не ждать
+nexus brief run_…               # что именно получил агент перед запуском
+nexus drill run_…               # учение: оборвать агента, как будто кончился лимит
 ```
 
 Так же переживаются сбой программы, зависание и перезагрузка компьютера. Вмешаться можно и самому:
@@ -202,25 +230,25 @@ uv run nexus drill run_…               # учение: оборвать аге
 Их NEXUS запустить не может, поэтому задание и ответ переносите вы. Один раз добавьте участника:
 
 ```bash
-uv run nexus pool add chat openai --title "ChatGPT"
-uv run nexus agent add dots manual chat --role work
+nexus pool add chat openai --title "ChatGPT"
+nexus agent add dots manual chat --role work
 ```
 
 Так же добавляется Duet (`agent add duet manual …`) или коллега. Сам NEXUS таким участникам задач не
 раздаёт, их назначаете вы: строкой `agent: dots` в задаче плана или командой `reassign`.
 
 ```bash
-uv run nexus reassign tsk_… dots
-uv run nexus status                                    # здесь появится номер запуска run_…
-uv run nexus manual export run_… -o ~/task.zip
+nexus reassign tsk_… dots
+nexus status                                    # здесь появится номер запуска run_…
+nexus manual export run_… -o ~/task.zip
 ```
 
 В архиве `BRIEF.md` с заданием и каталог `project` с файлами. Отдайте его целиком и попросите вернуть
 git-патч или zip с изменёнными файлами. Ответ сдайте одной из команд:
 
 ```bash
-uv run nexus manual submit run_… --zip ~/answer.zip -m "Что сделано и что осталось"
-uv run nexus manual submit run_… --patch ~/answer.patch -m "Что сделано и что осталось"
+nexus manual submit run_… --zip ~/answer.zip -m "Что сделано и что осталось"
+nexus manual submit run_… --patch ~/answer.patch -m "Что сделано и что осталось"
 ```
 
 Дальше всё как у любого агента: NEXUS сам запускает проверки. Если они не прошли, задача вернётся тому же
@@ -238,17 +266,17 @@ uv run nexus manual submit run_… --patch ~/answer.patch -m "Что сдела�
 для неё агента:
 
 ```bash
-uv run nexus pool add cursor cursor --title "Cursor"
-uv run nexus agent add cursor mcp cursor --role work
+nexus pool add cursor cursor --title "Cursor"
+nexus agent add cursor mcp cursor --role work
 ```
 
-В настройках клиента укажите полный путь к своей копии NEXUS:
+В настройках клиента укажите полный путь к команде `nexus` (его покажет `which nexus`):
 
 ```json
 {
   "mcpServers": {
     "nexus": {
-      "command": "/home/you/NEXUS/.venv/bin/nexus",
+      "command": "/home/you/.local/bin/nexus",
       "args": ["mcp", "--agent", "cursor"]
     }
   }
@@ -258,13 +286,13 @@ uv run nexus agent add cursor mcp cursor --role work
 В Claude Code и Codex то же самое делает команда:
 
 ```bash
-claude mcp add --scope user nexus -- ~/NEXUS/.venv/bin/nexus mcp --agent cursor
-codex mcp add nexus -- ~/NEXUS/.venv/bin/nexus mcp --agent cursor
+claude mcp add --scope user nexus -- ~/.local/bin/nexus mcp --agent cursor
+codex mcp add nexus -- ~/.local/bin/nexus mcp --agent cursor
 ```
 
 Затем попросите клиента: «Возьми задачу из NEXUS и сделай её». Что нужно знать:
 
-- `nexus serve` должен работать.
+- NEXUS должен быть запущен.
 - Клиент работает в отдельном каталоге внутри `~/.nexus/workspaces`. Разрешите ему доступ туда.
 - Если клиент 30 минут не сообщает о ходе работы, задача уходит другому. Сделанное сохраняется.
 - Клиент может предложить новую цель, но начнётся она только после вашего согласия. Согласовать, потратить
@@ -277,13 +305,22 @@ codex mcp add nexus -- ~/NEXUS/.venv/bin/nexus mcp --agent cursor
 
 | Что видно | Что делать |
 |---|---|
-| «NEXUS не запущен» | `uv run nexus serve` |
-| Задача долго «в очереди» | Причина в столбце «Почему»: `uv run nexus status obj_…` |
-| «нет подходящего агента» | `uv run nexus agent list`, затем `uv run nexus doctor` |
-| Агент «недоступен» после входа в аккаунт | `uv run nexus agent probe codex` |
-| «нужна помощь» | Прочитайте `uv run nexus report obj_…`, затем `approve apr_… -m "подсказка"` |
+| «NEXUS не запущен» | `nexus start` |
+| Задача долго «в очереди» | Причина в столбце «Почему»: `nexus status obj_…` |
+| «нет подходящего агента» | `nexus agent list`, затем `nexus doctor` |
+| Агент «недоступен» после входа в аккаунт | `nexus agent probe codex` |
+| «нужна помощь» | Прочитайте `nexus report obj_…`, затем `approve apr_… -m "подсказка"` |
 | «не проходит подготовка копии» | Команда из `--setup` дважды завершилась с ошибкой на нетронутом проекте, вывод есть в отчёте. Исправьте её через `project set`, затем `approve apr_…` |
-| `doctor` пишет, что изоляция не работает | Запустите `scripts/setup.sh` ещё раз |
+| `doctor` пишет, что изоляция не работает | Выполните команду установки ещё раз |
+| `doctor` пишет, что настройки агента — ссылки | `nexus agent login claude-code`: отдельный вход, см. ниже |
+| Внутренняя ошибка | Подробности в `~/.nexus/serve.log` |
 
-Всё состояние лежит в `~/.nexus`. Для резервной копии остановите `nexus serve` и скопируйте этот каталог.
-Если вы пользуетесь PostgreSQL, отдельно сохраните и базу.
+**Отдельный вход для агента.** Обычно агент пользуется тем же входом, что и ваши собственные сеансы Claude Code
+или Codex. Их настройки он изменить не может, но может создать те, которых ещё нет, и ваш следующий сеанс их
+прочитает. Команда `nexus agent login claude-code` попросит войти ещё раз, уже только для NEXUS, и после этого у агента
+с вашими сеансами нет ничего общего. Вернуться к общему входу: `nexus agent login claude-code --shared`.
+
+**Где что лежит.** Всё состояние в `~/.nexus`. Для резервной копии остановите NEXUS и скопируйте этот каталог.
+Если вы пользуетесь PostgreSQL, отдельно сохраните и базу. Исходный вывод агентов хранится 90 дней, история —
+всегда. Срок меняет `keep_logs_days` в `~/.nexus/nexus.toml`; все настройки с пояснениями перечислены в
+[config.py](../src/nexus/config.py).

@@ -13,6 +13,7 @@ not when the code exists. Current status and evidence: [PROJECT_STATE.md](PROJEC
 | M5 | API and MCP | Everything the dashboard does goes through the API; an MCP client can claim, work on and submit a task |
 | M6 | Dashboard | Objective, graph, live run, diff, resources, context, approvals, in Russian; checked in a browser |
 | M7 | Hardening | Agents run without access to NEXUS state (bubblewrap); independent review findings are closed |
+| M8 | A product, not a repository | One command installs it, a second one opens it. Nothing has to stay open, everything that was added can be changed and removed, and it survives large repositories, hours of trouble and a full disk |
 
 ## Next
 
@@ -21,7 +22,6 @@ Ordered by value. None of this is built.
 1. **All providers on the target machine**: `nexus demo --agent codex --agent claude-code`, then with
    Antigravity, and the matrix updated from what happens. Steps: [HANDOFF.md](HANDOFF.md).
 2. **Verification in containers**, for projects whose checks need services.
-3. **Notifications** when an approval is waiting or a pool has reset.
-4. **Remote collaborators**: an authenticated, tunnelled MCP endpoint, if dots or Duet turn out
+3. **Remote collaborators**: an authenticated, tunnelled MCP endpoint, if dots or Duet turn out
    to support it. It widens the attack surface, so it needs its own decision record.
-5. **Selection from history**: more signal than the success rate, once there is enough data.
+4. **Selection from history**: more signal than the success rate, once there is enough data.

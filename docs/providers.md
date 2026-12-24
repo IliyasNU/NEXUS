@@ -41,7 +41,7 @@ present" [D], which moves the run to metered billing. NEXUS never passes it to a
 
 ## Claude Code
 
-Version 2.1.357, signed in with a subscription.
+Versions 2.1.357 and 2.1.358, signed in with a subscription.
 
 - `claude -p` draws from the plan limits. A move to a separate credit was announced and then
   paused on June 15, 2026 [D]. If that changes, the pool settings here need a review.

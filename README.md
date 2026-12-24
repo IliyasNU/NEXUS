@@ -23,41 +23,43 @@ final check passed, and now the result waits for the user.*
 You need Ubuntu 24.04, natively or in WSL2.
 
 ```bash
-git clone https://github.com/IliyasNU/NEXUS.git
-cd NEXUS
-scripts/setup.sh
+curl -fsSL https://github.com/IliyasNU/NEXUS/releases/latest/download/setup.sh | bash
 ```
 
-The script reports what is missing, asks before it uses sudo or downloads uv, and can be run again at any
-time. The dashboard is built if Node.js 22 or newer is there. If the script installed uv, open a new
-terminal. Then watch a handoff with simulated agents. It takes about 10 seconds, needs no account and does
-not touch your projects:
+The script reports what is missing and asks before it uses sudo or downloads uv. Run it again to update.
+Open a new terminal, which knows the command `nexus`, and watch a handoff with simulated agents. It takes
+about 10 seconds, needs no account and does not touch your projects:
 
 ```bash
-uv run nexus demo
+nexus demo
 ```
 
 To work on a project of your own, sign in to at least one agent CLI, better two (`claude auth login`,
-`codex login`), and run these in the NEXUS directory:
+`codex login`), and let NEXUS show you the rest:
 
 ```bash
-uv run nexus doctor                       # what is ready on this machine
-uv run nexus agent detect                 # adds the CLIs that are installed and signed in
-uv run nexus project add ~/code/my-app    # the repository is only read
-uv run nexus serve                        # leave it running and open the link that it prints
+nexus doctor    # what is ready on this machine
+nexus open      # starts NEXUS in the background and opens the dashboard
 ```
 
-Everything from here on can be done in the dashboard. The same from a second terminal:
+Everything can be done in the dashboard, or from the terminal:
 
 ```bash
-uv run nexus submit my-app --title "Add a --version flag" --check "./my-app --version"
-uv run nexus approvals                    # first the plan, later the result
-uv run nexus report obj_…                 # the plan with its checks, and everything that happened
-uv run nexus approve apr_…                # accepting the result adds the branch nexus/add-a-version-flag
+nexus agent detect                 # adds the CLIs that are installed and signed in
+nexus project add ~/code/my-app    # the repository is only read
+nexus submit my-app --title "Add a --version flag" --check "./my-app --version"
+nexus approvals                    # first the plan, later the result
+nexus report obj_…                 # the plan with its checks, and everything that happened
+nexus export obj_… ~/try           # the files of the result, to try them out
+nexus approve apr_…                # accepting the result adds the branch nexus/add-a-version-flag
 ```
 
 This part uses the limits of your subscriptions. The guide shows how to write the plan and its checks
-yourself, which gives better results than a title alone.
+yourself, which gives better results than a title alone. It also covers updates, starting with the computer
+and removing NEXUS.
+
+To run NEXUS from source, clone this repository and run `scripts/setup.sh` in it. That needs Node.js 22 or
+newer for the dashboard.
 
 ## What works, and how we know
 
@@ -77,6 +79,10 @@ yourself, which gives better results than a title alone.
 | Parallel tasks, merge conflicts, re-check after merging | Verified, with simulated agents | [test_scheduling.py](tests/test_scheduling.py) |
 | No paid usage without an authorised amount | Verified, with simulated agents | [test_spending.py](tests/test_spending.py) |
 | Agents cannot read the NEXUS state (needs bubblewrap) | Verified | [test_isolation.py](tests/test_isolation.py), [test_contracts.py](tests/test_contracts.py) |
+| Large repositories: 60,000 files, 440 MB of history | Verified, with simulated agents | [ADR 0004](docs/adr/0004-git-hub-and-disposable-workspaces.md) |
+| Hours of work with agents that fail and a daemon that is killed | Verified, with simulated agents | [soak.py](tests/soak.py), [PROJECT_STATE.md](PROJECT_STATE.md) |
+| Installation, update and background operation on Ubuntu 24.04 | Verified in CI, also with systemd | [ci.yml](.github/workflows/ci.yml) |
+| The same in WSL2 | Written from Microsoft's documentation. The commands for PowerShell ran in a real one, but not on Windows | [test_daemon.py](tests/test_daemon.py), [ADR 0009](docs/adr/0009-one-package-one-installer.md) |
 | SQLite, and PostgreSQL as an option | Verified: the whole suite runs on both | [ci.yml](.github/workflows/ci.yml) |
 | HTTP API | Verified | [test_api.py](tests/test_api.py) |
 | MCP server for agents that fetch their work | Verified; Claude Code as the client is contract-tested | [test_mcp.py](tests/test_mcp.py), [test_contracts.py](tests/test_contracts.py) |
@@ -88,22 +94,24 @@ yourself, which gives better results than a title alone.
 | Agent: Gemini CLI | Experimental, no longer works with personal Google plans | [providers.md](docs/providers.md) |
 | Agents `alpha` and `beta` in the demo | Simulated | [mock_cli.py](src/nexus/agents/mock_cli.py) |
 | Dashboard | Verified in Chromium, with simulated agents | [dashboard.spec.ts](web/e2e/dashboard.spec.ts) |
-| Checks in containers, notifications, remote collaborators | Planned | [ROADMAP.md](ROADMAP.md) |
+| Checks in containers, remote collaborators | Planned | [ROADMAP.md](ROADMAP.md) |
 
 ## PostgreSQL instead of SQLite
 
 One person on one machine does not need it ([ADR 0002](docs/adr/0002-sqlite-by-default-postgres-supported.md)).
-With Docker installed, stop `nexus serve` and run:
+With Docker installed:
 
 ```bash
+nexus stop
+curl -fsSLO https://github.com/IliyasNU/NEXUS/releases/latest/download/compose.yaml
 (umask 077; mkdir -p ~/.nexus; echo "NEXUS_DB_PASSWORD=$(openssl rand -hex 24)" > ~/.nexus/postgres.env)
 docker compose --env-file ~/.nexus/postgres.env up -d --wait
 . ~/.nexus/postgres.env
 export NEXUS_DATABASE_URL="postgresql://nexus:$NEXUS_DB_PASSWORD@127.0.0.1:5433/nexus"
-uv run nexus doctor
+nexus doctor
 ```
 
-Do the first line only once: the database keeps the password it was created with. The variable lasts as
+Write `postgres.env` only once: the database keeps the password it was created with. The variable lasts as
 long as the terminal. To make the choice permanent, also for MCP clients that start NEXUS themselves, put
 it into the configuration file:
 
@@ -117,7 +125,7 @@ password, because agents can reach that address and the approvals are stored the
 ## Development
 
 Rules and commands are in [AGENTS.md](AGENTS.md), decisions in [docs/adr](docs/adr/README.md), goals in
-[ROADMAP.md](ROADMAP.md).
+[ROADMAP.md](ROADMAP.md), what has changed in [CHANGELOG.md](CHANGELOG.md).
 
 ```bash
 uv run pytest tests -n 4

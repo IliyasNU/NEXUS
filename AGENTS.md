@@ -19,6 +19,7 @@ evidence (files, diff, check results, decisions), never from the lost conversati
 | `src/nexus/engine/{states,selection,prompts,verify_worker}.py` | State machines, choice of agent, review and plan prompts, the independent check |
 | `src/nexus/runner/` | Detached supervisor per process. It outlives the daemon |
 | `src/nexus/agents/` | One adapter per CLI. `base.py` is the contract, `mock_cli.py` a scripted agent |
+| `src/nexus/background.py`, `scripts/`, `hatch_build.py` | Start and stop without a terminal, installer, package with the dashboard |
 | `src/nexus/{db,git,isolation,bundle,plan}.py` | Storage, private git hub, sandbox, zip and patch exchange, plan format |
 | `src/nexus/queries.py`, `api/`, `mcp_server.py`, `cli.py`, `daemon.py` | Read models and everything that faces a user or a client |
 | `src/nexus/messages.ru.json` | Every state, event, reason and error in Russian. The dashboard reads the same file |
@@ -33,8 +34,14 @@ uv run pytest tests -n 4                  # everything, 1 to 2 minutes on 4 core
 uv run ruff format && uv run ruff check && uv run mypy
 uv run nexus demo                         # the reference scenario with simulated agents, 10 seconds
 cd web && npm ci && npm run build         # the dashboard; `nexus serve` then serves web/out
-cd web && npm test                        # clicks through the built dashboard in a browser, 30 seconds
+cd web && npm test                        # clicks through the built dashboard in a browser, 1 minute
+uv run python tests/soak.py 60            # an hour of trouble: after changes to the engine or the runner
+scripts/release.sh                        # builds what a release consists of into dist/
 ```
+
+`scripts/setup.sh` also puts a command `nexus` into `~/.local/bin` that runs this clone from everywhere.
+A release: raise `__version__`, add its section to [CHANGELOG.md](CHANGELOG.md), push, wait for CI, then push
+the tag `v1.2.3`. CI builds, installs and tries the package and publishes exactly those files.
 
 `uv run python web/e2e/stage.py DIRECTORY PORT` serves a NEXUS with simulated agents in many states, to look at
 the pages. The first browser test needs `npx playwright install chromium`.

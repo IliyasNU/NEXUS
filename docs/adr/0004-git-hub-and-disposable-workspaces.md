@@ -32,5 +32,8 @@ real repository. An agent can also leave stray processes that keep writing after
 - Files ignored by git (`node_modules`, `.venv`) are not carried over. Projects declare
   `setup` commands instead.
 - Agent commit history is not preserved, only content. Checkpoints provide the history.
+- A workspace is a full copy. With 60,000 files and 440 MB of history it takes 8 to 13 seconds to make on
+  four processors, and the check of a result as long again. Both happen beside the loop, so other agents do
+  not notice. The hub packs the objects of old checkpoints by itself.
 - A file kept in Git LFS is its pointer in a workspace, because hub and workspace run no filters.
   A `setup` command can fetch the content if a task needs it.

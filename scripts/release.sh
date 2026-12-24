@@ -10,5 +10,5 @@ NEXUS_RELEASE=1 uv build --wheel --quiet # refuses to build without the dashboar
   echo "# $(basename dist/*.whl)"
   uv export --quiet --frozen --no-dev --no-emit-project --no-hashes --no-header
 } >dist/constraints.txt
-cp scripts/setup.sh dist/
+cp scripts/setup.sh compose.yaml dist/
 ls -l dist

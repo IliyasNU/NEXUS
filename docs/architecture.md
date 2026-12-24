@@ -61,9 +61,13 @@ Evidence: `test_second_agent_finishes_what_the_first_one_started`,
 | Adapters | One per CLI: command line, output parser, sign-in check | [agents/](../src/nexus/agents) |
 | Sandbox | Hides the NEXUS home, credentials and the sign-ins of other agents, if bubblewrap works | [isolation.py](../src/nexus/isolation.py) |
 
-`nexus serve` is one process with the engine, the health checks, the API and, once built, the static
-dashboard. The CLI and MCP servers are processes of their own that write to the same database. The engine
-notices their changes on its next tick.
+`nexus serve` is one process with the engine, the health checks, the API and the static dashboard.
+`nexus start` runs it without a terminal ([background.py](../src/nexus/background.py)). The CLI and MCP servers
+are processes of their own that write to the same database. The engine notices their changes on its next tick.
+
+What a tick begins for a run happens in a thread, one per run at a time. Git needs seconds to write the files
+of a large repository, and a pause or another agent's limit must not wait for that. Commands and threads do not
+disturb each other because every change is one transaction that looks at the current state first.
 
 ## Adding an agent
 
@@ -103,9 +107,11 @@ Everything lives in `~/.nexus`, or in `NEXUS_HOME`:
 | `nexus.db` | State and history, unless `NEXUS_DATABASE_URL` points to PostgreSQL |
 | `nexus.toml` | Settings, optional. Names and defaults are in [config.py](../src/nexus/config.py); a variable such as `NEXUS_PORT` wins |
 | `token` | The user's key to the API |
+| `agents/` | Sign-ins that agents have for themselves, after `nexus agent login` |
+| `serve.log`, `serve.sh` | Warnings of the daemon, and the script that starts it in the background |
 | `hubs/` | One private bare git repository per project, with all checkpoints |
 | `workspaces/` | A disposable directory per run, removed when its task is finished |
-| `runs/` | Exchange files and raw output of every process |
+| `runs/` | Exchange files and raw output of every process, deleted after 90 days |
 | `assets/` | The original check files |
 
 The user's repository is read when an objective is created. The only write is one new branch after
