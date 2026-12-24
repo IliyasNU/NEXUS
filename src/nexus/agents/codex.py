@@ -20,7 +20,7 @@ class Codex(Adapter):
     title = "OpenAI Codex"
     provider = "openai"
     executable = "codex"
-    install_hint = "npm install -g @openai/codex"
+    install_hint = "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
     login_hint = "codex login"
     usual_paths = ("~/.codex",)
     home_variable = "CODEX_HOME"

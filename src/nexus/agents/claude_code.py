@@ -17,7 +17,7 @@ class ClaudeCode(Adapter):
     title = "Claude Code"
     provider = "anthropic"
     executable = "claude"
-    install_hint = "npm install -g @anthropic-ai/claude-code"
+    install_hint = "curl -fsSL https://claude.ai/install.sh | bash"
     login_hint = "claude auth login"
     usual_paths = ("~/.claude", "~/.claude.json")
     home_variable = "CLAUDE_CONFIG_DIR"

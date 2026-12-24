@@ -18,9 +18,17 @@ curl -fsSL https://github.com/IliyasNU/NEXUS/releases/latest/download/setup.sh |
 nexus demo
 ```
 
-Войдите хотя бы в одну программу-агента, лучше в две от разных провайдеров: `claude auth login`,
-`codex login`. Тогда при лимите у одного работу подхватит другой, а проверять код сможет тот, кто его не
-писал. Потом:
+Дальше нужна хотя бы одна программа-агент, лучше две от разных провайдеров. Тогда при лимите у одного работу
+подхватит другой, а проверять код сможет тот, кто его не писал. Они должны стоять внутри Ubuntu: установленные в
+Windows не подойдут.
+
+| Программа | Установить | Войти |
+|---|---|---|
+| Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` | `claude auth login` |
+| OpenAI Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | `codex login` |
+| Google Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy login` |
+
+Потом:
 
 ```bash
 nexus doctor    # что готово, а чего не хватает

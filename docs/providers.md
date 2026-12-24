@@ -63,7 +63,7 @@ Sources: [headless](https://code.claude.com/docs/en/headless.md),
 [authentication](https://code.claude.com/docs/en/authentication.md),
 [legal](https://code.claude.com/docs/en/legal-and-compliance.md),
 [plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan),
-types from `@anthropic-ai/claude-agent-sdk`.
+[installation](https://code.claude.com/docs/en/setup), types from `@anthropic-ai/claude-agent-sdk`.
 
 ## OpenAI Codex
 
@@ -84,6 +84,8 @@ with a real ChatGPT account**, above all the message at the limit.
   `forced_login_method`, but on a mismatch that setting signs the user out, so NEXUS never uses it.
 - Codex puts every command into a bubblewrap sandbox of its own. Inside the one of NEXUS that works only
   where nested user namespaces are allowed. `scripts/setup.sh` tests this [C].
+- It can be installed without Node.js, with the script that the
+  [README of the program](https://github.com/openai/codex) names [D].
 
 ## Google Antigravity CLI (`agy`)
 

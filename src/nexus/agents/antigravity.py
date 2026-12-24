@@ -23,7 +23,7 @@ class Antigravity(Adapter):
     title = "Google Antigravity CLI"
     provider = "google"
     executable = "agy"
-    install_hint = "https://antigravity.google/docs/cli/overview"
+    install_hint = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
     login_hint = "agy login"
     capabilities = Capabilities(
         automated=True, structured_output=True, usage=True, quota=True, status="experimental",
