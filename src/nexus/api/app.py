@@ -160,8 +160,8 @@ def create_app(
 
     @app.exception_handler(Exception)
     async def broken(_: Request, error: Exception) -> JSONResponse:
-        """The traceback is in the terminal of `nexus serve`."""
-        words = "Внутренняя ошибка NEXUS. Подробности в терминале, где работает nexus serve"
+        """The traceback is in the log of the daemon."""
+        words = f"Внутренняя ошибка NEXUS. Подробности в {nexus.config.home / 'serve.log'}"
         if isinstance(error, OSError | SQLAlchemyError):
             words = messages.system_error(error)
         return _problem(500, type(error).__name__, words)

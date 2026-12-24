@@ -103,7 +103,7 @@ def serve(nexus: Nexus, host: str, port: int, ready: Callable[[], None]) -> None
         raise AlreadyRunning("NEXUS is already running with {home}", home=nexus.config.home)
     daemon = Daemon(nexus)
     app = create_app(nexus, {host} if host not in ("0.0.0.0", "::") else set(), dashboard(), daemon.stopping)
-    server = Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=2), daemon.stopping)
+    server = Server(uvicorn.Config(app, log_config=None, timeout_graceful_shutdown=2), daemon.stopping)
 
     def watch() -> None:
         daemon.stopping.wait()

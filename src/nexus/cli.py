@@ -1,4 +1,4 @@
-"""The command line. Commands write to the database; a running `nexus serve` carries them out."""
+"""The command line. Commands write to the database; a running NEXUS carries them out."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import webbrowser
 from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
@@ -22,7 +21,7 @@ from rich.markup import escape
 from rich.table import Table
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import __version__, config, db, isolation, messages, queries, report
+from . import __version__, background, config, db, isolation, messages, queries, report
 from .db import Row, Tx
 from .engine.engine import daemon_running
 from .engine.states import OBJECTIVE_FINAL, TASK_FINAL
@@ -74,13 +73,13 @@ def nexus() -> Nexus:
     return Nexus(config.load())
 
 
-def remind_daemon(app_: Nexus, text: str = "работа начнётся после `nexus serve`.") -> None:
+def remind_daemon(app_: Nexus, text: str = "работа начнётся после `nexus start`.") -> None:
     """Commands only write down what the user wants. A running NEXUS carries it out."""
     if not daemon_running(app_.config.home):
         console.print(f"[yellow]NEXUS не запущен: {text}[/yellow]", soft_wrap=True)
 
 
-LATER = "он выполнит это после `nexus serve`. До тех пор работающие агенты продолжают."
+LATER = "он выполнит это после `nexus start`. До тех пор работающие агенты продолжают."
 
 
 KINDS = {"obj": db.objectives, "tsk": db.tasks, "run": db.runs, "apr": db.approvals, "hnd": db.handoffs,
@@ -131,11 +130,11 @@ def serve(
     ] = None,
     open_browser: Annotated[bool, typer.Option("--open", help="Открыть интерфейс в браузере")] = False,
 ) -> None:
-    """Запустить NEXUS: движок, API и интерфейс."""
+    """Запустить NEXUS в этом терминале. Обычно удобнее `nexus start`: он работает в фоне."""
     from . import daemon
 
-    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     found = Nexus(config.load(host=host, port=port))
+    log_to(background.log_file(found.config))
     link = login_url(found)
 
     def ready() -> None:
@@ -148,9 +147,69 @@ def serve(
                 "[yellow]Интерфейс не собран: запустите scripts/setup.sh. Команды работают и без него.[/yellow]"
             )
         if open_browser:
-            webbrowser.open(link)
+            background.open_page(link)
 
     daemon.serve(found, found.config.host, found.config.port, ready)
+
+
+def log_to(file: Path | None = None) -> None:
+    """Warnings go to the terminal, and to a file as well. In the background the output is that file already."""
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    if file and sys.stderr.isatty():
+        handlers.append(logging.FileHandler(file, encoding="utf-8"))
+    form = "%(asctime)s %(name)s %(levelname)s %(message)s"
+    logging.basicConfig(level=logging.WARNING, format=form, handlers=handlers)
+
+
+@app.command()
+def start() -> None:
+    """Запустить NEXUS в фоне. Терминал после этого можно закрыть."""
+    found = nexus()
+    launch(found)
+    console.print(f"Интерфейс: {login_url(found)}", soft_wrap=True)
+
+
+def launch(found: Nexus) -> None:
+    if daemon_running(found.config.home):
+        console.print("NEXUS уже работает.")
+    elif background.start(found.config):
+        console.print("NEXUS работает в фоне. Остановить: nexus stop")
+    else:
+        console.print(
+            "[yellow]NEXUS работает, но только пока открыто хотя бы одно окно Ubuntu: потом Windows остановит WSL "
+            "вместе с ним и с агентами. Сделанное при этом сохранится.[/yellow]"
+        )
+
+
+@app.command()
+def stop() -> None:
+    """Остановить NEXUS. Работающие агенты закончат сами, следующий запуск их подхватит."""
+    found = nexus()
+    if not background.stop(found.config):
+        console.print("NEXUS не запущен.")
+        return
+    console.print("NEXUS остановлен.")
+    with found.store.read() as tx:
+        busy = [r["agent_id"] for r in queries.active_runs(tx) if r["agent_id"] and r["executor"] == "supervised"]
+    if busy:
+        console.print(f"Ещё работают агенты: {', '.join(busy)}. NEXUS подхватит их после `nexus start`.")
+
+
+@app.command()
+def restart() -> None:
+    """Перезапустить NEXUS, например после обновления. Агентов это не прерывает."""
+    found = nexus()
+    background.stop(found.config)
+    launch(found)
+
+
+@app.command(name="open")
+def open_() -> None:
+    """Открыть интерфейс в браузере. Если NEXUS не запущен, сначала запустить его."""
+    found = nexus()
+    if not daemon_running(found.config.home):
+        launch(found)
+    background.open_page(login_url(found))
 
 
 def login_url(found: Nexus) -> str:
@@ -168,7 +227,7 @@ def link() -> None:
 def engine() -> None:
     from . import daemon
 
-    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    log_to()
     daemon.run_engine_only(nexus())
 
 
@@ -240,7 +299,7 @@ def doctor() -> None:
     if daemon_running(home.home):
         line(True, "NEXUS запущен")
     else:
-        line(None, "NEXUS не запущен", "nexus serve")
+        line(None, "NEXUS не запущен", "nexus start")
     if daemon.dashboard():
         line(True, "Интерфейс собран")
     else:
@@ -864,3 +923,12 @@ def mcp(agent: Annotated[str, typer.Option(help="Агент с типом mcp, �
 def version() -> None:
     """Показать версию."""
     print(__version__)
+
+
+@app.callback()
+def main(
+    version: Annotated[bool, typer.Option("--version", help="Показать версию", is_eager=True)] = False,
+) -> None:
+    if version:
+        print(__version__)
+        raise typer.Exit()

@@ -4,7 +4,7 @@ import { count, plural } from "@/lib/format";
 
 export const t = {
   errors: {
-    unreachable: "NEXUS не отвечает. Проверьте, что запущена команда nexus serve.",
+    unreachable: "NEXUS не отвечает. Запустите его командой nexus start.",
     status: (code: number) => `Запрос не выполнен, код ${code}.`,
     notFound: "Такой страницы нет",
     toOverview: "К обзору",
@@ -39,7 +39,7 @@ export const t = {
     active: "Цели в работе",
     engineOn: "Движок работает",
     engineOff: "Движок не запущен",
-    engineOffHelp: "Запустите nexus serve: задачи выполняет он",
+    engineOffHelp: "Запустите nexus start: задачи выполняет он",
     offline: "Нет связи, переподключаемся",
     toLight: "Светлая тема",
     toDark: "Тёмная тема",

@@ -234,7 +234,7 @@ def test_doctor_tells_what_is_missing(nexus, monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
     output = " ".join(nexus("doctor", code=1).split())
     assert "✗ git 2.38 или новее не найден" in output
-    assert "! Изоляция агентов выключена в настройках" in output and "! NEXUS не запущен nexus serve" in output
+    assert "! Изоляция агентов выключена в настройках" in output and "! NEXUS не запущен nexus start" in output
     assert "! Claude Code не установлен" in output
 
 

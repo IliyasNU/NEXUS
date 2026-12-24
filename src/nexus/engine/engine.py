@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fcntl
 import logging
+import os
 import shutil
 import threading
 import time
@@ -88,6 +89,8 @@ class Engine:
                     if attempt == 19:
                         raise AlreadyRunning("NEXUS is already running with {home}", home=self.config.home) from error
                     time.sleep(0.05)
+            lock.truncate(0)
+            print(os.getpid(), file=lock, flush=True)  # for `nexus stop`
             unsubscribe = self.store.on_events(self.wake.set)
             try:
                 while not stop.is_set():

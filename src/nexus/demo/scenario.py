@@ -194,4 +194,4 @@ class Scenario:
         self.console.print(f"Что получил второй агент: {self.root / 'brief.md'}")
         if data["published_branch"]:
             self.console.print(f"Результат: ветка {data['published_branch']} в {repo}")
-        self.console.print(f"Посмотреть в интерфейсе: NEXUS_HOME={self.nexus.config.home} nexus serve", soft_wrap=True)
+        self.console.print(f"Посмотреть в интерфейсе: NEXUS_HOME={self.nexus.config.home} nexus open", soft_wrap=True)

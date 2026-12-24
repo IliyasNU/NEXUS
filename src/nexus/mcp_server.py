@@ -79,7 +79,7 @@ def create(nexus: Nexus, agent_id: str) -> MCPServer[Any]:
     def claim_task(task_id: str) -> str:
         """Reserve a task. Returns the run id, the directory to work in, and the brief."""
         if not daemon_running(nexus.config.home):
-            raise NexusError("NEXUS is not running. The user has to start it with `nexus serve`")
+            raise NexusError("NEXUS is not running. The user has to start it with `nexus start`")
         run = nexus.claim_task(agent_id, task_id)
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:

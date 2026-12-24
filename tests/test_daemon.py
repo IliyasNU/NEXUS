@@ -1,4 +1,4 @@
-"""`nexus serve` as a process: starting, refusing to start, and stopping."""
+"""NEXUS as a process: starting, refusing to start, and stopping, in a terminal and in the background."""
 
 from __future__ import annotations
 
@@ -84,6 +84,77 @@ def test_nexus_does_not_start_without_the_sandbox_the_user_insists_on(serve, tmp
     _, errors = refused.communicate(timeout=20)
     assert (refused.returncode, output) == (1, "") and "no namespaces here" in errors
     assert "#token=" in serve(port=free_port(), PATH=path)[1]  # `auto` takes what there is
+
+
+@pytest.fixture
+def background(tmp_path, database_url):
+    """The commands that need no terminal of their own, and an end for what they started."""
+    home, port = tmp_path / "home", free_port()
+
+    def call(command: str, code: int = 0, **env: str) -> str:
+        settings = {"NEXUS_HOME": str(home), "NEXUS_DATABASE_URL": database_url, "NEXUS_PORT": str(port), **env}
+        done = subprocess.run(
+            [sys.executable, "-m", "nexus", command], env={**os.environ, **settings}, capture_output=True, text=True,
+            timeout=60, check=False,
+        )  # fmt: skip
+        assert done.returncode == code, done.stdout + done.stderr
+        return done.stdout + done.stderr
+
+    yield call
+    call("stop")
+
+
+def answers(output: str) -> bool:
+    found = re.search(r"http://localhost:(\d+)/#token=(\S+)", output)
+    assert found, output
+    headers = {"Authorization": f"Bearer {found[2]}"}
+    state = httpx.get(f"http://127.0.0.1:{found[1]}/api/state", headers=headers).json()
+    return bool(state["system"]["running"])
+
+
+def test_in_the_background(background, tmp_path):
+    started = background("start")
+    assert answers(started) and "nexus stop" in started
+    assert "уже работает" in background("start")
+    assert answers(background("restart") + background("start"))
+    assert "остановлен" in background("stop") and "не запущен" in background("stop")
+    script = (tmp_path / "home" / "serve.sh").read_text()
+    assert f"export NEXUS_HOME={tmp_path / 'home'}" in script and "export PATH=" in script
+    assert (tmp_path / "home" / "serve.sh").stat().st_mode & 0o077 == 0  # the address of a database can be in there
+
+
+def test_the_background_says_why_it_did_not_start(background):
+    port = free_port()
+    with socket.create_server(("127.0.0.1", port)):
+        assert f"Порт {port} занят" in background("start", code=1, NEXUS_PORT=str(port))
+
+
+def test_wsl_keeps_a_process_on_the_windows_side(background, tmp_path):
+    """Without one, Windows ends the whole distribution with its last window."""
+    (tmp_path / "bin").mkdir()
+    calls = tmp_path / "calls"
+    windows = tmp_path / "bin" / "powershell.exe"
+    # Stands in for PowerShell and wsl.exe: it runs the program after --exec without the environment of this terminal.
+    windows.write_text(f"""#!{sys.executable}
+import re, subprocess, sys
+command = sys.argv[-1]
+open({str(calls)!r}, "a").write(command + "\\n")
+if "wsl.exe" in command:
+    program = re.findall(r"'([^']*)'", command)[-1]
+    subprocess.Popen([program], env={{}}, cwd="/", start_new_session=True)
+""")
+    windows.chmod(0o755)
+    env = {"WSL_DISTRO_NAME": "Ubuntu-24.04", "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    started = background("start", **env)
+    assert answers(started) and "только пока" not in started
+    background("open", **env)
+    ran, opened = calls.read_text().splitlines()
+    assert "-WindowStyle Hidden wsl.exe -ArgumentList '-d','Ubuntu-24.04','-u'," in ran
+    assert opened.startswith("Start-Process 'http://localhost:") and "#token=" in opened
+    background("stop")
+    windows.write_text("#!/bin/sh\nexit 1\n")
+    started = background("start", **env)
+    assert answers(started) and "только пока открыто" in started  # it works all the same, and says what follows
 
 
 def test_health_checks_survive_a_database_that_is_away(tmp_path, database_url, monkeypatch):
