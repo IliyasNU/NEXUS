@@ -506,6 +506,17 @@ test("the browser says when something waits and nobody looks", async ({ page, re
   await expect(page.getByRole("heading", { level: 1, name: "Пока не смотрят" })).toBeVisible();
 });
 
+test("a disk that is nearly full is announced on every page", async ({ page }) => {
+  await page.route("**/api/state", async (route) => {
+    const answer = await route.fetch();
+    const state = await answer.json();
+    await route.fulfill({ response: answer, json: { ...state, system: { ...state.system, disk_free: 3e8 } } });
+  });
+  await nav(page, "История").click();
+  await page.reload();
+  await expect(page.getByText(/На диске осталось 300 МБ/)).toBeVisible();
+});
+
 test("mistakes in a plan are explained in Russian", async ({ page }) => {
   await page.getByRole("link", { name: "Новая цель" }).click();
   await page.getByRole("button", { name: "Готовый YAML" }).click();
