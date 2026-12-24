@@ -11,6 +11,7 @@ import pytest
 from conftest import run_git
 from lab import Lab
 from nexus import db, demo, queries
+from nexus.engine.states import TASK_FINAL
 from nexus.service import record_quota
 from nexus.util import Conflict, NexusError, in_seconds
 
@@ -83,6 +84,33 @@ def test_the_output_of_old_runs_is_deleted_and_their_history_kept(lab, objective
     assert not old.exists() and new.exists()
     with lab.store.read() as tx:
         assert queries.run_events(tx, old.name) and "add" in queries.run(tx, old.name)["summary"]
+
+
+def test_an_unfinished_task_keeps_one_workspace(lab, objective):
+    """Each is a copy of the whole repository, and a hard task can need a dozen attempts."""
+    working(lab)
+    lab.nexus.simulate_quota(lab.runs()[0]["id"])
+    lab.run_until(lambda: [r["state"] for r in lab.runs()] == ["finished", "running"])
+    lab.nexus.set_held("objective", objective["id"], True)
+    lab.run_until(lambda: lab.runs()[1]["state"] == "finished" and not lab.engine._jobs)
+    assert lab.task("todo")["state"] not in TASK_FINAL
+    lab.engine._sweep()
+    assert [p.name for p in lab.config.workspaces.iterdir()] == [lab.runs()[1]["id"]]
+
+
+def test_remains_of_what_is_gone_are_removed(lab, objective):
+    """The power can fail while a project is added or removed. What is new may still get its row."""
+    lab.until_objective(objective["id"], "acceptance")
+    folders = (lab.config.hubs, lab.config.assets, lab.config.runs)
+    before = [sorted(folder.iterdir()) for folder in folders]
+    for folder in folders:
+        for name, age in (("old", 7200), ("new", 60)):
+            (folder / name / "refs").mkdir(parents=True)
+            os.utime(folder / name, (time.time() - age,) * 2)
+        (folder / "vanished").symlink_to("/nowhere")  # like something that has gone since it was listed
+    lab.engine._sweep()
+    for folder, those in zip(folders, before, strict=True):
+        assert sorted(folder.iterdir()) == sorted([*those, folder / "new", folder / "vanished"])
 
 
 def test_a_drill_hands_over_like_a_real_limit(lab, objective):

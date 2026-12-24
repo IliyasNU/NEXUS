@@ -124,6 +124,11 @@ def test_a_project_can_begin_with_nexus(lab, tmp_path):
     assert (repo / "one.txt").read_text() == "x"
     with pytest.raises(NexusError, match="already"):
         lab.nexus.add_project(repo, name="again", create=True)
+    for wrong in ({"path": tmp_path / "second", "name": "app"}, {"path": lab.config.home / "second"}):
+        with pytest.raises(NexusError):
+            lab.nexus.add_project(**wrong, create=True)
+        assert not wrong["path"].exists()
+    assert lab.nexus.add_project(tmp_path / "third", branch="dev", create=True)["default_branch"] == "dev"
 
 
 def test_a_project_can_be_renamed_and_moved(lab, user_repo, tmp_path):

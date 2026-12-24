@@ -31,7 +31,7 @@ from .engine.states import OBJECTIVE_FINAL, TASK_FINAL
 from .messages import label
 from .plan import load_file, validate
 from .service import HUMAN, SUBSCRIPTIONS, Nexus, present
-from .util import NexusError, NotFound
+from .util import NexusError, NotFound, size_of
 
 
 class Commands(typer.core.TyperGroup):
@@ -303,8 +303,7 @@ def doctor() -> None:
     line(not on_windows_disk, "Служебный каталог на диске Linux", str(home.home))
     if on_windows_disk:
         console.print("   Перенесите его: на дисках Windows не работают блокировки файлов. Задайте NEXUS_HOME=~/.nexus")
-    free = shutil.disk_usage(home.home).free / 1e9
-    taken = sum(f.lstat().st_size for f in home.home.rglob("*") if not f.is_dir()) / 1e9
+    free, taken = background.free_space(home) / 1e9, size_of(home.home) / 1e9
     line(free > 5 or None, "Место на диске", f"свободно {free:.0f} ГБ, NEXUS занимает {taken:.1f} ГБ")
     works, why = isolation.works()
     if home.isolation == "none":

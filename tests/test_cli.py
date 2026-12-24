@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import re
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
 from conftest import run_git
 from lab import Lab
-from nexus import cli, config, db
+from nexus import background, cli, config, db
 
 PLAN = """
 title: Приветствие в терминале
@@ -268,3 +269,16 @@ def test_agents_resources_and_work_done_by_hand(nexus, lab, user_repo, tmp_path)
     lab.until_objective(objective, "acceptance")
     assert "Ошибка" in nexus("manual", "export", waiting["id"], code=1)
     assert lab.rows(db.agents)[0]["enabled"]
+
+
+def test_the_drive_of_windows_fills_up_first(tmp_path, monkeypatch):
+    """In WSL, Linux sees a terabyte that is a file on a drive with much less."""
+    sizes = {tmp_path: 1000, tmp_path / "c": 7}
+    (tmp_path / "c").mkdir()
+    monkeypatch.setattr(background, "WINDOWS_DRIVE", tmp_path / "c")
+    monkeypatch.setattr("shutil.disk_usage", lambda place: SimpleNamespace(free=sizes[place]))
+    here = config.load(tmp_path)
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    assert background.free_space(here) == 1000
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
+    assert background.free_space(here) == 7

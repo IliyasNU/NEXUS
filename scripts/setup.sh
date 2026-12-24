@@ -14,7 +14,8 @@
 set -euo pipefail
 
 REPOSITORY=https://github.com/IliyasNU/NEXUS
-UV_INSTALLER=https://github.com/astral-sh/uv/releases/latest/download/uv-installer.sh
+UV_INSTALLER=https://github.com/astral-sh/uv/releases/download/0.14.0/uv-installer.sh
+UV_CHECKSUM=1cf969be5fcc047c827961e3d01261692caa370a456a3c422cdb1e8baed247f3 # the script knows those of the program
 APPARMOR_PROFILE=/etc/apparmor.d/nexus-bwrap
 
 ok() { printf '✓ %s\n' "$*"; }
@@ -124,6 +125,7 @@ install_uv() {
     command -v curl >/dev/null || fail "Чтобы скачать uv, нужен curl."
     installer=$(mktemp)
     curl --proto '=https' -sSfL "$UV_INSTALLER" -o "$installer"
+    echo "$UV_CHECKSUM  $installer" | sha256sum --check --status || fail "Загружен не тот файл, что ожидался. Попробуйте ещё раз."
     sh "$installer"
   fi
   ok "$(uv --version)"

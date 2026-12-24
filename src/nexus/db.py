@@ -407,7 +407,8 @@ class Store:
         if url.startswith("postgresql://"):
             url = url.replace("postgresql://", "postgresql+psycopg://", 1)
         args = {"check_same_thread": False, "timeout": 30} if self.sqlite else {}
-        self.engine = create_engine(url, connect_args=args, pool_pre_ping=not self.sqlite)
+        # No limit: every thread uses one connection for a moment, and none should wait for the others.
+        self.engine = create_engine(url, connect_args=args, pool_pre_ping=not self.sqlite, max_overflow=-1)
         self._listeners: list[Callable[[], None]] = []
         self._lock = threading.Lock()
         if self.sqlite:

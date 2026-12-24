@@ -6,7 +6,6 @@ import asyncio
 import base64
 import contextlib
 import json
-import shutil
 import threading
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -23,7 +22,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .. import __version__, bundle, db, isolation, messages, queries
+from .. import __version__, background, bundle, db, isolation, messages, queries
 from ..engine.engine import daemon_running
 from ..plan import parse_yaml
 from ..report import objective_report
@@ -263,7 +262,7 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
             "max_parallel_runs": nexus.config.max_parallel_runs,
             "quota_soft_limit": nexus.config.quota_soft_limit,
             "keep_logs_days": nexus.config.keep_logs_days,
-            "disk_free": shutil.disk_usage(nexus.config.home).free,
+            "disk_free": background.free_space(nexus.config),
         }
         return found
 

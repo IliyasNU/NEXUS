@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -140,7 +141,9 @@ esac
 
 
 def test_sockets_that_lead_outside_are_gone(machine):
-    assert run(machine, "ls -A /run /mnt 2>/dev/null | grep -v -e : -e resolv -e systemd | tr -d '\\n'") == ""
+    """And the drives of Windows. Only the address of the name server may stay: systemd and WSL keep it there."""
+    left = run(machine, "find /run /mnt ! -type d 2>/dev/null").split()
+    assert left in ([], [str(Path("/etc/resolv.conf").resolve())])
 
 
 def test_a_copy_of_nexus_below_tmp_can_run(tmp_path, monkeypatch):

@@ -27,6 +27,7 @@ from .util import NexusError, write_atomic
 LOG_LIMIT = 5 * 1024 * 1024
 PATIENCE = 20.0
 STOPPING = 45.0
+WINDOWS_DRIVE = Path("/mnt/c")
 
 
 def log_file(config: Config) -> Path:
@@ -123,6 +124,13 @@ def autostart(config: Config, on: bool) -> None:
 
 def on_wsl() -> bool:
     return bool(os.environ.get("WSL_DISTRO_NAME"))
+
+
+def free_space(config: Config) -> int:
+    """What is left for NEXUS. The disk of a distribution is a file that grows on a drive of Windows, and that drive
+    is full long before the terabyte that Linux sees."""
+    places = [config.home, *([WINDOWS_DRIVE] if on_wsl() and WINDOWS_DRIVE.exists() else [])]
+    return min(shutil.disk_usage(place).free for place in places)
 
 
 def _from_windows(script: Path) -> bool:

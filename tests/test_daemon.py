@@ -87,9 +87,10 @@ def test_nexus_does_not_start_without_the_sandbox_the_user_insists_on(serve, tmp
 
 
 @pytest.fixture
-def background(tmp_path, database_url):
+def background(tmp_path, database_url, monkeypatch):
     """The commands that need no terminal of their own, and an end for what they started."""
     home, port = tmp_path / "home", free_port()
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)  # no test may put something into the real startup folder
 
     def call(command: str, code: int = 0, **env: str) -> str:
         settings = {"NEXUS_HOME": str(home), "NEXUS_DATABASE_URL": database_url, "NEXUS_PORT": str(port), **env}

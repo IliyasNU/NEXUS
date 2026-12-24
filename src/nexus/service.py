@@ -109,13 +109,13 @@ class Nexus:
     ) -> Row:
         """With `create`, the project begins with an empty repository in a new directory. Without a word about the
         setup, NEXUS derives it from the lock files."""
-        path = linux_path(path)
+        path, given = linux_path(path), _project_settings(settings or {})
         if create:
-            create_repository(path)
+            wanted = path.expanduser().resolve()
+            with self.store.read() as tx:  # before there is anything that would be left behind
+                self._refuse_taken(tx, wanted, name or wanted.name)
+            create_repository(wanted, branch or "main")
         repo, current = inspect_repository(path)
-        if repo.is_relative_to(self.config.home):
-            raise NexusError("Repositories inside the NEXUS home cannot be registered")
-        given = _project_settings(settings or {})
         project_id = new_id("prj")
         hub = self.hub(project_id)
         hub.create()
@@ -124,9 +124,7 @@ class Nexus:
             if not given["setup"]:
                 given["setup"] = [SETUPS[name] for name in locked]
             with self.store.write() as tx:
-                p = db.projects.c
-                if tx.find(db.projects, (p.repo_path == str(repo)) | (p.name == (name or repo.name))):
-                    raise Conflict("A project with this repository or name is already registered")
+                self._refuse_taken(tx, repo, name or repo.name)
                 row = tx.insert(
                     db.projects,
                     id=project_id,
@@ -162,10 +160,7 @@ class Nexus:
             project = tx.get(db.projects, project_id)
             given = {"default_branch": branch, "name": (name or "").strip(), "repo_path": path and str(repo)}
             changes: dict[str, Any] = {k: v for k, v in given.items() if v and v != project[k]}
-            p = db.projects.c
-            taken = (p.name == changes.get("name")) | (p.repo_path == changes.get("repo_path"))
-            if tx.find(db.projects, p.id != project_id, taken):
-                raise Conflict("A project with this repository or name is already registered")
+            self._refuse_taken(tx, repo, {**project, **changes}["name"], project_id)
             if settings:
                 changes["settings"] = _project_settings({**project["settings"], **settings})
             if changes:
@@ -175,11 +170,16 @@ class Nexus:
                 )
             return tx.get(db.projects, project_id)
 
+    def _refuse_taken(self, tx: Tx, repo: Path, name: str, own: str = "") -> None:
+        if repo.is_relative_to(self.config.home):
+            raise NexusError("Repositories inside the NEXUS home cannot be registered")
+        p = db.projects.c
+        if tx.find(db.projects, p.id != own, (p.repo_path == str(repo)) | (p.name == name)):
+            raise Conflict("A project with this repository or name is already registered")
+
     def _moved(self, project: Row, path: Path) -> Path:
         """The repository at its new place. Another one would get the objectives and the memory of this project."""
         repo, _ = inspect_repository(path)
-        if repo.is_relative_to(self.config.home):
-            raise NexusError("Repositories inside the NEXUS home cannot be registered")
         if not self.hub(project["id"]).comes_from(repo, project["default_branch"]):
             raise NexusError("{path} is another repository. Add it as a project of its own", path=repo)
         return repo

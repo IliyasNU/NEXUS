@@ -55,6 +55,7 @@ PATIENCE = 2.0
 beside the loop, so that a pause or another agent's limit does not have to wait for it."""
 SLEEP = 60.0
 LOCK_AGE = 60.0
+ORPHAN_AGE = 3600.0  # a new project gets its row only after its history was copied
 """Git holds a lock in the hub for a fraction of a second. After this many seconds its process is dead."""
 
 
@@ -187,29 +188,38 @@ class Engine:
         return run, tx.maybe(db.objectives, run["objective_id"] if run else what)
 
     def _sweep(self) -> None:
-        """Remove what nothing refers to any more: git locks after a power failure, and old workspaces."""
+        """Remove what nobody needs any more: remains of a power failure, old output and old workspaces."""
+        with self.store.read() as tx:
+            known = {x["id"] for table in (db.projects, db.objectives, db.runs) for x in tx.all(select(table.c.id))}
+        for folder in (self.config.hubs, self.config.assets, self.config.runs):
+            for path in folder.iterdir():
+                if path.stem not in known and _age(path) > ORPHAN_AGE:
+                    shutil.rmtree(path, ignore_errors=True)
         for hub in self.config.hubs.iterdir():
             for lock in [*hub.glob("*.lock"), *hub.glob("refs/**/*.lock"), *hub.glob("objects/*.lock")]:
-                if time.time() - lock.stat().st_mtime > LOCK_AGE:
+                if _age(lock) > LOCK_AGE:
                     lock.unlink(missing_ok=True)
             Hub(hub).tidy()
         for path in self.config.runs.iterdir() if self.config.keep_logs_days else ():
-            if time.time() - path.stat().st_mtime > self.config.keep_logs_days * 86400:
+            if _age(path) > self.config.keep_logs_days * 86400:
                 with self.store.read() as tx:
                     run = tx.maybe(db.runs, path.name)
-                if not run or run["state"] == "finished":
+                if run and run["state"] == "finished":
                     shutil.rmtree(path, ignore_errors=True)
-        if self.config.keep_workspaces:
-            return
-        for path in self.config.workspaces.iterdir():
+        for path in self.config.workspaces.iterdir() if not self.config.keep_workspaces else ():
             with self.store.read() as tx:
                 run = tx.maybe(db.runs, path.name)
-                task = tx.maybe(db.tasks, run["task_id"]) if run else None
-            if run and (
-                run["state"] != "finished" or (run["kind"] == "work" and task and task["state"] not in TASK_FINAL)
-            ):
-                continue
+                if run and (run["state"] != "finished" or self._is_latest(tx, run)):
+                    continue
             shutil.rmtree(path, ignore_errors=True)
+
+    def _is_latest(self, tx: Tx, run: Row) -> bool:
+        """Whether this is what an unfinished task looks like now. The user may want to see it. Copies of a large
+        repository from every attempt before it would only fill the disk."""
+        r, task = db.runs.c, tx.maybe(db.tasks, run["task_id"])
+        if run["kind"] != "work" or not task or task["state"] in TASK_FINAL:
+            return False
+        return tx.find(db.runs, r.task_id == task["id"], r.kind == "work", order=r.seq.desc(), limit=1)[0] == run
 
     # -- results of work -----------------------------------------------------------------------
 
@@ -760,6 +770,14 @@ class Engine:
             for pool in tx.find(db.pools, p.state == "exhausted", p.resets_at < now()):
                 tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
                 tx.event("pool.available", pool_id=pool["id"], why="the limit has reset")
+
+
+def _age(path: Path) -> float:
+    """In seconds. Nothing for what has gone since it was listed."""
+    try:
+        return time.time() - path.stat().st_mtime
+    except FileNotFoundError:
+        return 0.0
 
 
 def _failed(attempts: list[Row]) -> set[str]:

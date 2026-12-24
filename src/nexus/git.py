@@ -417,12 +417,11 @@ def linux_path(given: Path | str) -> Path:
     return Path(text)
 
 
-def create_repository(path: Path) -> None:
+def create_repository(path: Path, branch: str) -> None:
     """An empty repository in a new or an empty directory, for a project that begins with NEXUS."""
-    path = path.expanduser()
     if path.exists() and (not path.is_dir() or any(path.iterdir())):
         raise NexusError("{path} is there already. Name a new directory", path=path)
-    git("init", "-q", "-b", "main", str(path))
+    git("init", "-q", "-b", branch, str(path))
 
 
 def inspect_repository(path: Path) -> tuple[Path, str]:
