@@ -87,6 +87,9 @@ KINDS = {"obj": db.objectives, "tsk": db.tasks, "run": db.runs, "apr": db.approv
          "prj": db.projects, "mem": db.memory, "chk": db.checkpoints}  # fmt: skip
 
 
+CHANGED = {"obj": "objective", "tsk": "task", "run": "run", "chk": "checkpoint"}
+
+
 def resolve(tx: Tx, given: str) -> tuple[str, Row]:
     """Find an object by its id or the beginning of it."""
     kind = given.partition("_")[0]
@@ -382,9 +385,22 @@ def diff(given: Id) -> None:
     found = nexus()
     with found.store.read() as tx:
         kind, row = resolve(tx, given)
-        names = {"obj": "objective", "tsk": "task", "run": "run", "chk": "checkpoint"}
-        project_id, old, new = queries.change_range(tx, names.get(kind, "objective"), row["id"])
+        project_id, old, new = queries.change_range(tx, CHANGED.get(kind, "objective"), row["id"])
     print(found.hub(project_id).diff(old, new), end="")
+
+
+@app.command(name="export")
+def export_(given: Id, directory: Annotated[Path, typer.Argument(metavar="DIR", help="Новый каталог")]) -> None:
+    """Сохранить файлы цели, задачи или запуска, чтобы запустить и проверить их до приёмки."""
+    found = nexus()
+    with found.store.read() as tx:
+        kind, row = resolve(tx, given)
+        project_id, _, new = queries.change_range(tx, CHANGED.get(kind, "objective"), row["id"])
+    target = directory.expanduser().resolve()
+    if target.exists() and not (target.is_dir() and not any(target.iterdir())):
+        raise NexusError("{path} is there already. Name a new directory", path=target)
+    found.hub(project_id).export(new, target)
+    console.print(f"Готово: {escape(str(target))}", soft_wrap=True)
 
 
 @app.command()

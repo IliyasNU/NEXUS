@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -348,6 +348,29 @@ class Hub:
 
     def read_file(self, commit: str, path: str) -> str:
         return self._git("cat-file", "blob", f"{commit}:{path}")
+
+    def open_file(self, commit: str, path: str) -> tuple[int, Iterator[bytes]] | None:
+        """Size and content of a file, or None if it is not there."""
+        _, kind, name = self._entries(commit, path).get(path, "- - -").split()
+        return (
+            (int(self._git("cat-file", "-s", name)), self._stream("cat-file", "blob", name)) if kind == "blob" else None
+        )
+
+    def archive(self, commit: str) -> Iterator[bytes]:
+        """All files of `commit` as a zip file, also those that a project leaves out of its own archives."""
+        (self.path / "info" / "attributes").write_text("* -export-ignore -export-subst\n", encoding="utf-8")
+        return self._stream("archive", "--format=zip", self.resolve(commit))
+
+    def _stream(self, *args: str) -> Iterator[bytes]:
+        """What a command prints, in pieces, because it may be large."""
+        command = ["git", *SETTINGS, *args]
+        with subprocess.Popen(command, env=_env({"GIT_DIR": str(self.path)}), stdout=subprocess.PIPE) as process:
+            assert process.stdout
+            try:
+                while part := process.stdout.read(1 << 20):
+                    yield part
+            finally:
+                process.kill()  # if whoever wanted it has gone away
 
     # -- the user's repository -------------------------------------------------------------
 

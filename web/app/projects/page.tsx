@@ -50,7 +50,7 @@ export default function ProjectsPage() {
             ))}
           </nav>
           <div className="stack" style={{ gap: 32 }}>
-            <Settings key={JSON.stringify([project.id, project.default_branch, project.settings])} project={project} />
+            <Settings key={JSON.stringify({ ...project, memory_entries: 0 })} project={project} />
             <Memory project={project} />
             <Objectives project={project} />
           </div>
@@ -115,7 +115,10 @@ function AddProject({ onClose }: { onClose: () => void }) {
 function Settings({ project }: { project: Project }) {
   const { run, busy, error } = useAction();
   const { setup = [], commands = [] } = project.settings;
+  const router = useRouter();
   const [value, setValue] = useState({
+    name: project.name,
+    path: project.repo_path,
     branch: project.default_branch,
     setup: setup.join("\n"),
     commands: commands.join("\n"),
@@ -124,26 +127,49 @@ function Settings({ project }: { project: Project }) {
     value: value[key],
     onChange: (e: { target: { value: string } }) => setValue({ ...value, [key]: e.target.value }),
   });
-  const saved = { branch: project.default_branch, settings: { setup, commands } };
+  const saved = {
+    name: project.name,
+    path: project.repo_path,
+    branch: project.default_branch,
+    settings: { setup, commands },
+  };
   const wanted = {
+    name: value.name.trim(),
+    path: value.path.trim(),
     branch: value.branch.trim(),
     settings: { setup: lines(value.setup), commands: lines(value.commands) },
   };
   const save = (event: FormEvent) => {
     event.preventDefault();
-    void run(() => send(`/api/projects/${project.id}`, wanted, "PATCH"));
+    const path = wanted.path === saved.path ? undefined : wanted.path; // only a move has to be checked
+    void run(() => send(`/api/projects/${project.id}`, { ...wanted, path }, "PATCH"));
   };
   return (
-    <Section title={t.projects.settings}>
-      <code className="faint" style={{ overflowWrap: "anywhere" }}>
-        {project.repo_path}
-      </code>
+    <Section
+      title={t.projects.settings}
+      actions={
+        <ActionButton
+          className="btn small"
+          action={() => send(`/api/projects/${project.id}`, {}, "DELETE")}
+          confirm={{ title: `${t.projects.remove}: ${project.name}?`, text: t.projects.removeText, danger: true }}
+          onDone={() => router.replace("/projects/")}
+        >
+          {t.projects.remove}
+        </ActionButton>
+      }
+    >
       <form className="stack" style={{ gap: 16 }} onSubmit={save}>
         <div className={css.two}>
+          <Field name={t.projects.name}>
+            <input className="input" required {...input("name")} />
+          </Field>
           <Field name={t.projects.branch} hint={t.projects.branchChange}>
             <input className="input mono" required {...input("branch")} />
           </Field>
         </div>
+        <Field name={t.projects.path} hint={t.projects.pathChange}>
+          <input className="input mono" required {...input("path")} />
+        </Field>
         <div className={css.two}>
           <Field name={t.projects.setup} hint={t.projects.setupHelp}>
             <textarea className="input mono" spellCheck={false} {...input("setup")} />

@@ -286,6 +286,11 @@
   color: var(--ink-3);
 }
 
+/* A button without a frame begins where the text above it does. */
+.flush:first-child {
+  margin-left: -9px;
+}
+
 .inline {
   display: flex;
   align-items: center;

@@ -1,16 +1,18 @@
 "use client";
 
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Download } from "lucide-react";
 import { useMemo, useState } from "react";
-import { useApi } from "@/lib/api";
+import useSWR from "swr";
+import { download, picture, useApi } from "@/lib/api";
 import { readDiff } from "@/lib/diff";
 import type { ChangedFile, Changes } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "./diff.module.css";
-import { Dialog, Empty, Pending } from "./ui";
+import { ActionButton, Dialog, Empty, Pending } from "./ui";
 
 const LARGE = 600; // lines that are shown without asking
 const STEP = 5_000; // and how many more with every click, so that the browser keeps up
+const PICTURE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
 
 const Numbers = ({ file }: { file: ChangedFile }) => (
   <>
@@ -27,6 +29,12 @@ export function DiffView({ source, live }: { source: string; live?: boolean }) {
   if (!data.files.length) return <Empty>{live ? t.diff.noneYet : t.diff.none}</Empty>;
   return (
     <div className="stack">
+      <div>
+        <ActionButton className="btn small" action={() => download(`/api/archive/${source}`)}>
+          <Download size={14} aria-hidden />
+          {t.diff.archive}
+        </ActionButton>
+      </div>
       {data.files.length > 1 && (
         <nav className={css.files} aria-label={t.diff.title}>
           {data.files.map((f, i) => (
@@ -52,7 +60,9 @@ function OneFile({ id, file, source, live }: { id: string; file: ChangedFile; so
   const { binary, modes, lines } = useMemo(() => readDiff(diff), [diff]);
   // Only grows: what somebody is reading does not disappear when the file gets longer.
   const [limit, setLimit] = useState(lines.length <= LARGE ? LARGE : 0);
-  const note = binary ? t.diff.binary : lines.length || cut ? "" : modes.length ? t.diff.modes(modes) : t.diff.empty;
+  const shown = PICTURE.test(file.path);
+  const address = `/api/file/${source}?path=${encodeURIComponent(file.path)}`;
+  const note = binary && shown ? "" : binary ? t.diff.binary : lines.length || cut ? "" : modes.length ? t.diff.modes(modes) : t.diff.empty;
   return (
     <details className={css.file} id={id} open>
       <summary>
@@ -60,7 +70,21 @@ function OneFile({ id, file, source, live }: { id: string; file: ChangedFile; so
         <code className="grow clip">{file.path}</code>
         <span className="faint">{t.diff.status[file.status] ?? file.status}</span>
         <Numbers file={file} />
+        <ActionButton
+          className="btn small quiet icon"
+          aria-label={`${t.diff.download}: ${file.path}`}
+          title={t.diff.download}
+          action={() => download(file.status === "D" ? `${address}&before=true` : address, file.path.split("/").pop())}
+        >
+          <Download size={14} aria-hidden />
+        </ActionButton>
       </summary>
+      {shown && (
+        <div className={css.pictures}>
+          {file.status !== "A" && <Picture address={`${address}&before=true`} name={t.diff.before} />}
+          {file.status !== "D" && <Picture address={address} name={t.diff.after} />}
+        </div>
+      )}
       {note && <p className={`hint ${css.note}`}>{note}</p>}
       {limit > 0 && lines.length > 0 && (
         <div className={css.lines}>
@@ -107,6 +131,16 @@ function OneFile({ id, file, source, live }: { id: string; file: ChangedFile; so
       )}
       {error && <Pending error={error} />}
     </details>
+  );
+}
+
+function Picture({ address, name }: { address: string; name: string }) {
+  const { data, error } = useSWR(address, picture, { revalidateOnFocus: false });
+  return (
+    <figure>
+      <figcaption className="hint">{name}</figcaption>
+      {data ? <img src={data} alt={name} /> : <Pending error={error} />}
+    </figure>
   );
 }
 

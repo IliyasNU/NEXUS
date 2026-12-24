@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -223,7 +223,8 @@ test("somebody outside of NEXUS gets the files and brings back a patch", async (
     patch,
     `--- /dev/null\n+++ b/export.py\n@@ -0,0 +1 @@\n+READY = True\n` +
       `--- /dev/null\n+++ "b/товары \\"новые\\".csv"\n@@ -0,0 +1,700 @@\n${rows}` +
-      `--- /dev/null\n+++ b/wide.txt\n@@ -0,0 +1,700 @@\n${wide}`,
+      `--- /dev/null\n+++ b/wide.txt\n@@ -0,0 +1,700 @@\n${wide}` +
+      `--- /dev/null\n+++ b/logo.svg\n@@ -0,0 +1 @@\n+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"/>\n`,
   );
   await page.getByLabel("Что сделано и что осталось").fill("Выгрузка готова.");
   await page.getByLabel(/Архив с изменёнными файлами/).setInputFiles(patch);
@@ -244,6 +245,16 @@ test("somebody outside of NEXUS gets the files and brings back a patch", async (
   await cut.getByRole("button", { name: "Показать файл до конца" }).click();
   await expect(cut.getByRole("row", { name: /строка 700 / })).toBeVisible();
   await expect(cut.getByRole("row", { name: /строка 1 / })).toBeVisible();
+
+  const picture = dialog.getByRole("img", { name: "Стало" });
+  await expect.poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(40);
+  const [saved] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "Скачать файл: export.py" }).click(),
+  ]);
+  expect(saved.suggestedFilename()).toBe("export.py");
+  expect(readFileSync(await saved.path(), "utf-8")).toBe("READY = True\n");
+  await expect(dialog.getByRole("row", { name: "+ READY = True" })).toBeVisible(); // the button does not fold the file
 });
 
 test("changes appear without reloading: a running agent loses its limit", async ({ page, context }) => {
@@ -330,6 +341,50 @@ test("agents and resources can be set up", async ({ page, request }) => {
   await dialog.getByLabel("Ресурс").selectOption("claude-api");
   await dialog.getByRole("button", { name: "Добавить агента" }).click();
   await expect(refusal(page)).toContainText("не сообщает стоимость");
+  await dialog.getByRole("button", { name: "Закрыть" }).click();
+});
+
+test("agents, resources and projects can be changed and removed", async ({ page, request }) => {
+  await call(request, "POST", "/pools", { id: "spare-plan", provider: "openai", label: "Запасной" });
+  await call(request, "POST", "/agents", { id: "spare", adapter: "mock", pool_id: "spare-plan" });
+  await nav(page, "Агенты и ресурсы").click();
+  const dialog = page.getByRole("dialog");
+  const spare = page.locator('[data-agent="spare"]');
+  await spare.getByRole("button", { name: "Изменить" }).click();
+  await dialog.getByLabel("Модель").fill("big");
+  await dialog.getByLabel("Глубина рассуждений").fill("high");
+  await dialog.getByLabel("Навыки").fill("react, sql");
+  await dialog.getByRole("button", { name: "Сохранить" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(spare).toContainText("Имитация агента, big, high");
+  await expect(spare).toContainText("Навыки: react, sql");
+  await expect(spare.getByLabel("разработка")).toBeChecked(); // the roles stay
+
+  const pool = page.locator('[data-pool="spare-plan"]');
+  await pool.getByRole("button", { name: "Изменить" }).click();
+  await dialog.getByRole("button", { name: "Убрать ресурс" }).click();
+  await dialog.last().getByRole("button", { name: "Убрать ресурс" }).click();
+  await expect(refusal(page)).toContainText("ещё пользуются агенты: spare");
+  await dialog.last().getByRole("button", { name: "Отмена" }).click();
+  await dialog.getByRole("button", { name: "Отмена" }).click();
+  await spare.getByRole("button", { name: "Изменить" }).click();
+  await dialog.getByRole("button", { name: "Убрать агента" }).click();
+  await dialog.last().getByRole("button", { name: "Убрать агента" }).click();
+  await expect(spare).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+
+  const repository = stage("extra");
+  execFileSync("git", ["init", "-q", "-b", "main", repository]);
+  await call(request, "POST", "/projects", { path: repository });
+  await nav(page, "Проекты").click();
+  const list = page.getByRole("navigation", { name: "Проекты" });
+  await list.getByRole("link", { name: /extra/ }).click();
+  await page.getByLabel("Имя").fill("Заметки");
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(list.getByRole("link", { name: /Заметки/ })).toBeVisible();
+  await page.getByRole("button", { name: "Удалить проект" }).click();
+  await dialog.getByRole("button", { name: "Удалить проект" }).click();
+  await expect(list.getByRole("link", { name: /Заметки/ })).toHaveCount(0);
 });
 
 test("an objective with tasks of one's own runs to the end", async ({ page }) => {

@@ -393,7 +393,9 @@
     "Agents of this project are still stopping. Try again in a moment": "Агенты этого проекта ещё останавливаются. Повторите через несколько секунд",
     "A name cannot be empty": "Название не может быть пустым",
     "Agents still draw on this pool: {names}. Remove them first": "Этим ресурсом ещё пользуются агенты: {names}. Сначала уберите их",
-    "Agent {id} is working. Give its task to another agent or pause it first": "Агент {id} сейчас работает. Сначала передайте его задачу другому или поставьте её на паузу"
+    "Agent {id} is working. Give its task to another agent or pause it first": "Агент {id} сейчас работает. Сначала передайте его задачу другому или поставьте её на паузу",
+    "{path} is not part of this version": "{path}: в этой версии такого файла нет",
+    "{path} is there already. Name a new directory": "{path}: здесь уже что-то есть. Укажите новый каталог"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",

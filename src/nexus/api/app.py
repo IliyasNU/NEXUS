@@ -39,11 +39,12 @@ Position = Annotated[int, Query(ge=0, lt=BIG)]
 # Everything the dashboard needs comes from NEXUS itself. Next.js puts its start data into inline scripts.
 CONTENT_POLICY = (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
+    "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
     "frame-ancestors 'none'"
 )
 
 
+Changed = Literal["objective", "task", "run", "checkpoint"]
 Parallel = Annotated[int, Field(ge=1, le=32)]
 Priority = Annotated[int, Field(ge=-1000, le=1000)]
 
@@ -338,11 +339,30 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
             return queries.brief(tx, handoff_id)
 
     @api.get("/diff/{kind}/{row_id}")
-    def diff(kind: Literal["objective", "task", "run", "checkpoint"], row_id: str, path: str | None = None) -> Any:
+    def diff(kind: Changed, row_id: str, path: str | None = None) -> Any:
         """What an objective, a task, a run or a single checkpoint changed."""
         with store.read() as tx:
             project_id, old, new = queries.change_range(tx, kind, row_id)
         return queries.changes(nexus.hub(project_id), old, new, path)
+
+    @api.get("/file/{kind}/{row_id}")
+    def file(kind: Changed, row_id: str, path: str, before: bool = False) -> Response:
+        """One file after the change, or before it. It comes from an agent, so a browser may save but not open it."""
+        with store.read() as tx:
+            project_id, old, new = queries.change_range(tx, kind, row_id)
+        found = nexus.hub(project_id).open_file(old if before else new, path)
+        if not found:
+            raise NotFound("{path} is not part of this version", path=path)
+        headers = {"Content-Length": str(found[0]), "Content-Disposition": "attachment"}
+        return StreamingResponse(found[1], media_type="application/octet-stream", headers=headers)
+
+    @api.get("/archive/{kind}/{row_id}")
+    def archive(kind: Changed, row_id: str) -> Response:
+        """The whole project as it is after the change, to look at it or to try it out before it is accepted."""
+        with store.read() as tx:
+            project_id, _, new = queries.change_range(tx, kind, row_id)
+        headers = {"Content-Disposition": f'attachment; filename="nexus-{row_id}.zip"'}
+        return StreamingResponse(nexus.hub(project_id).archive(new), media_type="application/zip", headers=headers)
 
     @api.get("/projects/{project_id}/memory")
     def memory(project_id: str) -> list[dict[str, Any]]:

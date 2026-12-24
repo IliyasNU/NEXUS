@@ -41,7 +41,7 @@ export async function getLog(path: string): Promise<{ text: string; size: number
   return { text: await response.text(), size: Number(response.headers.get("X-Full-Size")) };
 }
 
-export async function send<T = unknown>(path: string, body: unknown = {}, method: "POST" | "PATCH" = "POST"): Promise<T> {
+export async function send<T = unknown>(path: string, body: unknown = {}, method: "POST" | "PATCH" | "DELETE" = "POST"): Promise<T> {
   const headers = { "Content-Type": "application/json" };
   return (await request(path, { method, body: JSON.stringify(body), headers })).json();
 }
@@ -53,6 +53,13 @@ export async function download(path: string, called = "nexus"): Promise<void> {
   const href = URL.createObjectURL(await response.blob());
   Object.assign(document.createElement("a"), { href, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(href), 10_000);
+}
+
+/** A picture as an address that `<img>` can load, because it cannot send the key itself. */
+export async function picture(path: string): Promise<string> {
+  const content = await (await request(path)).blob();
+  // Browsers recognise pictures by their first bytes, except for this kind, which is text. In `<img>` it runs no scripts.
+  return URL.createObjectURL(new Blob([content], { type: /\.svg(&|$)/i.test(path) ? "image/svg+xml" : "" }));
 }
 
 /** The server sends at least a sign of life every 15 seconds. After sleep a connection can be dead without an end. */

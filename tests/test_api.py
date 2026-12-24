@@ -96,6 +96,59 @@ def test_errors_are_explained_in_russian(api):
     assert bad.status_code == 422 and "typo" in bad.json()["error"]["message"]
 
 
+def test_the_files_of_a_result_can_be_looked_at_before_it_is_accepted(api, lab, user_repo):
+    (user_repo / ".gitattributes").write_text("tests export-ignore\n")  # not for the archives of the project itself
+    (user_repo / "logo.png").write_bytes(b"\x89PNG old")
+    run_git(user_repo, "add", "-A")
+    run_git(user_repo, "commit", "-qm", "logo")
+    lab.nexus.add_pool("chat", "openai", "Chat", "none")
+    lab.nexus.add_agent("dots", "manual", "chat")
+    tasks = [{"key": "logo", "title": "New logo", "agent": "dots", "checks": [{"id": "a", "run": "true"}]}]
+    project = lab.nexus.add_project(user_repo)
+    objective = lab.nexus.create_objective(project["id"], {"title": "Logo", "tasks": [{**tasks[0], "review": False}]})
+    run = lab.run_until(lambda: next((r for r in lab.runs() if r["state"] == "running"), None))
+    picture = b"\x89PNG\r\n\x1a\n\0\xff" + bytes(range(256)) * 9000  # more than one piece
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as packed:
+        packed.writestr("logo.png", picture)
+        packed.writestr("tests/имя с пробелом.txt", "x")
+    lab.nexus.deliver(run["id"], archive=archive.getvalue())
+    lab.nexus.submit(run["id"], "dots", "done")
+    lab.until_objective(objective["id"], "acceptance")
+
+    here = f"/api/file/objective/{objective['id']}"
+    after = api.get(here, params={"path": "logo.png"})
+    assert after.content == picture and after.headers["content-type"] == "application/octet-stream"
+    assert after.headers["content-disposition"] == "attachment"  # a page written by an agent must not open as ours
+    assert api.get(here, params={"path": "logo.png", "before": True}).content == b"\x89PNG old"
+    assert api.get(here, params={"path": "tests/имя с пробелом.txt"}).content == b"x"
+    for wrong in ("nothing.txt", "tests", "", "../../nexus.db", "/etc/passwd"):
+        assert api.get(here, params={"path": wrong}).status_code in (400, 404), wrong
+    whole = api.get(f"/api/archive/objective/{objective['id']}")
+    names = zipfile.ZipFile(io.BytesIO(whole.content)).namelist()
+    assert {"README.md", "logo.png", "tests/имя с пробелом.txt"} <= set(names)
+    assert api.get("/api/archive/run/run_x").status_code == 404
+
+
+def test_agents_pools_and_projects_can_be_changed_and_removed(api, lab, user_repo):
+    lab.agent("alpha")
+    project = lab.nexus.add_project(user_repo)
+    changed = api.patch(
+        "/api/agents/alpha", json={"config": {"model": "big"}, "capabilities": ["work", "python"]}
+    ).json()
+    assert changed["config"]["model"] == "big" and "python" in changed["capabilities"]
+    assert "model" not in api.patch("/api/agents/alpha", json={"config": {"model": None}}).json()["config"]
+    assert api.patch("/api/pools/pool-alpha", json={"label": "Plan"}).json()["label"] == "Plan"
+    assert api.patch(f"/api/projects/{project['id']}", json={"name": "shop"}).json()["name"] == "shop"
+    refused = api.request("DELETE", "/api/pools/pool-alpha", json={})
+    assert refused.status_code == 409 and "alpha" in refused.json()["error"]["message"]
+    for path in ("agents/alpha", "pools/pool-alpha", f"projects/{project['id']}"):
+        assert api.request("DELETE", f"/api/{path}", json={}).json() == {"ok": True}
+        assert api.request("DELETE", f"/api/{path}", json={}).status_code == 404
+    state = api.get("/api/state").json()
+    assert (state["agents"], state["pools"], state["projects"]) == ([], [], [])
+
+
 # -- the whole way through ----------------------------------------------------------------------------
 
 

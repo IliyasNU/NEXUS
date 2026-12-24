@@ -194,6 +194,31 @@ def test_settings_from_every_place(lab, monkeypatch):
     assert found.idle_timeout == 0
 
 
+def test_agents_and_projects_can_be_changed_and_removed(nexus, lab, user_repo, tmp_path):
+    lab.agent("solo", recipe="files", files={"hello": {"hi.txt": "hi\n"}})
+    shown = nexus("agent", "set", "solo", "--model", "big", "--priority", 7, "--role", "work", "--role", "python")
+    assert "solo" in shown
+    [agent] = lab.rows(db.agents)
+    assert (agent["config"]["model"], agent["priority"], agent["capabilities"]) == ("big", 7, ["work", "python"])
+    nexus("agent", "set", "solo", "--model", "")
+    assert "model" not in lab.rows(db.agents)[0]["config"] and "behaviour" in lab.rows(db.agents)[0]["config"]
+    nexus("project", "add", user_repo, "--name", "hello")
+    assert "shop" in nexus("project", "set", "hello", "--name", "shop", "--path", user_repo.rename(tmp_path / "moved"))
+    plan = tmp_path / "plan.yaml"
+    plan.write_text(PLAN)
+    objective = number("obj", nexus("submit", "shop", plan))
+    lab.until_objective(objective, "acceptance")
+
+    nexus("export", objective, tmp_path / "try")
+    assert (tmp_path / "try" / "hi.txt").read_text() == "hi\n"
+    assert "уже что-то есть" in nexus("export", objective, tmp_path / "try", code=1)
+    assert "незавершённые цели" in nexus("project", "remove", "shop", "--yes", code=1)
+    nexus("cancel", objective)
+    assert "moved" in nexus("project", "remove", "shop", "--yes")
+    assert "Убран" in nexus("agent", "remove", "solo") and "Убран" in nexus("pool", "remove", "pool-solo")
+    assert "пока пусто" in nexus("agent", "list") and "пока пусто" in nexus("project", "list")
+
+
 def test_the_settings_of_a_project(nexus, user_repo):
     nexus("project", "add", user_repo, "--name", "hello", "--setup", "npm ci")
     run_git(user_repo, "branch", "next")

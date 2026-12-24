@@ -189,6 +189,10 @@ export function ActionButton({
       onDone?.();
     }
   };
+  const stop = () => {
+    setAsking(false);
+    clear(); // it was read in the question already
+  };
   return (
     <>
       <button
@@ -206,14 +210,14 @@ export function ActionButton({
         </Dialog>
       )}
       {asking && confirm && (
-        <Dialog title={confirm.title} onClose={() => setAsking(false)}>
+        <Dialog title={confirm.title} onClose={stop}>
           <p>{confirm.text}</p>
           <ErrorNote>{error}</ErrorNote>
           <div className="row">
             <button type="button" className={`btn ${confirm.danger ? "danger" : "primary"}`} disabled={busy} onClick={go}>
               {children}
             </button>
-            <button type="button" className="btn quiet" onClick={() => setAsking(false)}>
+            <button type="button" className="btn quiet" onClick={stop}>
               {t.common.cancel}
             </button>
           </div>

@@ -103,6 +103,7 @@ export default function AgentsPage() {
 function PoolActions({ pool }: { pool: Pool }) {
   const { run, busy, error } = useAction();
   const [usd, setUsd] = useState(String(pool.authorized_usd || ""));
+  const [editing, setEditing] = useState(false);
   return (
     <>
       {pool.observed_at && (
@@ -110,13 +111,16 @@ function PoolActions({ pool }: { pool: Pool }) {
           {words.observed} <Time value={pool.observed_at} />
         </p>
       )}
-      {pool.state === "exhausted" && (
-        <div>
+      <div className="row">
+        {pool.state === "exhausted" && (
           <ActionButton className="btn small" action={() => send(`/api/pools/${pool.id}/available`)}>
             {words.available}
           </ActionButton>
-        </div>
-      )}
+        )}
+        <button type="button" className={`btn small quiet ${css.flush}`} onClick={() => setEditing(true)}>
+          {t.common.edit}
+        </button>
+      </div>
       {pool.billing === "api" && (
         <form
           className={css.inline}
@@ -143,13 +147,68 @@ function PoolActions({ pool }: { pool: Pool }) {
         </form>
       )}
       <ErrorNote>{error}</ErrorNote>
+      {editing && <EditPool pool={pool} onClose={() => setEditing(false)} />}
     </>
+  );
+}
+
+function EditPool({ pool, onClose }: { pool: Pool; onClose: () => void }) {
+  const [label, setLabel] = useState(pool.label);
+  return (
+    <EditForm
+      title={pool.id}
+      save={() => send(`/api/pools/${pool.id}`, { label }, "PATCH")}
+      remove={{ name: words.removePool, text: words.removePoolText, action: () => send(`/api/pools/${pool.id}`, {}, "DELETE") }}
+      onClose={onClose}
+    >
+      <Field name={words.poolLabel}>
+        <input className="input" required value={label} onChange={(e) => setLabel(e.target.value)} />
+      </Field>
+    </EditForm>
+  );
+}
+
+/** What can be changed about an agent or a pool, and the way to get rid of it. */
+function EditForm(props: {
+  title: string;
+  save: () => Promise<unknown>;
+  remove: { name: string; text: string; action: () => Promise<unknown> };
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const { run, busy, error } = useAction();
+  const { name, text, action } = props.remove;
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (await run(props.save)) props.onClose();
+  };
+  return (
+    <Dialog title={`${t.common.edit}: ${props.title}`} onClose={props.onClose}>
+      <form className="stack" style={{ gap: 16 }} onSubmit={submit}>
+        {props.children}
+        <ErrorNote>{error}</ErrorNote>
+        <div className="row">
+          <button type="submit" className="btn primary" disabled={busy}>
+            {t.common.save}
+          </button>
+          <button type="button" className="btn quiet" onClick={props.onClose}>
+            {t.common.cancel}
+          </button>
+          <span style={{ marginLeft: "auto" }}>
+            <ActionButton action={action} confirm={{ title: `${name}?`, text, danger: true }} onDone={props.onClose}>
+              {name}
+            </ActionButton>
+          </span>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
 function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
   const change = (part: object) => send(`/api/agents/${agent.id}`, part, "PATCH");
   const skills = agent.capabilities.filter((c) => !ROLES.includes(c));
+  const [editing, setEditing] = useState(false);
   const others = (role: string) => agent.capabilities.filter((c) => c !== role);
   return (
     <li className={`${css.agent} ${agent.enabled ? "" : css.off}`} data-agent={agent.id}>
@@ -176,8 +235,7 @@ function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
       </div>
       <dl className="hint">
         <Line name={words.adapter}>
-          {adapterTitle(agent.adapter, agent.adapter_title)}
-          {agent.config.model ? `, ${String(agent.config.model)}` : ""}
+          {[adapterTitle(agent.adapter, agent.adapter_title), agent.config.model, agent.config.effort].filter(Boolean).join(", ")}
         </Line>
         <Line name={words.pool}>{pool?.label ?? agent.pool_id}</Line>
         <Line name={words.integration}>{label("adapter_status", agent.integration)}</Line>
@@ -209,11 +267,61 @@ function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
         <ActionButton className="btn small" action={() => send(`/api/agents/${agent.id}/probe`)}>
           {words.probe}
         </ActionButton>
+        <button type="button" className="btn small" onClick={() => setEditing(true)}>
+          {t.common.edit}
+        </button>
         <Toggle checked={agent.enabled} save={(enabled) => change({ enabled })}>
           {words.enabled}
         </Toggle>
       </div>
+      {editing && <EditAgent agent={agent} onClose={() => setEditing(false)} />}
     </li>
+  );
+}
+
+function EditAgent({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+  const { model, effort } = agent.config;
+  const [value, setValue] = useState({
+    name: agent.name,
+    model: String(model ?? ""),
+    effort: String(effort ?? ""),
+    skills: agent.capabilities.filter((c) => !ROLES.includes(c)).join(", "),
+  });
+  const input = (key: keyof typeof value) => ({
+    value: value[key],
+    onChange: (e: { target: { value: string } }) => setValue({ ...value, [key]: e.target.value }),
+  });
+  const save = () => {
+    const skills = value.skills.split(",").map((s) => s.trim());
+    const capabilities = [...agent.capabilities.filter((c) => ROLES.includes(c)), ...skills.filter(Boolean)];
+    const config = { model: value.model.trim() || null, effort: value.effort.trim() || null };
+    const body = { name: value.name, capabilities, ...(agent.automated && { config }) };
+    return send(`/api/agents/${agent.id}`, body, "PATCH");
+  };
+  return (
+    <EditForm
+      title={agent.id}
+      save={save}
+      remove={{ name: words.removeAgent, text: words.removeAgentText, action: () => send(`/api/agents/${agent.id}`, {}, "DELETE") }}
+      onClose={onClose}
+    >
+      <Field name={words.shownAs}>
+        <input className="input" required {...input("name")} />
+      </Field>
+      {agent.automated && (
+        <div className={css.two}>
+          <Field name={words.model} hint={words.modelHelp}>
+            <input className="input mono" {...input("model")} />
+          </Field>
+          <Field name={words.effort} hint={words.effortHelp}>
+            <input className="input mono" {...input("effort")} />
+          </Field>
+        </div>
+      )}
+      <Field name={t.task.needs} hint={words.skillsHelp}>
+        <input className="input" {...input("skills")} />
+      </Field>
+    </EditForm>
   );
 }
 
