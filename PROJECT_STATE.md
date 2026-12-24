@@ -16,8 +16,7 @@ As of 2026-12-24. The state of every single feature is in the
 | M4 Control and trust | done, with simulated agents | [test_integrity.py](tests/test_integrity.py), [test_spending.py](tests/test_spending.py) |
 | M5 API and MCP | done | [test_api.py](tests/test_api.py), [test_mcp.py](tests/test_mcp.py) |
 | M6 Dashboard | done | [dashboard.spec.ts](web/e2e/dashboard.spec.ts) clicks through it in Chromium |
-| M7 Hardening | done | [test_isolation.py](tests/test_isolation.py). Reviewers who had not written the code went through the core, then through the command line, the API and the dashboard, and last through the fixes that came out of it. Before 1.0, one more read the code again and another one walked
-through installation, guide and dashboard as a new user. What they found is fixed and has a test, `tests/test_review_*.py` for the core and the rest next to what it concerns, or it is named as a limit in [ADR 0005](docs/adr/0005-separation-of-duties.md) |
+| M7 Hardening | done | [test_isolation.py](tests/test_isolation.py). Reviewers who had not written the code went through the core, then through the command line, the API and the dashboard, and last through the fixes that came out of it. Before 1.0, one more read the code again and another one walked through installation, guide and dashboard as a new user. What they found is fixed and has a test, `tests/test_review_*.py` for the core and the rest next to what it concerns, or it is named as a limit in [ADR 0005](docs/adr/0005-separation-of-duties.md) |
 | M8 A product, not a repository | done | [test_daemon.py](tests/test_daemon.py), [test_manage.py](tests/test_manage.py), the jobs `package`, `wsl` and `dashboard` of [ci.yml](.github/workflows/ci.yml), and the measurements below |
 
 CI runs all of this on every push: the suite on SQLite, on PostgreSQL and inside of WSL2 on Windows, with the
