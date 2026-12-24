@@ -168,6 +168,7 @@ def test_mistakes_are_explained_in_one_line(nexus, lab, user_repo, tmp_path, mon
         ("max_parallel_runs = true", {}, "нужно целое число больше нуля, а указано True"),
         ('idle_timeout = "900"', {}, "idle_timeout: нужно число секунд или 0"),
         ("run_timeout = -1", {}, "run_timeout: нужно число секунд или 0"),
+        ('keep_logs_days = "90"', {}, "keep_logs_days: нужно число дней или 0"),
         ("keep_workspaces = 1", {}, "keep_workspaces: нужно true или false"),
         ("", {"NEXUS_KEEP_WORKSPACES": "maybe"}, "keep_workspaces: нужно true или false"),
         ('isolation = "docker"', {}, "isolation: auto, bwrap или none"),

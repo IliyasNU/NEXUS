@@ -96,7 +96,7 @@ class Probe:
 
 CONFIG: dict[str, Any] = {
     "model": str, "effort": str, "executable": str, "network": bool, "skip_login_check": bool, "behaviour": dict,
-    "arguments": list, "env_passthrough": list, "writable": list, "env": dict,
+    "arguments": list, "env_passthrough": list, "writable": list, "env": dict, "home": str,
 }  # fmt: skip
 
 
@@ -123,6 +123,8 @@ class Adapter:
     capabilities: ClassVar[Capabilities]
     usual_paths: ClassVar[tuple[str, ...]] = ()
     """Where the CLI keeps things unless a variable says otherwise. The user's own sessions may still do so."""
+    home_variable: ClassVar[str] = ""
+    """That variable, if there is one. With it an agent can have a sign-in of its own (`home` in its settings)."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = config or {}
@@ -150,6 +152,10 @@ class Adapter:
         """The same, but the CLI may only read these."""
         return []
 
+    def elsewhere(self) -> str | None:
+        """The directory that takes the place of the usual one, if there is any."""
+        return self.config.get("home") or os.environ.get(self.home_variable) or None
+
     # -- shared ----------------------------------------------------------------------------
 
     @property
@@ -160,6 +166,8 @@ class Adapter:
         env = {k: v for k in SAFE_ENV if (v := os.environ.get(k))}
         env.update({k: v for k, v in os.environ.items() if k.startswith("LC_")})
         env["PATH"] = _clean_path(env.get("PATH", os.defpath))
+        if home := self.config.get("home"):
+            env[self.home_variable] = home
         wanted = {name: os.environ.get(name) for name in self.config.get("env_passthrough", [])}
         wanted.update(self.config.get("env", {}))
         if billing != "api" and (refused := BILLING_ENV & set(wanted)):
@@ -170,6 +178,11 @@ class Adapter:
             )
         env.update({k: str(v) for k, v in wanted.items() if v is not None})
         return env
+
+    def sign_in(self) -> int:
+        """Let the user sign in, in this terminal. Returns the exit code of the program."""
+        command = [self.program, *self.login_hint.split()[1:]]
+        return subprocess.run(command, env=self.environment("subscription"), check=False).returncode
 
     def run_quick(self, *args: str, timeout: float = 20, **options: Any) -> subprocess.CompletedProcess[str]:
         """A short, free call of the CLI, such as `--version`."""

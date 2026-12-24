@@ -290,6 +290,7 @@ function Log({ run, setup }: { run: RunDetail; setup: boolean }) {
   const [log, setLog] = useState<{ text: string; size: number }>();
   const address = `/api/runs/${run.id}/log?stream=${stream}`;
   const seen = run.state === "finished";
+  const { data: state } = useOverview();
   useEffect(() => {
     let current = true;
     const load = async () => {
@@ -319,7 +320,11 @@ function Log({ run, setup }: { run: RunDetail; setup: boolean }) {
           </ActionButton>
         </div>
       )}
-      {log?.text ? <pre className={css.text}>{log.text}</pre> : <Empty>{t.run.noEvents}</Empty>}
+      {log?.text ? (
+        <pre className={css.text}>{log.text}</pre>
+      ) : (
+        log && <Empty>{seen ? t.run.noLog(state?.system.keep_logs_days ?? 0) : t.run.noEvents}</Empty>
+      )}
     </>
   );
 }

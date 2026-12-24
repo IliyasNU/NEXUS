@@ -136,6 +136,9 @@ export interface State {
     isolation: { mode: string; works: boolean; detail: string };
     max_parallel_runs: number;
     quota_soft_limit: number;
+    /** After how many days the raw output of a run is deleted. 0: never. */
+    keep_logs_days: number;
+    disk_free: number;
   };
 }
 

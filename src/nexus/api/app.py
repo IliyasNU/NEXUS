@@ -6,6 +6,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import shutil
 import threading
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -260,6 +261,8 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
             "isolation": {"mode": nexus.config.isolation, "works": works, "detail": messages.detail(why)},
             "max_parallel_runs": nexus.config.max_parallel_runs,
             "quota_soft_limit": nexus.config.quota_soft_limit,
+            "keep_logs_days": nexus.config.keep_logs_days,
+            "disk_free": shutil.disk_usage(nexus.config.home).free,
         }
         return found
 

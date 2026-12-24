@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { type FormEvent, type ReactNode, Suspense, useEffect, useState } from "react";
 import { get, refresh, signIn, useAction, useApi } from "@/lib/api";
+import { bytes } from "@/lib/format";
 import { Live, useConnection } from "@/lib/live";
 import type { State } from "@/lib/types";
 import { t } from "@/strings/ru";
@@ -164,7 +165,13 @@ function ThemeButton() {
 function Notices({ state }: { state?: State }) {
   const connection = useConnection();
   const text =
-    connection === "offline" ? t.shell.offline : state && !state.system.running ? t.shell.engineOffHelp : undefined;
+    connection === "offline"
+      ? t.shell.offline
+      : state && !state.system.running
+        ? t.shell.engineOffHelp
+        : state && state.system.disk_free < 1e9
+          ? t.shell.diskFull(bytes(state.system.disk_free))
+          : undefined;
   return text ? (
     <p className={css.notice} role="status">
       <TriangleAlert size={16} color="var(--warn)" aria-hidden />

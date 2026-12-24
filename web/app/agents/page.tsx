@@ -396,7 +396,7 @@ function Adapters({ list }: { list: AdapterInfo[] }) {
 }
 
 function System({ state }: { state: State }) {
-  const { isolation, max_parallel_runs, quota_soft_limit, version } = state.system;
+  const { isolation, max_parallel_runs, quota_soft_limit, keep_logs_days, version } = state.system;
   const isolated = isolation.works && isolation.mode !== "none";
   return (
     <Section title={words.system}>
@@ -410,6 +410,8 @@ function System({ state }: { state: State }) {
         <dd>{max_parallel_runs}</dd>
         <dt>{words.softLimit}</dt>
         <dd>{percent(quota_soft_limit)}</dd>
+        <dt>{words.keepLogs}</dt>
+        <dd>{words.keptLogs(keep_logs_days)}</dd>
         <dt>{words.version}</dt>
         <dd>{version}</dd>
       </dl>

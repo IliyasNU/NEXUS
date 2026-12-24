@@ -7,8 +7,9 @@ import subprocess
 import pytest
 
 from lab import Lab
-from nexus import isolation
+from nexus import db, isolation
 from nexus.agents.registry import adapter_for
+from nexus.util import NexusError
 
 pytestmark = pytest.mark.skipif(not isolation.works()[0], reason=isolation.works()[1])
 
@@ -30,9 +31,13 @@ def machine(tmp_path, monkeypatch):
 
 def run(machine, script: str, command: list[str] | None = None) -> str:
     home = machine / "nexus"
-    command = command or isolation.prefix(
-        home=home, writable=[home / "workspaces" / "run"], state_paths=["~/.claude"], hidden=["~/.codex"]
-    )
+    own = {
+        "home": home,
+        "writable": [home / "workspaces" / "run"],
+        "state_paths": ["~/.claude"],
+        "hidden": ["~/.codex"],
+    }
+    command = [*(command or isolation.prefix(**own))]
     # The fixture lives in /tmp, which the sandbox replaces: put it back read-only, before the other rules.
     at = command.index("/tmp") + 1
     command[at:at] = ["--ro-bind", str(machine), str(machine)]
@@ -92,6 +97,46 @@ def test_a_sign_in_of_its_own_for_nexus_hides_the_one_of_the_user(machine, monke
         command = lab.engine.runs._sandbox(machine / "nexus" / "workspaces" / "run", adapter_for(name, {}))
         out = run(machine, f"{everything} 2>/dev/null", command)
         assert out == seen, name
+
+
+def test_an_agent_can_have_a_sign_in_of_its_own(machine, database_url):
+    """Signed in with `nexus agent login`, it shares nothing with the sessions of the user."""
+    program = machine / "claude"  # stands in for the real one: it knows a user if there is a file `login`
+    program.write_text("""#!/bin/sh
+where=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+case "$*" in
+  --version) echo 1.0 ;;
+  "auth status") test -e "$where/login" && echo '{"loggedIn": true}' || echo '{"loggedIn": false}' ;;
+  "auth login") test -e "$HOME/refuse" || echo "login for nexus" > "$where/login" ;;
+esac
+""")
+    program.chmod(0o755)
+    lab = Lab(machine / "nexus", database_url)
+    lab.nexus.add_pool("claude", "anthropic", "Claude")
+    lab.nexus.add_agent("claude", "claude-code", "claude", config={"executable": str(program), "model": "big"})
+    (machine / "refuse").touch()
+    with pytest.raises(NexusError, match="not ready"):
+        lab.nexus.sign_in_agent("claude")
+    assert "home" not in lab.rows(db.agents)[0]["config"]  # it goes on as before
+    (machine / "refuse").unlink()
+
+    agent = lab.nexus.sign_in_agent("claude")
+    home = machine / "nexus" / "agents" / "claude"
+    assert (agent["health"], agent["config"]["home"], agent["config"]["model"]) == ("ready", str(home), "big")
+    adapter = adapter_for("claude-code", agent["config"])
+    assert adapter.environment("subscription")["CLAUDE_CONFIG_DIR"] == str(home)
+    command = lab.engine.runs._sandbox(machine / "nexus" / "workspaces" / "run", adapter)
+    seen = run(machine, f"cat {home}/login {machine}/.claude/login 2>&1; ls {machine}/nexus", command)
+    assert "login for nexus" in seen and "claude login" not in seen and "token" not in seen
+    run(machine, f"echo renewed > {home}/new && mv {home}/new {home}/login; echo x > {home}/settings.json", command)
+    assert (home / "login").read_text() == "renewed\n"
+    others = lab.engine.runs._sandbox(machine / "nexus" / "workspaces" / "run", adapter_for("codex", {}))
+    assert "No such file" in run(machine, f"cat {home}/login", others)
+
+    assert "home" not in lab.nexus.sign_in_agent("claude", own=False)["config"]
+    lab.nexus.add_agent("agy", "antigravity", "claude")
+    with pytest.raises(NexusError, match="of its own"):
+        lab.nexus.sign_in_agent("agy")
 
 
 def test_sockets_that_lead_outside_are_gone(machine):

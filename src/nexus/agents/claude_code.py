@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 from ..util import clip
@@ -21,17 +20,18 @@ class ClaudeCode(Adapter):
     install_hint = "npm install -g @anthropic-ai/claude-code"
     login_hint = "claude auth login"
     usual_paths = ("~/.claude", "~/.claude.json")
+    home_variable = "CLAUDE_CONFIG_DIR"
     capabilities = Capabilities(
         automated=True, structured_output=True, usage=True, quota=True, cost=True, status="verified",
         note="Quota is reported while a run is going. Costs are Claude Code's own estimate.",
     )  # fmt: skip
 
     def state_paths(self) -> list[str]:
-        return [os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"]
+        return [self.elsewhere() or "~/.claude"]
 
     def config_paths(self) -> list[str]:
         # Parallel runs must not fight over the user's main config file. With a directory of its own it is in there.
-        return [] if os.environ.get("CLAUDE_CONFIG_DIR") else ["~/.claude.json"]
+        return [] if self.elsewhere() else ["~/.claude.json"]
 
     def launch(self, job: Job) -> Launch:
         work = job.kind == "work"

@@ -289,6 +289,27 @@ class Nexus:
             tx.event("agent.updated", actor=HUMAN, agent_id=agent_id, changes=sorted(changes))
             return tx.get(db.agents, agent_id)
 
+    def sign_in_agent(self, agent_id: str, own: bool = True) -> Row:
+        """Give an agent a sign-in of its own, in this terminal, so that it shares nothing with the sessions the user
+        starts. Without `own` it goes back to the sign-in of the user. Nothing changes unless it can work then."""
+        with self.store.read() as tx:
+            agent = present(tx, db.agents, agent_id)
+        config = {k: v for k, v in agent["config"].items() if k != "home"}
+        if own:
+            if not adapter_for(agent["adapter"]).home_variable:
+                raise NexusError("{title} cannot have a sign-in of its own", title=adapter_for(agent["adapter"]).title)
+            home = self.config.home / "agents" / agent_id
+            home.mkdir(parents=True, exist_ok=True, mode=0o700)
+            config["home"] = str(home)
+        adapter = adapter_for(agent["adapter"], config)
+        if own and adapter.probe().status == "not_signed_in":
+            adapter.sign_in()
+        probe = adapter.probe()
+        if probe.status != "ready":
+            raise NexusError("Agent {id} is not ready: {detail}", id=agent_id, detail=label("probe", probe.status))
+        self.update_agent(agent_id, config=config)
+        return self.probe_agent(agent_id)
+
     def remove_agent(self, agent_id: str, principal: str = HUMAN) -> None:
         """Take an agent off the lists. What it did stays in the history, and its tasks are free for others."""
         require_human(principal)

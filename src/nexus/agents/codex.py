@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import threading
@@ -24,13 +23,14 @@ class Codex(Adapter):
     install_hint = "npm install -g @openai/codex"
     login_hint = "codex login"
     usual_paths = ("~/.codex",)
+    home_variable = "CODEX_HOME"
     capabilities = Capabilities(
         automated=True, structured_output=True, usage=True, quota=True, status="contract-tested",
         note="Quota is read from the Codex app server. Costs are not reported, so paid API use is not supported.",
     )  # fmt: skip
 
     def state_paths(self) -> list[str]:
-        return [os.environ.get("CODEX_HOME") or "~/.codex"]
+        return [self.elsewhere() or "~/.codex"]
 
     def launch(self, job: Job) -> Launch:
         # Checked before every run: with an API key stored, the same command would cost money. Codex has a

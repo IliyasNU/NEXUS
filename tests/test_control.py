@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -69,6 +71,18 @@ def test_cancel_stops_the_process_and_publishes_nothing(lab, objective):
     lab.engine._swept = 0
     lab.engine.tick()
     assert list(lab.config.workspaces.iterdir()) == []
+
+
+def test_the_output_of_old_runs_is_deleted_and_their_history_kept(lab, objective):
+    lab.until_objective(objective["id"], "acceptance")
+    old, new = (lab.config.runs / r["id"] for r in (lab.runs()[0], lab.runs("verify")[0]))
+    long_ago = time.time() - 91 * 86400
+    os.utime(old, (long_ago, long_ago))
+    lab.engine._swept = 0
+    lab.engine.tick()
+    assert not old.exists() and new.exists()
+    with lab.store.read() as tx:
+        assert queries.run_events(tx, old.name) and "add" in queries.run(tx, old.name)["summary"]
 
 
 def test_a_drill_hands_over_like_a_real_limit(lab, objective):

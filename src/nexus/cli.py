@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import logging
 import os
@@ -23,6 +24,7 @@ from rich.table import Table
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import __version__, background, config, db, isolation, messages, queries, report
+from .agents.registry import adapter_for
 from .db import Row, Tx
 from .engine.engine import daemon_running
 from .engine.states import OBJECTIVE_FINAL, TASK_FINAL
@@ -301,6 +303,9 @@ def doctor() -> None:
     line(not on_windows_disk, "Служебный каталог на диске Linux", str(home.home))
     if on_windows_disk:
         console.print("   Перенесите его: на дисках Windows не работают блокировки файлов. Задайте NEXUS_HOME=~/.nexus")
+    free = shutil.disk_usage(home.home).free / 1e9
+    taken = sum(f.lstat().st_size for f in home.home.rglob("*") if not f.is_dir()) / 1e9
+    line(free > 5 or None, "Место на диске", f"свободно {free:.0f} ГБ, NEXUS занимает {taken:.1f} ГБ")
     works, why = isolation.works()
     if home.isolation == "none":
         line(None, "Изоляция агентов выключена в настройках", "агенты могут прочитать файлы NEXUS и ключ доступа")
@@ -330,6 +335,13 @@ def doctor() -> None:
             hint = {"not_installed": adapter["install_hint"], "not_signed_in": adapter["login_hint"]}.get(state, "")
             detail = " · ".join(x for x in (label("probe", state), adapter["probe"]["version"], hint) if x)
             line(True if state == "ready" else None, adapter["title"], detail)
+    if home.isolation != "none" and works:
+        with contextlib.suppress(Exception), Nexus(home).store.read() as tx:  # the database is reported above
+            for agent in queries.agents(tx):
+                if links := isolation.replaceable(adapter_for(agent["adapter"], agent["config"]).state_paths()):
+                    names = ", ".join(path.name for path in links)
+                    detail = f"агент мог бы подменить их для ваших сеансов: nexus agent login {agent['id']}"
+                    line(None, f"Настройки {agent['name']} — ссылки: {names}", detail)
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         if os.environ.get(name):
             line(None, f"Задана переменная {name}", "NEXUS не передаёт её агентам, чтобы не включилась платная оплата")
@@ -793,6 +805,15 @@ def agent_set(
         wanted = {**stored, **{k: v for k, v in (("model", model), ("effort", effort)) if v is not None}}
         changes["config"] = {k: v for k, v in wanted.items() if v != ""}
     show_agents([found.update_agent(agent_id, **changes)])
+
+
+@agents.command("login")
+def agent_login(
+    agent_id: str,
+    shared: Annotated[bool, typer.Option("--shared", help="Вернуться к общему входу с вашими сеансами")] = False,
+) -> None:
+    """Отдельный вход только для NEXUS. Тогда агент не видит и не меняет ничего из ваших собственных сеансов."""
+    show_agents([nexus().sign_in_agent(agent_id, own=not shared)])
 
 
 @agents.command("remove")

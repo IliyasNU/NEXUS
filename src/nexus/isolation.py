@@ -64,6 +64,13 @@ def _existing(*paths: str) -> list[Path]:
     return [path for raw in paths if (path := Path(raw).expanduser().resolve()).exists()]
 
 
+def replaceable(state_paths: list[str]) -> list[Path]:
+    """Settings that are links, as tools for dotfiles make them. Nothing can be mounted over a link, so an agent could
+    put a file of its own in place of it."""
+    found = [path for directory in _existing(*state_paths) for path in directory.glob("*") if path.is_symlink()]
+    return sorted(path for path in found if path.name in SETTINGS or path.suffix in SOURCES)
+
+
 def _own_state(directory: Path) -> list[str]:
     """The state directory of a CLI: writable, because it renews its sign-in there, with exceptions."""
     args = ["--bind", str(directory), str(directory)]
@@ -106,9 +113,9 @@ def prefix(
         args += ["--ro-bind", str(resolver), str(resolver)]
     for path in _existing(*CACHES, *(extra or [])):
         args += ["--bind", str(path), str(path)]
-    for path in _existing(*state_paths):
-        args += _own_state(path)
     args += ["--tmpfs", str(home)]
+    for path in _existing(*state_paths):  # an agent with a sign-in of its own has it below the NEXUS home
+        args += _own_state(path)
     for path in writable:
         args += ["--bind", str(path), str(path)]
     return [*args, "--"]

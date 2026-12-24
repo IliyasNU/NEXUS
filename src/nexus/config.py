@@ -13,6 +13,7 @@ from .util import NexusError, write_atomic
 
 Port = int
 Limit = float  # in seconds, 0 for none
+Days = float  # 0 for ever
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,8 @@ class Config:
     isolation: str = "auto"
     """`bwrap`, `none`, or `auto` (bubblewrap if it works on this machine)."""
     keep_workspaces: bool = False
+    keep_logs_days: Days = 90.0
+    """After that the raw output of a finished run is deleted. What it did stays in the history."""
 
     @property
     def db_url(self) -> str:
@@ -111,7 +114,7 @@ def _convert(raw: str, kind: str) -> Any:
     if kind == "bool":
         return {"1": True, "true": True, "yes": True, "0": False, "false": False, "no": False}.get(raw.lower(), raw)
     try:
-        return {"port": int, "int": int, "float": float, "limit": float}.get(kind, str)(raw)
+        return {"port": int, "int": int, "float": float, "limit": float, "days": float}.get(kind, str)(raw)
     except ValueError:
         return raw
 
@@ -120,6 +123,6 @@ def _fits(value: Any, kind: str) -> bool:
     if kind in ("bool", "str"):
         return isinstance(value, {"bool": bool, "str": str}[kind])
     number = isinstance(value, int if kind in ("int", "port") else int | float) and not isinstance(value, bool)
-    if kind == "limit" and value == 0:
+    if kind in ("limit", "days") and value == 0:
         return number
     return number and 0 < value < (65536 if kind == "port" else float("inf"))

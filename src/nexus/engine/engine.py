@@ -193,6 +193,12 @@ class Engine:
                 if time.time() - lock.stat().st_mtime > LOCK_AGE:
                     lock.unlink(missing_ok=True)
             Hub(hub).tidy()
+        for path in self.config.runs.iterdir() if self.config.keep_logs_days else ():
+            if time.time() - path.stat().st_mtime > self.config.keep_logs_days * 86400:
+                with self.store.read() as tx:
+                    run = tx.maybe(db.runs, path.name)
+                if not run or run["state"] == "finished":
+                    shutil.rmtree(path, ignore_errors=True)
         if self.config.keep_workspaces:
             return
         for path in self.config.workspaces.iterdir():
