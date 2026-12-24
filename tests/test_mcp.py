@@ -94,7 +94,7 @@ def test_claim_work_and_submit(lab, daemon, user_repo):
             assert (await call(client, "get_brief", run_id=again["run_id"])) == again
             Path(again["workspace"], "hi.txt").write_text("hi")
             await call(client, "submit_result", run_id=again["run_id"], summary="Fixed")
-            with pytest.raises(RuntimeError, match="is finished|goes on as"):
+            with pytest.raises(RuntimeError, match=r"is finished|goes on as"):
                 await call(client, "report_progress", run_id=work["run_id"], text="Still here")
 
     asyncio.run(session())
