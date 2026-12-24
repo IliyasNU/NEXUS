@@ -79,8 +79,8 @@ newer for the dashboard.
 | Parallel tasks, merge conflicts, re-check after merging | Verified, with simulated agents | [test_scheduling.py](tests/test_scheduling.py) |
 | No paid usage without an authorised amount | Verified, with simulated agents | [test_spending.py](tests/test_spending.py) |
 | Agents cannot read the NEXUS state (needs bubblewrap) | Verified | [test_isolation.py](tests/test_isolation.py), [test_contracts.py](tests/test_contracts.py) |
-| Large repositories: 60,000 files, 440 MB of history | Verified, with simulated agents | [ADR 0004](docs/adr/0004-git-hub-and-disposable-workspaces.md) |
-| Hours of work with agents that fail and a daemon that is killed | Verified, with simulated agents | [soak.py](tests/soak.py), [PROJECT_STATE.md](PROJECT_STATE.md) |
+| Large repositories: 60,000 files, 440 MB of history | Verified, with simulated agents | [measurements](PROJECT_STATE.md#measured), [ADR 0004](docs/adr/0004-git-hub-and-disposable-workspaces.md) |
+| Hours of work with agents that fail and a daemon that is killed; a full disk | Verified, with simulated agents | [soak.py](tests/soak.py), [measurements](PROJECT_STATE.md#measured) |
 | Installation, update and background operation on Ubuntu 24.04 | Verified in CI, also with systemd | [ci.yml](.github/workflows/ci.yml) |
 | The same in WSL2: it outlives the last window, opens in the browser of Windows, starts with Windows, works on projects of drive C | Verified in CI on Windows Server 2025, build 26100 like Windows 11 24H2. Windows 11 itself has not been tried | [wsl.ps1](tests/wsl.ps1), [test_windows.py](tests/test_windows.py) |
 | SQLite, and PostgreSQL as an option | Verified: the whole suite runs on both | [ci.yml](.github/workflows/ci.yml) |

@@ -110,7 +110,7 @@ Everything lives in `~/.nexus`, or in `NEXUS_HOME`:
 | `agents/` | Sign-ins that agents have for themselves, after `nexus agent login` |
 | `serve.log`, `serve.sh` | Warnings of the daemon, and the script that starts it in the background |
 | `hubs/` | One private bare git repository per project, with all checkpoints |
-| `workspaces/` | A disposable directory per run, removed when its task is finished |
+| `workspaces/` | A disposable directory per run. An unfinished task keeps that of its last run |
 | `runs/` | Exchange files and raw output of every process, deleted after 90 days |
 | `assets/` | The original check files |
 
