@@ -1,6 +1,6 @@
 # Project state
 
-As of 2026-12-23. The state of every single feature is in the
+As of 2026-12-24. The state of every single feature is in the
 [README](README.md#what-works-and-how-we-know), together with what *verified*, *contract-tested*,
 *experimental*, *simulated* and *planned* mean. This page says how far the milestones of the
 [ROADMAP](ROADMAP.md) are and, above all, what nobody has checked yet.
@@ -17,6 +17,7 @@ As of 2026-12-23. The state of every single feature is in the
 | M5 API and MCP | done | [test_api.py](tests/test_api.py), [test_mcp.py](tests/test_mcp.py) |
 | M6 Dashboard | done | [dashboard.spec.ts](web/e2e/dashboard.spec.ts) clicks through it in Chromium |
 | M7 Hardening | done | [test_isolation.py](tests/test_isolation.py). Reviewers who had not written the code went through the core, then through the command line, the API and the dashboard, and last through the fixes that came out of it. What they found is fixed and has a test, `tests/test_review_*.py` for the core and the rest next to what it concerns, or it is named as a limit in [ADR 0005](docs/adr/0005-separation-of-duties.md) |
+| M8 A product, not a repository | done on Ubuntu, **open in WSL2** | [test_daemon.py](tests/test_daemon.py), [test_manage.py](tests/test_manage.py), the jobs `package` and `dashboard` of [ci.yml](.github/workflows/ci.yml), and the measurements below |
 
 CI runs all of this on every push: the suite on SQLite and on PostgreSQL, with the sandbox and the real
 `codex` and `claude` programs, and the dashboard in a browser.

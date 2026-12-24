@@ -9,16 +9,17 @@ and what is not in [PROJECT_STATE.md](PROJECT_STATE.md).
    anywhere else:
 
    ```bash
-   scripts/setup.sh
-   uv run nexus doctor
-   uv run nexus demo
-   uv run nexus demo --agent codex --agent claude-code
+   nexus doctor
+   nexus demo --agent codex --agent claude-code
    ```
 
-   The last command spends a little of both plans. Then the reverse order, then Antigravity with one of them.
-   Expect to fix parsers: the Codex and Antigravity adapters have only seen scripted answers or none at all.
-   Record what happened in `docs/evidence/live-check.md` and raise the marks in
-   [providers.md](docs/providers.md).
+   The second command spends a little of both plans and names a file `evidence.md` at the end, which says what
+   ran, in which versions and how it ended, without names, paths or keys. Then the reverse order, then
+   `--agent antigravity` with one of them. Keep the files in `docs/evidence/` and raise the marks in
+   [providers.md](docs/providers.md) and the [README](README.md). Expect to fix parsers: the Codex and
+   Antigravity adapters have only seen scripted answers or none at all. On that occasion look at
+   `nexus start`, `open` and `autostart` under Windows as well
+   ([ADR 0009](docs/adr/0009-one-package-one-installer.md)).
 2. The list under "Next" in the [ROADMAP](ROADMAP.md).
 
 ## Worth knowing
@@ -36,6 +37,8 @@ Things that cost time and are not obvious from the code:
 - **Claude Code** reports `subtype: "success"` for a run that died at the limit. Only `is_error` counts.
 - **Handoffs in tests** need checks that fail before the work and pass after it. An agent that leaves everything
   passing is not followed by a second one, on purpose.
+- **Threads.** Work on a run happens beside the loop (`Engine._beside`), so two runs can use the hub at the same
+  time, and a row may be older than the transaction that uses it. Every change reads what it depends on again.
 - **SQLite** needs a Linux file system. On `/mnt/c` its locks do not work.
 - **The dashboard** has no state of its own. If a page shows something wrong, look at
   [queries.py](src/nexus/queries.py) first.
