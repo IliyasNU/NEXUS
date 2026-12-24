@@ -8,6 +8,7 @@ import { get, refresh, signIn, useAction, useApi } from "@/lib/api";
 import { Live, useConnection } from "@/lib/live";
 import type { State } from "@/lib/types";
 import { t } from "@/strings/ru";
+import { Bell } from "./Bell";
 import css from "./shell.module.css";
 import { ErrorNote, Field, Pending, StateIcon } from "./ui";
 
@@ -122,6 +123,7 @@ function Side({ state }: { state?: State }) {
             <span>{state.system.running ? t.shell.engineOn : t.shell.engineOff}</span>
           </>
         )}
+        <Bell approvals={state?.approvals} />
         <ThemeButton />
       </div>
     </div>
@@ -146,7 +148,6 @@ function ThemeButton() {
     <button
       type="button"
       className="btn quiet icon"
-      style={{ marginLeft: "auto" }}
       aria-label={name}
       title={name}
       onClick={() => {

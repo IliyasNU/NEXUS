@@ -469,6 +469,40 @@ test("a hidden tab still counts what waits, and a dead connection is noticed", a
   await expect(page).toHaveTitle(`(${count}) NEXUS`);
 });
 
+test("the browser says when something waits and nobody looks", async ({ page, request }) => {
+  await page.addInitScript(() => {
+    const shown: { title: string; body?: string; onclick?: () => void }[] = [];
+    class Stand {
+      static permission = "default";
+      static requestPermission = async () => (Stand.permission = "granted");
+      onclick?: () => void;
+      constructor(
+        readonly title: string,
+        readonly options: { body: string },
+      ) {
+        shown.push(this);
+      }
+      close() {}
+    }
+    Object.assign(globalThis, { Notification: Stand, shown });
+  });
+  await page.reload();
+  const shown = () =>
+    page.evaluate(() => (globalThis as unknown as { shown: { title: string; options: { body: string } }[] }).shown.map((n) => [n.title, n.options.body]));
+  await page.getByRole("button", { name: "Уведомления" }).click();
+  await expect(page.getByRole("button", { name: "Уведомления" })).toHaveAttribute("aria-pressed", "true");
+  const { id } = (await call(request, "GET", "/state")).projects.find((p: { name: string }) => p.name === "shop-api");
+  const propose = (title: string) =>
+    call(request, "POST", `/projects/${id}/objectives`, { spec: { title, autonomy: "manual", tasks: [{ key: "a", title }] } });
+  await propose("Пока смотрят");
+  await expect(page.getByText("Пока смотрят").first()).toBeVisible();
+  await page.evaluate(() => (document.hasFocus = () => false));
+  await propose("Пока не смотрят");
+  await expect.poll(shown).toEqual([["Согласовать план", "Пока не смотрят"]]); // and nothing about what is on the screen
+  await page.evaluate(() => (globalThis as unknown as { shown: { onclick: () => void }[] }).shown[0]?.onclick());
+  await expect(page.getByRole("heading", { level: 1, name: "Пока не смотрят" })).toBeVisible();
+});
+
 test("mistakes in a plan are explained in Russian", async ({ page }) => {
   await page.getByRole("link", { name: "Новая цель" }).click();
   await page.getByRole("button", { name: "Готовый YAML" }).click();
