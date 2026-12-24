@@ -60,6 +60,8 @@ class NewProject(Body):
 
 
 class ProjectChange(Body):
+    name: str | None = None
+    path: str | None = None
     branch: str | None = None
     settings: dict[str, Any] | None = None
 
@@ -74,6 +76,10 @@ class NewPool(Body):
     provider: str
     label: str
     billing: str = "subscription"
+
+
+class PoolChange(Body):
+    label: str
 
 
 class NewAgent(Body):
@@ -432,7 +438,12 @@ def _commands(nexus: Nexus) -> APIRouter:
 
     @api.patch("/projects/{project_id}")
     def change_project(project_id: str, body: ProjectChange) -> dict[str, Any]:
-        return nexus.update_project(project_id, body.settings, body.branch)
+        return nexus.update_project(project_id, body.settings, body.branch, body.name, body.path)
+
+    @api.delete("/projects/{project_id}")
+    def remove_project(project_id: str) -> dict[str, Any]:
+        nexus.remove_project(project_id)
+        return done
 
     @api.post("/projects/{project_id}/objectives")
     def submit(project_id: str, body: NewObjective) -> dict[str, Any]:
@@ -509,6 +520,15 @@ def _commands(nexus: Nexus) -> APIRouter:
     def add_pool(body: NewPool) -> dict[str, Any]:
         return nexus.add_pool(body.id, body.provider, body.label, body.billing)
 
+    @api.patch("/pools/{pool_id}")
+    def change_pool(pool_id: str, body: PoolChange) -> dict[str, Any]:
+        return nexus.update_pool(pool_id, body.label)
+
+    @api.delete("/pools/{pool_id}")
+    def remove_pool(pool_id: str) -> dict[str, Any]:
+        nexus.remove_pool(pool_id)
+        return done
+
     @api.post("/pools/{pool_id}/authorize")
     def authorize(pool_id: str, body: Amount) -> dict[str, Any]:
         nexus.authorize_spending(pool_id, body.usd)
@@ -540,6 +560,11 @@ def _commands(nexus: Nexus) -> APIRouter:
                 stored = tx.get(db.agents, agent_id)["config"]
             changes["config"] = {k: v for k, v in {**stored, **changes["config"]}.items() if v is not None}
         return queries.agent(nexus.update_agent(agent_id, **changes))
+
+    @api.delete("/agents/{agent_id}")
+    def remove_agent(agent_id: str) -> dict[str, Any]:
+        nexus.remove_agent(agent_id)
+        return done
 
     @api.post("/agents/{agent_id}/probe")
     def probe(agent_id: str) -> dict[str, Any]:

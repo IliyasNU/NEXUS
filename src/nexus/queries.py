@@ -47,8 +47,8 @@ def overview(tx: Tx, finished: int = 40) -> dict[str, Any]:
     o = db.objectives.c
     return {
         "projects": [project(tx, p) for p in tx.find(db.projects, order=db.projects.c.name)],
-        "agents": [agent(a) for a in tx.find(db.agents, order=(db.agents.c.priority.desc(), db.agents.c.id))],
-        "pools": [pool(p) for p in tx.find(db.pools, order=db.pools.c.id)],
+        "agents": [agent(a) for a in agents(tx)],
+        "pools": [pool(p) for p in pools(tx)],
         "objectives": [
             *objectives(tx, o.state.not_in(OBJECTIVE_FINAL)),
             *objectives(tx, o.state.in_(OBJECTIVE_FINAL), order=o.updated_at.desc(), limit=finished),
@@ -57,6 +57,15 @@ def overview(tx: Tx, finished: int = 40) -> dict[str, Any]:
         "active_runs": active_runs(tx),
         "cursor": last_event(tx),
     }
+
+
+def agents(tx: Tx) -> list[Row]:
+    a = db.agents.c
+    return tx.find(db.agents, a.removed.is_(False), order=(a.priority.desc(), a.id))
+
+
+def pools(tx: Tx) -> list[Row]:
+    return tx.find(db.pools, db.pools.c.removed.is_(False), order=db.pools.c.id)
 
 
 def project(tx: Tx, row: Row) -> Row:

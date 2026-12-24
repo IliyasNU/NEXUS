@@ -137,7 +137,9 @@ _children: list[subprocess.Popen[bytes]] = []
 
 def reap_children() -> None:
     """Collect finished supervisors so they do not stay as zombies of the daemon."""
-    _children[:] = [child for child in _children if child.poll() is None]
+    for child in _children[:]:  # others may be added meanwhile
+        if child.poll() is not None:
+            _children.remove(child)
 
 
 def spec_of(path: Path) -> dict[str, Any]:

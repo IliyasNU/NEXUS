@@ -19,6 +19,7 @@ from pathlib import Path
 from .util import Conflict, NexusError, clip
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+LOOSE = 5000
 PRIVATE_DIR = ".nexus"
 # Never part of a snapshot unless the project tracks it or its .gitignore says otherwise (`!node_modules/`).
 EXCLUDED = [
@@ -26,8 +27,9 @@ EXCLUDED = [
     ".ruff_cache/", ".DS_Store",
 ]  # fmt: skip
 NEXUS_IDENTITY = ("NEXUS", "nexus@localhost")
-# The last two have defaults in the home directory, which apply even without a global config.
-_SET = ("core.quotepath=off", "core.excludesFile=/dev/null", "core.attributesFile=/dev/null")
+# Two of these have defaults in the home directory, which apply even without a global config. The last one writes
+# the files of a workspace with all processors: a third of the time for 60,000 files.
+_SET = ("core.quotepath=off", "core.excludesFile=/dev/null", "core.attributesFile=/dev/null", "checkout.workers=0")
 SETTINGS = [part for setting in _SET for part in ("-c", setting)]
 
 
@@ -125,6 +127,19 @@ class Hub:
         root = self.commit(EMPTY_TREE, [], "Start of project", when="1970-01-01T00:00:00Z")
         self.set_ref(f"refs/nexus/source/{branch}", root)
         return root
+
+    def tidy(self) -> None:
+        """Pack the objects of many checkpoints: every workspace starts with a copy of them. Git made this task to
+        run beside other commands. It removes what it has packed only the next time."""
+        if len(list(self.path.glob("objects/17/*"))) * 256 > LOOSE:  # how git itself estimates their number
+            self._git("maintenance", "run", "--quiet", "--task=loose-objects")
+
+    def comes_from(self, repo: Path, branch: str) -> bool:
+        """Whether `repo` has the commit that was last imported from `branch`. If not, it is another repository."""
+        known = self.ref(f"refs/nexus/source/{branch}")
+        if not known or self.tree_of(known) == EMPTY_TREE:
+            return True  # nothing to compare: the project began without a commit
+        return bool(git("rev-parse", "--verify", "-q", f"{known}^{{commit}}", cwd=repo, ok=(0, 1, 128)).strip())
 
     # -- objects and refs ------------------------------------------------------------------
 
@@ -244,6 +259,8 @@ class Hub:
             return self.snapshot(workspace, index, start, keep), absorbed
         except GitError:
             return self.snapshot(workspace, index, start, keep, lenient=True), absorbed
+        finally:
+            index.unlink(missing_ok=True)
 
     def _absorb_nested_repos(self, workspace: Path, start: str) -> list[str]:
         """Turn repositories that an agent created inside its workspace into plain directories.
@@ -306,13 +323,13 @@ class Hub:
                 found[name] = found.get(name, "") + part  # a file that turns into a link has two parts
         return found
 
-    def _entries(self, commit: str) -> dict[str, str]:
-        """Path -> "mode type object" of everything in a commit or tree."""
-        entries = self._git("ls-tree", "-r", "-z", commit).split("\0")
+    def _entries(self, commit: str, *only: str) -> dict[str, str]:
+        """Path -> "mode type object" of everything in a commit or tree, or of these paths."""
+        entries = self._git("ls-tree", "-r", "-z", commit, *only).split("\0")
         return {path: what for what, _, path in (entry.partition("\t") for entry in entries if entry)}
 
-    def files(self, commit: str) -> list[str]:
-        return [path for path, what in self._entries(commit).items() if " blob " in what]
+    def files(self, commit: str, *only: str) -> list[str]:
+        return [path for path, what in self._entries(commit, *only).items() if " blob " in what]
 
     def embedded_repos(self, commit: str) -> list[str]:
         """Paths recorded as nested repositories: their content is NOT part of the snapshot."""

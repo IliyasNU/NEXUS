@@ -256,7 +256,7 @@
     "task.waiting": "Ждёт: {why}",
     "task.paused": "Задача поставлена на паузу",
     "task.resumed": "Задача снята с паузы",
-    "task.reassigned": "Закреплена за агентом[ {agent_id}]",
+    "task.reassigned": "Закреплена за агентом {agent_id}",
     "task.edited": "Задача изменена",
     "run.created": "Запланировано: {kind:run_kind}[, {agent_id}][, {purpose:purpose}]",
     "run.started": "Начато: {kind:run_kind}[, {agent_id}]",
@@ -275,7 +275,12 @@
     "memory.added": "В память проекта: {text}",
     "memory.edited": "Запись в памяти проекта изменена",
     "engine.error": "Внутренняя ошибка, будет повтор: {error}",
-    "objective.waiting": "Ждёт: {why}"
+    "objective.waiting": "Ждёт: {why}",
+    "project.removed": "Проект {name} удалён вместе с историей",
+    "pool.updated": "Изменены настройки ресурса {pool_id}",
+    "pool.removed": "Убран ресурс {pool_id}",
+    "agent.removed": "Убран агент {agent_id}",
+    "task.released": "Исполнителя выбирает NEXUS"
   },
   "verified": {
     "true": "пройдена",
@@ -382,7 +387,13 @@
     "Codex could not be started: {error}": "Codex не запускается: {error}",
     "The answer contains no plan": "в ответе агента нет плана",
     "The plan is not valid: {error}": "план не годится: {error}",
-    "the supervisor process did not start": "управляющий процесс не запустился"
+    "the supervisor process did not start": "управляющий процесс не запустился",
+    "{path} is another repository. Add it as a project of its own": "{path}: это другой репозиторий. Добавьте его как отдельный проект",
+    "This project still has objectives that are not finished. Cancel them first": "У проекта есть незавершённые цели. Сначала отмените их",
+    "Agents of this project are still stopping. Try again in a moment": "Агенты этого проекта ещё останавливаются. Повторите через несколько секунд",
+    "A name cannot be empty": "Название не может быть пустым",
+    "Agents still draw on this pool: {names}. Remove them first": "Этим ресурсом ещё пользуются агенты: {names}. Сначала уберите их",
+    "Agent {id} is working. Give its task to another agent or pause it first": "Агент {id} сейчас работает. Сначала передайте его задачу другому или поставьте её на паузу"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",

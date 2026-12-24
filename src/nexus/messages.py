@@ -63,6 +63,8 @@ def event(row: dict[str, Any]) -> str:
         data["verdict"] = label("verified", data["passed"])
     elif row["type"] == "integration.conflict":
         data["names"] = ", ".join(data["files"][:5])
+    elif row["type"] == "task.reassigned" and not data["agent_id"]:
+        return TEXTS["event"]["task.released"]
     return fill(TEXTS["event"].get(row["type"], row["type"]), data)
 
 

@@ -165,7 +165,7 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
             "name": project["name"],
             "allowed_commands": project["settings"].get("commands", []),
             "setup": project["settings"].get("setup", []),
-            "guides": [p for p in GUIDES if p in hub.files(objective["base_commit"])],
+            "guides": hub.files(objective["base_commit"], *GUIDES),
         },
         "objective": {"title": objective["title"], "description": objective["description"]},
         "task": {k: task[k] for k in ("id", "key", "title", "description", "paths")},

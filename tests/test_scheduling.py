@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,8 @@ import pytest
 from conftest import run_git
 from lab import Lab
 from nexus import db
-from nexus.engine import handoff
+from nexus.engine import engine, handoff
+from nexus.git import Hub
 from nexus.messages import label
 
 
@@ -212,3 +214,30 @@ def test_an_agent_that_failed_twice_is_not_asked_again_first(lab, user_repo):
     objective = start(lab, user_repo, [task("a")])
     lab.until_objective(objective["id"], "acceptance")
     assert [r["agent_id"] for r in lab.runs()] == ["favourite", "favourite", "other"]
+
+
+def test_a_large_repository_keeps_nobody_waiting(lab, user_repo, monkeypatch):
+    """Git may need half a minute to write the files of a workspace. Meanwhile others have to be stopped in time."""
+    monkeypatch.setattr(engine, "PATIENCE", 0.1)
+    lab.agent("sleeper", stop={"after": 0, "how": "hang"}, priority=1)
+    lab.agent("worker", recipe="files", files=files("b"))
+    start(lab, user_repo, [task("a", agent="sleeper"), task("b", "a", agent="worker"), task("c", agent="worker")])
+    lab.run_until(lambda: [r for r in lab.runs() if r["agent_id"] == "sleeper" and r["state"] == "running"])
+    lab.run_until(lambda: lab.task("c")["state"] == "running")
+    written, begun = Hub.create_workspace, threading.Event()
+    go_on = threading.Event()
+
+    def slowly(hub, *args):
+        begun.set()
+        assert go_on.wait(30)
+        written(hub, *args)
+
+    monkeypatch.setattr(Hub, "create_workspace", slowly)
+    other = lab.nexus.create_objective(lab.rows(db.projects)[0]["id"], {"title": "Other", "tasks": [task("b")]})
+    lab.nexus.update_agent("worker", max_parallel=2)
+    lab.run_until(begun.is_set)
+    lab.nexus.set_held("task", lab.task("a")["id"], True)
+    lab.run_until(lambda: lab.runs()[0]["outcome"] == "paused")
+    assert not go_on.is_set()
+    go_on.set()
+    lab.until_objective(other["id"], "acceptance")

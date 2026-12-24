@@ -36,8 +36,11 @@ from sqlalchemy import (
 
 from .util import NexusError, NotFound, now
 
-SCHEMA_VERSION = 2
-UPGRADES = {2: "ALTER TABLE objectives ADD COLUMN note JSON"}
+SCHEMA_VERSION = 3
+UPGRADES = {
+    2: ["ALTER TABLE objectives ADD COLUMN note JSON"],
+    3: [f"ALTER TABLE {table} ADD COLUMN removed BOOLEAN NOT NULL DEFAULT FALSE" for table in ("agents", "pools")],
+}
 """What turns a database of the version before into this one. New tables are created by themselves."""
 Row = dict[str, Any]
 
@@ -76,6 +79,7 @@ pools = _table(
     Column("reset_source", String),  # reported | assumed
     Column("windows", JSON, nullable=False, default=list),
     Column("observed_at", String),
+    Column("removed", Boolean, nullable=False, default=False),  # the history still refers to it
     Column("created_at", String, nullable=False),
 )
 
@@ -87,6 +91,7 @@ agents = _table(
     Column("capabilities", JSON, nullable=False),
     Column("config", JSON, nullable=False),
     Column("enabled", Boolean, nullable=False, default=True),
+    Column("removed", Boolean, nullable=False, default=False),  # the history still refers to it
     Column("max_parallel", Integer, nullable=False, default=1),
     Column("priority", Integer, nullable=False, default=0),
     Column("health", String, nullable=False, default="unknown"),  # unknown | ready | unavailable
@@ -429,7 +434,8 @@ class Store:
                     found=found, known=SCHEMA_VERSION,
                 )  # fmt: skip
             for version in range(int(found) + 1, SCHEMA_VERSION + 1):
-                tx.connection.execute(text(UPGRADES[version]))
+                for change in UPGRADES[version]:
+                    tx.connection.execute(text(change))
             tx.connection.execute(update(meta).where(meta.c.key == "schema_version").values(value=str(SCHEMA_VERSION)))
 
     def on_events(self, listener: Callable[[], None]) -> Callable[[], None]:

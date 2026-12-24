@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import run_git
-from nexus import queries
+from nexus import git, queries
 from nexus.git import Hub, identity_of, inspect_repository
 from nexus.util import Conflict, NexusError
 
@@ -290,3 +290,17 @@ def test_repository_inspection(user_repo, tmp_path):
     assert identity_of(user_repo) == ("Dana User", "dana@example.com")
     with pytest.raises(NexusError):
         inspect_repository(tmp_path / "missing")
+
+
+def test_the_objects_of_many_checkpoints_are_packed(hub, tmp_path, monkeypatch):
+    monkeypatch.setattr(git, "LOOSE", -1)
+    base = hub.resolve("refs/nexus/source/main")
+    for number in range(10):
+        base = edit(hub, tmp_path, base, {"a.txt": f"{number}\n"}, f"n{number}")
+    hub.set_ref("refs/nexus/tasks/t/r", base)
+    for _ in range(3):  # what was packed goes away with the next call
+        hub.tidy()
+    count = run_git(hub.path, "count-objects", "-v")
+    assert "count: 0\n" in count and "packs: 1\n" in count
+    hub.create_workspace(base, tmp_path / "later")
+    assert (tmp_path / "later" / "a.txt").read_text() == "9\n"

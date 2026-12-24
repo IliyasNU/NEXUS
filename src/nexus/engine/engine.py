@@ -14,6 +14,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,9 @@ MAX_REPAIRS = 2
 MAX_REVIEW_ROUNDS = 3
 MAX_WORKER_CRASHES = 3
 SWEEP_INTERVAL = 30.0
+PATIENCE = 2.0
+"""Seconds a tick waits for what it has begun. In a large repository git needs longer, and then that goes on
+beside the loop, so that a pause or another agent's limit does not have to wait for it."""
 SLEEP = 60.0
 LOCK_AGE = 60.0
 """Git holds a lock in the hub for a fraction of a second. After this many seconds its process is dead."""
@@ -68,6 +72,8 @@ class Engine:
         self._started = False
         self._swept = 0.0
         self._clock = time.time() - time.monotonic()
+        self._threads = ThreadPoolExecutor(16, "nexus-run")
+        self._jobs: dict[str, Future[None]] = {}  # what each of them works on: a run, or "sweep"
 
     # -- loop ------------------------------------------------------------------------------
 
@@ -94,6 +100,7 @@ class Engine:
                     self.wake.wait(self.config.tick_interval)
             finally:
                 unsubscribe()
+                self._threads.shutdown()  # before the lock is gone, so that nobody else works on the same run
 
     def _notice_sleep(self) -> None:
         """The time of day jumps ahead when the computer has slept. Agents outside of NEXUS could not report then."""
@@ -119,8 +126,7 @@ class Engine:
         reap_children()
         with self.store.read() as tx:
             runs = tx.find(db.runs, db.runs.c.state != "finished", order=db.runs.c.created_at)
-        for run in runs:
-            self._guard(run["id"], self.runs.advance, run)
+        self._beside({run["id"]: (self.runs.advance, run) for run in runs})
         self._guard("pools", self._release_pools)
         with self.store.read() as tx:
             final = ("accepted", "cancelled")
@@ -131,7 +137,20 @@ class Engine:
         self._guard("dispatch", self._dispatch)
         if time.monotonic() - self._swept > SWEEP_INTERVAL:
             self._swept = time.monotonic()
-            self._guard("sweep", self._sweep)
+            self._beside({"sweep": (self._sweep,)})
+
+    def _beside(self, work: dict[str, tuple[Any, ...]]) -> None:
+        """Do this in threads, one for each name at a time, and wait a moment for the results."""
+        fresh = []
+        for what, (action, *args) in work.items():
+            if what not in self._jobs:
+                self._jobs[what] = self._threads.submit(self._guard, what, action, *args)
+                fresh.append(self._jobs[what])
+        wait(fresh, PATIENCE)
+        for what, job in list(self._jobs.items()):
+            if job.done():
+                del self._jobs[what]
+                job.result()  # what `_guard` could not record, such as a database that is gone
 
     def _guard(self, what: str, action: Callable[..., None], *args: Any) -> None:
         """One broken run or repository must not stop everything else. Failures are retried."""
@@ -167,9 +186,10 @@ class Engine:
     def _sweep(self) -> None:
         """Remove what nothing refers to any more: git locks after a power failure, and old workspaces."""
         for hub in self.config.hubs.iterdir():
-            for lock in [*hub.glob("*.lock"), *hub.glob("refs/**/*.lock")]:
+            for lock in [*hub.glob("*.lock"), *hub.glob("refs/**/*.lock"), *hub.glob("objects/*.lock")]:
                 if time.time() - lock.stat().st_mtime > LOCK_AGE:
                     lock.unlink(missing_ok=True)
+            Hub(hub).tidy()
         if self.config.keep_workspaces:
             return
         for path in self.config.workspaces.iterdir():

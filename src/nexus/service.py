@@ -15,7 +15,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import Table, delete, select
 
 from . import bundle, db
 from .agents.base import check_config
@@ -67,6 +67,14 @@ def require_human(principal: str) -> None:
         raise Forbidden("Only the user can do this")
 
 
+def present(tx: Tx, table: Table, row_id: str) -> Row:
+    """An agent or a pool, unless it was removed: then only the history knows it."""
+    row = tx.maybe(table, row_id)
+    if not row or row["removed"]:
+        raise NotFound("There is no {what} with id {id}", what=table.name.rstrip("s"), id=row_id)
+    return row
+
+
 class Nexus:
     def __init__(self, config: Config, store: Store | None = None) -> None:
         self.config = config
@@ -115,15 +123,30 @@ class Nexus:
             shutil.rmtree(hub.path, ignore_errors=True)
             raise
 
-    def update_project(self, project_id: str, settings: dict[str, Any] | None = None, branch: str | None = None) -> Row:
-        """`branch` is where new objectives start. Those that exist already keep their start."""
+    def update_project(
+        self,
+        project_id: str,
+        settings: dict[str, Any] | None = None,
+        branch: str | None = None,
+        name: str | None = None,
+        path: Path | str | None = None,
+    ) -> Row:
+        """`branch` is where new objectives start. Those that exist already keep their start. `path` is where the
+        repository was moved to."""
         with self.store.read() as tx:
             project = tx.get(db.projects, project_id)
-        if branch:
-            self.hub(project_id).import_source(Path(project["repo_path"]), branch)  # refuses one that is not there
+        repo = self._moved(project, Path(path)) if path else Path(project["repo_path"])
+        if branch or path:
+            wanted = branch or project["default_branch"]
+            self.hub(project_id).import_source(repo, wanted)  # refuses one that is not there
         with self.store.write() as tx:
             project = tx.get(db.projects, project_id)
-            changes: dict[str, Any] = {"default_branch": branch} if branch else {}
+            given = {"default_branch": branch, "name": (name or "").strip(), "repo_path": path and str(repo)}
+            changes: dict[str, Any] = {k: v for k, v in given.items() if v and v != project[k]}
+            p = db.projects.c
+            taken = (p.name == changes.get("name")) | (p.repo_path == changes.get("repo_path"))
+            if tx.find(db.projects, p.id != project_id, taken):
+                raise Conflict("A project with this repository or name is already registered")
             if settings:
                 changes["settings"] = _project_settings({**project["settings"], **settings})
             if changes:
@@ -133,20 +156,87 @@ class Nexus:
                 )
             return tx.get(db.projects, project_id)
 
+    def _moved(self, project: Row, path: Path) -> Path:
+        """The repository at its new place. Another one would get the objectives and the memory of this project."""
+        repo, _ = inspect_repository(path)
+        if repo.is_relative_to(self.config.home):
+            raise NexusError("Repositories inside the NEXUS home cannot be registered")
+        if not self.hub(project["id"]).comes_from(repo, project["default_branch"]):
+            raise NexusError("{path} is another repository. Add it as a project of its own", path=repo)
+        return repo
+
+    def remove_project(self, project_id: str, principal: str = HUMAN) -> None:
+        """Forget a project with its objectives, its history and every file NEXUS keeps for it. The repository of
+        the user stays as it is, with the branches that were accepted."""
+        require_human(principal)
+        with self.store.write() as tx:
+            project = tx.get(db.projects, project_id)
+            o, r, t = db.objectives.c, db.runs.c, db.tasks.c
+            if tx.find(db.objectives, o.project_id == project_id, o.state.not_in(OBJECTIVE_FINAL), limit=1):
+                raise Conflict("This project still has objectives that are not finished. Cancel them first")
+            if tx.find(db.runs, r.project_id == project_id, r.state != "finished", limit=1):
+                raise Conflict("Agents of this project are still stopping. Try again in a moment")
+            objectives = select(o.id).where(o.project_id == project_id)
+            tasks, runs = (
+                select(t.id).where(t.objective_id.in_(objectives)),
+                select(r.id).where(r.project_id == project_id),
+            )
+            files = [self.hub(project_id).path]
+            files += [self.config.assets / x["id"] for x in tx.all(objectives)]
+            files += [place / x["id"] for x in tx.all(runs) for place in (self.config.runs, self.config.workspaces)]
+            for table, condition in (
+                (db.run_events, db.run_events.c.run_id.in_(runs)),
+                (db.handoffs, db.handoffs.c.to_run_id.in_(runs)),
+                (db.checkpoints, db.checkpoints.c.run_id.in_(runs)),
+                (db.verifications, db.verifications.c.objective_id.in_(objectives)),
+                (db.reviews, db.reviews.c.task_id.in_(tasks)),
+                (db.memory, db.memory.c.project_id == project_id),
+                (db.approvals, db.approvals.c.project_id == project_id),
+                (db.events, db.events.c.project_id == project_id),
+                (db.runs, r.project_id == project_id),
+                (db.task_deps, db.task_deps.c.task_id.in_(tasks)),
+                (db.tasks, t.objective_id.in_(objectives)),
+                (db.objectives, o.project_id == project_id),
+                (db.projects, db.projects.c.id == project_id),
+            ):
+                tx.connection.execute(delete(table).where(condition))
+            tx.event("project.removed", actor=principal, name=project["name"])
+        for path in files:
+            shutil.rmtree(path, ignore_errors=True)
+
     # -- agents and pools ------------------------------------------------------------------
 
     def add_pool(self, pool_id: str, provider: str, label: str, billing: str = "subscription") -> Row:
         if billing not in ("subscription", "api", "none"):
             raise NexusError("billing must be subscription, api or none")
         with self.store.write() as tx:
-            if tx.maybe(db.pools, pool_id):
-                raise Conflict("Pool {id} exists already", id=pool_id)
-            row = tx.insert(
-                db.pools, id=pool_id, provider=provider, label=label, billing=billing, authorized_usd=0.0,
-                spent_usd=0.0, state="unknown", windows=[], created_at=now(),
+            row = _put(
+                tx, db.pools, "Pool {id} exists already", id=pool_id, provider=provider, label=label, billing=billing,
+                authorized_usd=0.0, spent_usd=0.0, state="unknown", reason=None, resets_at=None, reset_source=None,
+                windows=[], observed_at=None, removed=False, created_at=now(),
             )  # fmt: skip
             tx.event("pool.added", actor=HUMAN, pool_id=pool_id, billing=billing)
         return row
+
+    def update_pool(self, pool_id: str, label: str) -> Row:
+        if not label.strip():
+            raise NexusError("A name cannot be empty")
+        with self.store.write() as tx:
+            present(tx, db.pools, pool_id)
+            tx.update(db.pools, pool_id, label=label.strip())
+            tx.event("pool.updated", actor=HUMAN, pool_id=pool_id)
+            return tx.get(db.pools, pool_id)
+
+    def remove_pool(self, pool_id: str, principal: str = HUMAN) -> None:
+        require_human(principal)
+        with self.store.write() as tx:
+            present(tx, db.pools, pool_id)
+            a = db.agents.c
+            if users := [x["id"] for x in tx.find(db.agents, a.pool_id == pool_id, a.removed.is_(False), order=a.id)]:
+                raise Conflict("Agents still draw on this pool: {names}. Remove them first", names=", ".join(users))
+            tx.update(db.pools, pool_id, removed=True, authorized_usd=0.0)
+            withdraw_approvals(tx, f"pool:{pool_id}")
+            tx.event("pool.removed", actor=principal, pool_id=pool_id)
 
     def add_agent(
         self,
@@ -166,18 +256,17 @@ class Nexus:
         check_config(config or {})
         implementation = adapter_for(adapter, config)
         with self.store.write() as tx:
-            pool = tx.get(db.pools, pool_id)
+            pool = present(tx, db.pools, pool_id)
             implementation.environment(pool["billing"])  # refuses paid credentials on a subscription
             if pool["billing"] == "api" and not implementation.capabilities.cost:
                 raise NexusError(
                     "{adapter} does not report costs, so an authorised amount could not be enforced", adapter=adapter
                 )
-            if tx.maybe(db.agents, agent_id):
-                raise Conflict("Agent {id} exists already", id=agent_id)
-            row = tx.insert(
-                db.agents, id=agent_id, name=name or agent_id, adapter=adapter, pool_id=pool_id,
-                capabilities=capabilities or list(ROLES), config=config or {}, enabled=True, max_parallel=max_parallel,
-                priority=priority, health="unknown", created_at=now(),
+            row = _put(
+                tx, db.agents, "Agent {id} exists already", id=agent_id, name=name or agent_id, adapter=adapter,
+                pool_id=pool_id, capabilities=capabilities or list(ROLES), config=config or {}, enabled=True,
+                removed=False, max_parallel=max_parallel, priority=priority, health="unknown", health_detail=None,
+                version=None, probed_at=None, created_at=now(),
             )  # fmt: skip
             tx.event("agent.added", actor=HUMAN, agent_id=agent_id, adapter=adapter, pool_id=pool_id)
         return row
@@ -187,9 +276,11 @@ class Nexus:
         if unknown := set(changes) - allowed:
             raise NexusError("Cannot change: {names}", names=", ".join(sorted(unknown)))
         with self.store.write() as tx:
-            agent = tx.get(db.agents, agent_id)
+            agent = present(tx, db.agents, agent_id)
             if not changes:
                 return agent
+            if "name" in changes and not changes["name"].strip():
+                raise NexusError("A name cannot be empty")
             if "config" in changes:
                 check_config(changes["config"])
                 pool = tx.get(db.pools, agent["pool_id"])
@@ -198,12 +289,26 @@ class Nexus:
             tx.event("agent.updated", actor=HUMAN, agent_id=agent_id, changes=sorted(changes))
             return tx.get(db.agents, agent_id)
 
+    def remove_agent(self, agent_id: str, principal: str = HUMAN) -> None:
+        """Take an agent off the lists. What it did stays in the history, and its tasks are free for others."""
+        require_human(principal)
+        with self.store.write() as tx:
+            present(tx, db.agents, agent_id)
+            r, t = db.runs.c, db.tasks.c
+            if tx.find(db.runs, r.agent_id == agent_id, r.state != "finished", limit=1):
+                raise Conflict("Agent {id} is working. Give its task to another agent or pause it first", id=agent_id)
+            for task in tx.find(db.tasks, t.pinned_agent == agent_id, t.state.not_in(TASK_FINAL)):
+                tx.update(db.tasks, task["id"], pinned_agent=None)
+                tx.event("task.reassigned", actor=principal, **refs(tx, task=task), agent_id=None)
+            tx.update(db.agents, agent_id, removed=True, enabled=False)
+            tx.event("agent.removed", actor=principal, agent_id=agent_id)
+
     def register_installed(self) -> list[Row]:
         """Add an agent for every supported CLI that is installed and signed in and not known yet."""
         added = []
         with self.store.read() as tx:
-            known = {a["adapter"] for a in tx.find(db.agents)}
-            pools = {p["id"] for p in tx.find(db.pools)}
+            known = {a["adapter"] for a in tx.find(db.agents, db.agents.c.removed.is_(False))}
+            pools = {p["id"] for p in tx.find(db.pools, db.pools.c.removed.is_(False))}
         for name, (pool_id, title) in SUBSCRIPTIONS.items():
             probe = None if name in known else adapter_for(name).probe()
             if not probe or probe.status != "ready":
@@ -217,7 +322,7 @@ class Nexus:
     def probe_agent(self, agent_id: str) -> Row:
         """Ask the CLI for its version and sign-in state. Costs no quota."""
         with self.store.read() as tx:
-            agent = tx.get(db.agents, agent_id)
+            agent = present(tx, db.agents, agent_id)
         adapter = adapter_for(agent["adapter"], agent["config"])
         probe = adapter.probe()
         windows = adapter.read_quota() if probe.status == "ready" else None
@@ -244,7 +349,7 @@ class Nexus:
         if not math.isfinite(usd):
             raise NexusError("The amount must be a finite number")
         with self.store.write() as tx:
-            pool = tx.get(db.pools, pool_id)
+            pool = present(tx, db.pools, pool_id)
             if pool["billing"] != "api":
                 raise NexusError("Only pools with billing 'api' can spend money")
             tx.update(db.pools, pool_id, authorized_usd=usd)
@@ -345,7 +450,7 @@ class Nexus:
             task = tx.get(db.tasks, task_id)
             if task["state"] in TASK_FINAL:
                 raise Conflict("Task {task} is already {state}", task=task["key"], state=task["state"])
-            if agent_id and "work" not in tx.get(db.agents, agent_id)["capabilities"]:
+            if agent_id and "work" not in present(tx, db.agents, agent_id)["capabilities"]:
                 raise Conflict("Agent {id} does not take implementation work", id=agent_id)
             tx.update(db.tasks, task_id, pinned_agent=agent_id)
             tx.event("task.reassigned", actor=principal, **refs(tx, task=task), agent_id=agent_id)
@@ -567,6 +672,17 @@ class Nexus:
 # -- building blocks used by both commands and the engine --------------------------------------------
 
 
+def _put(tx: Tx, table: Table, refusal: str, **values: Any) -> Row:
+    """Insert an agent or a pool, or bring back the one of that name that was removed."""
+    known = tx.maybe(table, values["id"])
+    if known and not known["removed"]:
+        raise Conflict(refusal, id=values["id"])
+    if known:
+        tx.update(table, values["id"], **values)
+        return tx.get(table, values["id"])
+    return tx.insert(table, **values)
+
+
 def _release_pool(tx: Tx, pool: Row, actor: str, why: str) -> None:
     tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
     tx.event("pool.available", actor=actor, pool_id=pool["id"], why=why)
@@ -608,7 +724,7 @@ def install_plan(tx: Tx, objective: Row, specs: list[TaskSpec], planned_by: str)
     ids = {spec.key: new_id("tsk") for spec in specs}
     for spec in specs:
         if spec.agent:
-            tx.get(db.agents, spec.agent)
+            present(tx, db.agents, spec.agent)
         tx.insert(
             db.tasks, id=ids[spec.key], objective_id=objective["id"], key=spec.key, title=spec.title,
             description=spec.description, state="draft", held=False, needs=spec.needs,

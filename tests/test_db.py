@@ -96,15 +96,21 @@ def test_listeners_hear_committed_events_only(store):
     assert calls == [1]
 
 
-def test_a_database_of_the_version_before_is_brought_up_to_date(store, database_url):
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_database_of_an_earlier_version_is_brought_up_to_date(store, database_url, version):
     with store.write() as tx:
         seed(tx)
-        tx.connection.execute(text("ALTER TABLE objectives DROP COLUMN note"))
-        tx.connection.execute(db.meta.update().values(value="1"))
+        tx.insert(db.pools, id="p", provider="x", label="P", billing="none", created_at=now())
+        added = {1: ["objectives DROP COLUMN note"], 2: ["agents DROP COLUMN removed", "pools DROP COLUMN removed"]}
+        for change in [change for since, changes in added.items() if since >= version for change in changes]:
+            tx.connection.execute(text(f"ALTER TABLE {change}"))
+        tx.connection.execute(db.meta.update().values(value=str(version)))
     again = Store(database_url)
-    with again.read() as tx:
+    with again.write() as tx:
         assert [o["note"] for o in tx.find(db.objectives)] == [None]
+        assert [p["removed"] for p in tx.find(db.pools)] == [False]
         assert tx.scalar(select(db.meta.c.value)) == str(db.SCHEMA_VERSION)
+        tx.insert(db.pools, id="q", provider="x", label="Q", billing="none", created_at=now())
     again.close()
 
 

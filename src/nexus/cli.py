@@ -28,7 +28,7 @@ from .engine.engine import daemon_running
 from .engine.states import OBJECTIVE_FINAL, TASK_FINAL
 from .messages import label
 from .plan import load_file, validate
-from .service import HUMAN, Nexus
+from .service import HUMAN, Nexus, present
 from .util import NexusError, NotFound
 
 
@@ -67,6 +67,7 @@ for name, sub in (("project", projects), ("agent", agents), ("pool", pools), ("m
 
 Id = Annotated[str, typer.Argument(metavar="ID", help="Номер или его начало, например obj_1a2b")]
 Comment = Annotated[str, typer.Option("--message", "-m", help="Комментарий")]
+Yes = Annotated[bool, typer.Option("--yes", "-y", help="Не спрашивать")]
 
 
 def nexus() -> Nexus:
@@ -175,7 +176,7 @@ def demo(
     ] = None,
     model: Annotated[list[str] | None, typer.Option("--model", help="Модель, например claude-code=haiku")] = None,
     directory: Annotated[Path | None, typer.Option("--dir", help="Где создать учебный проект")] = None,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Не спрашивать")] = False,
+    yes: Yes = False,
 ) -> None:
     """Показать главное: один агент начинает проект, NEXUS падает, лимит кончается, другой агент заканчивает."""
     from .demo.scenario import Scenario
@@ -547,6 +548,8 @@ def show_project(row: Row) -> None:
 @projects.command("set")
 def project_set(
     project: str,
+    name: Annotated[str | None, typer.Option(help="Новое имя")] = None,
+    path: Annotated[Path | None, typer.Option(help="Куда перенесён репозиторий")] = None,
     branch: Annotated[str | None, typer.Option(help="Ветка, от которой начинать новые цели")] = None,
     setup: Annotated[
         list[str] | None, typer.Option(help="Команда подготовки. Заменяет прежние, пустая убирает")
@@ -559,7 +562,20 @@ def project_set(
         project_id = project_by_name(tx, project)["id"]
     given = {"setup": setup, "commands": command}
     settings = {name: [line for line in lines if line.strip()] for name, lines in given.items() if lines}
-    show_project(found.update_project(project_id, settings, branch))
+    show_project(found.update_project(project_id, settings, branch, name, path))
+
+
+@projects.command("remove")
+def project_remove(project: str, yes: Yes = False) -> None:
+    """Забыть проект: его цели, историю и память. Сам репозиторий и принятые ветки остаются."""
+    found = nexus()
+    with found.store.read() as tx:
+        row = project_by_name(tx, project)
+        goals = len(tx.find(db.objectives, db.objectives.c.project_id == row["id"]))
+    console.print(f"Проект [bold]{escape(row['name'])}[/bold], целей: {goals}. Их история удалится безвозвратно.")
+    if yes or typer.confirm("Удалить?"):
+        found.remove_project(row["id"])
+        console.print(f"Удалено. Репозиторий остался на месте: {escape(row['repo_path'])}")
 
 
 @projects.command("list")
@@ -630,7 +646,7 @@ def show_agents(rows: list[Row]) -> None:
 def agent_list() -> None:
     """Показать агентов."""
     with nexus().store.read() as tx:
-        show_agents(tx.find(db.agents, order=db.agents.c.id))
+        show_agents(queries.agents(tx))
 
 
 @agents.command("detect")
@@ -662,6 +678,35 @@ def agent_add(
     show_agents([found.probe_agent(agent_id)])
 
 
+@agents.command("set")
+def agent_set(
+    agent_id: str,
+    name: Annotated[str | None, typer.Option(help="Как показывать в интерфейсе")] = None,
+    model: Annotated[str | None, typer.Option(help="Модель. Пусто: решает сама программа")] = None,
+    effort: Annotated[str | None, typer.Option(help="Глубина рассуждений. Пусто: решает сама программа")] = None,
+    role: Annotated[list[str] | None, typer.Option(help="work, review, plan или навык. Заменяет прежние")] = None,
+    priority: Annotated[int | None, typer.Option(help="Больше значит раньше")] = None,
+    parallel: Annotated[int | None, typer.Option(help="Сколько задач одновременно", min=1, max=32)] = None,
+) -> None:
+    """Изменить настройки агента. Без параметров показывает его."""
+    found = nexus()
+    given = {"name": name, "capabilities": role, "priority": priority, "max_parallel": parallel}
+    changes: dict[str, Any] = {k: v for k, v in given.items() if v is not None}
+    if model is not None or effort is not None:
+        with found.store.read() as tx:
+            stored = tx.get(db.agents, agent_id)["config"]
+        wanted = {**stored, **{k: v for k, v in (("model", model), ("effort", effort)) if v is not None}}
+        changes["config"] = {k: v for k, v in wanted.items() if v != ""}
+    show_agents([found.update_agent(agent_id, **changes)])
+
+
+@agents.command("remove")
+def agent_remove(agent_id: str) -> None:
+    """Убрать агента. Его работа останется в истории, закреплённые за ним задачи возьмут другие."""
+    nexus().remove_agent(agent_id)
+    console.print("Убран.")
+
+
 @agents.command("probe")
 def agent_probe(agent_id: str) -> None:
     """Проверить агента: версия, вход, остаток лимита. Лимит не тратится."""
@@ -684,7 +729,7 @@ def agent_disable(agent_id: str) -> None:
 def pool_list() -> None:
     """Показать лимиты."""
     with nexus().store.read() as tx:
-        rows = [queries.pool(p) for p in tx.find(db.pools, order=db.pools.c.id)]
+        rows = [queries.pool(p) for p in queries.pools(tx)]
 
     def windows(pool: Row) -> str:
         return ", ".join(f"{label('window', w['name'])}: {w['used']:.0%}" for w in pool["windows"] if w["current"])
@@ -710,6 +755,13 @@ def pool_add(
     """Добавить ресурс: подписку или платный API."""
     nexus().add_pool(pool_id, provider, title or pool_id, billing)
     console.print("Готово.")
+
+
+@pools.command("remove")
+def pool_remove(pool_id: str) -> None:
+    """Убрать ресурс, которым больше никто не пользуется."""
+    nexus().remove_pool(pool_id)
+    console.print("Убран.")
 
 
 @pools.command("authorize")
@@ -786,7 +838,7 @@ def mcp(agent: Annotated[str, typer.Option(help="Агент с типом mcp, �
 
     found = nexus()
     with found.store.read() as tx:
-        row = tx.get(db.agents, agent)
+        row = present(tx, db.agents, agent)
     if row["adapter"] != "mcp":
         raise NexusError("Agent {id} is started by NEXUS and cannot claim tasks itself", id=agent)
     create(found, agent).run("stdio")

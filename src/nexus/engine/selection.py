@@ -138,6 +138,8 @@ def choose(tx: Tx, config: Config, task: Row, kind: str, unsuited: Collection[st
 
     candidates = []
     for agent in agents.values():
+        if agent["removed"]:
+            continue
         pool = pools[agent["pool_id"]]
         c = Candidate(agent["id"], priority=agent["priority"])
         candidates.append(c)
