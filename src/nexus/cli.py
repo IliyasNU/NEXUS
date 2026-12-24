@@ -644,6 +644,8 @@ def project_add(
     found = nexus()
     row = found.add_project(path, name, branch, {"setup": setup or [], "commands": command or []}, new)
     show_project(row)
+    if row["settings"]["setup"] and not setup:
+        console.print(f"[dim]Подготовку NEXUS определил сам. Изменить: nexus project set {row['name']} --setup …[/dim]")
 
 
 def show_project(row: Row) -> None:

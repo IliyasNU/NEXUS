@@ -48,6 +48,17 @@ SUBSCRIPTIONS = {
 """What `register_installed` looks for: adapter to pool. Gemini CLI no longer works with personal plans."""
 
 
+SETUPS = {
+    "package-lock.json": "npm ci",
+    "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
+    "yarn.lock": "yarn install --frozen-lockfile",
+    "bun.lock": "bun install --frozen-lockfile",
+    "uv.lock": "uv sync",
+    "poetry.lock": "poetry install",
+}
+"""What a clean copy needs before anything runs in it, by the file that says so."""
+
+
 class Forbidden(NexusError):
     """The principal may not do this."""
 
@@ -96,19 +107,22 @@ class Nexus:
         settings: dict[str, Any] | None = None,
         create: bool = False,
     ) -> Row:
-        """With `create`, the project begins with an empty repository in a new directory."""
+        """With `create`, the project begins with an empty repository in a new directory. Without a word about the
+        setup, NEXUS derives it from the lock files."""
         path = linux_path(path)
         if create:
             create_repository(path)
         repo, current = inspect_repository(path)
         if repo.is_relative_to(self.config.home):
             raise NexusError("Repositories inside the NEXUS home cannot be registered")
-        settings = _project_settings(settings or {})
+        given = _project_settings(settings or {})
         project_id = new_id("prj")
         hub = self.hub(project_id)
         hub.create()
         try:
-            hub.import_source(repo, branch or current)
+            locked = hub.files(hub.import_source(repo, branch or current), *SETUPS)
+            if not given["setup"]:
+                given["setup"] = [SETUPS[name] for name in locked]
             with self.store.write() as tx:
                 p = db.projects.c
                 if tx.find(db.projects, (p.repo_path == str(repo)) | (p.name == (name or repo.name))):
@@ -119,7 +133,7 @@ class Nexus:
                     name=name or repo.name,
                     repo_path=str(repo),
                     default_branch=branch or current,
-                    settings=settings,
+                    settings=given,
                     created_at=now(),
                 )
                 tx.event("project.added", actor=HUMAN, project_id=project_id, name=row["name"])

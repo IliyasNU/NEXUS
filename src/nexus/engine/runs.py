@@ -114,7 +114,8 @@ class Runs:
         schema = None
         if run["kind"] == "plan":
             context: dict[str, Any] = {"kind": "plan"}
-            brief, schema = prompts.planning(objective, *self._planning_so_far(run)), prompts.PLAN_SCHEMA
+            prepared = project["settings"].get("setup", [])
+            brief, schema = prompts.planning(objective, prepared, *self._planning_so_far(run)), prompts.PLAN_SCHEMA
         else:
             assert task
             context = self._packet(run, task)

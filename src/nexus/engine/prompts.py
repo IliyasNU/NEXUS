@@ -135,8 +135,9 @@ Write the summary and the findings in the language of the task.
 """
 
 
-def planning(objective: Row, previous_error: str, answers: list[Row]) -> str:
+def planning(objective: Row, setup: list[str], previous_error: str, answers: list[Row]) -> str:
     """`answers` are the user's decisions that led to another attempt, with a comment and the plan it is about."""
+    prepared = ", then ".join(f"`{command}`" for command in setup) or "nothing: only what is in git is there"
     checks = "\n".join(f"- `{c['run']}`" for c in objective["checks"]) or "- none"
     retry = f"\n## The previous plan could not be used\n{previous_error}\n" if previous_error else ""
     if declined := [a["detail"]["declined"] for a in answers if a["detail"].get("declined")]:
@@ -154,6 +155,9 @@ Read what you need, first of all AGENTS.md or CLAUDE.md if there is one, but do 
 
 ## Final checks for the whole project
 {checks}
+
+## How a clean copy is prepared
+Every task and every check starts from a clean copy of the project, prepared with {prepared}.
 {retry}
 ## Rules for a good plan
 - As few tasks as possible. One task is a fine plan for a small objective.
@@ -161,7 +165,7 @@ Read what you need, first of all AGENTS.md or CLAUDE.md if there is one, but do 
   description must stand on its own, including names and interfaces that other tasks rely on.
 - Tasks without a dependency between them run at the same time. Give them different files, and list those in `paths`.
 - Every task needs criteria. Where possible, tie a criterion to a check: a shell command that runs from the project
-  root and fails unless the criterion holds. Check only with tools the project already has.
+  root of a clean copy and fails unless the criterion holds. Check only with tools the project already has.
 - Keys and ids: letters, digits, '.', '_' and '-'. `check` is the id of one of the task's checks, or null.
 - Write titles, descriptions and criteria in the language of the objective.
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from conftest import run_git
@@ -93,6 +95,24 @@ def test_a_pool_that_comes_back_has_no_money(lab):
     assert lab.nexus.add_pool("api", "anthropic", "API", "api")["authorized_usd"] == 0
     with pytest.raises(Conflict):
         lab.nexus.add_pool("api", "anthropic", "API", "api")
+
+
+def test_the_setup_comes_from_the_lock_files(lab, user_repo):
+    (user_repo / "package-lock.json").write_text("{}")
+    (user_repo / "docs").mkdir()
+    (user_repo / "docs" / "yarn.lock").write_text("")  # of something else
+    run_git(user_repo, "add", "-A")
+    run_git(user_repo, "commit", "-qm", "locks")
+    project = lab.nexus.add_project(user_repo)
+    assert project["settings"]["setup"] == ["npm ci"]
+    lab.agent("planner", capabilities=["plan"], stop={"after": 0, "how": "hang"}, delay=60)
+    lab.nexus.create_objective(project["id"], {"title": "Something"})
+    [run] = lab.run_until(lambda: [r for r in lab.runs("plan") if r["state"] == "running"])
+    assert "prepared with `npm ci`" in (Path(run["workspace"]) / ".nexus" / "BRIEF.md").read_text()
+    lab.nexus.cancel_objective(run["objective_id"])
+    lab.run_until(lambda: lab.runs("plan")[0]["state"] == "finished")
+    lab.nexus.remove_project(project["id"])
+    assert lab.nexus.add_project(user_repo, settings={"setup": ["true"]})["settings"]["setup"] == ["true"]
 
 
 def test_a_project_can_begin_with_nexus(lab, tmp_path):
