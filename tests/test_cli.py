@@ -289,11 +289,18 @@ def test_the_command_line_explains_itself_in_russian(nexus, command, said):
     assert f"Ошибка: {said}" in nexus(*command.split(), code=2)
 
 
-def test_what_agents_will_not_see_is_said_before(nexus, lab, user_repo, tmp_path):
+def test_what_agents_will_not_see_is_said_before(nexus, lab, user_repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".gitconfig").write_text(f"[core]\n\texcludesFile = {tmp_path}/ignored\n")
+    (tmp_path / "ignored").write_text(".idea\n")
+    (user_repo / ".idea").write_text("what the user ignores everywhere")
+    (user_repo / "README.md").unlink()
+    run_git(user_repo, "-c", "core.autocrlf=true", "checkout", "--", "README.md")  # as Git for Windows does it
+    assert (user_repo / "README.md").read_bytes() == b"# Sample\r\n"
     (user_repo / "draft.py").write_text("x")
-    assert "Незакоммиченных файлов: 1" in nexus("project", "add", user_repo)
+    assert "Незакоммиченных изменений: 1." in nexus("project", "add", user_repo)
     index = (user_repo / ".git" / "index").stat().st_mtime_ns
-    assert "Незакоммиченных файлов: 1" in nexus("submit", "user-repo", "--title", "Something")
+    assert "Незакоммиченных изменений: 1." in nexus("submit", "user-repo", "--title", "Something")
     assert (user_repo / ".git" / "index").stat().st_mtime_ns == index
     run_git(user_repo, "add", "-A")
     run_git(user_repo, "commit", "-qm", "draft")

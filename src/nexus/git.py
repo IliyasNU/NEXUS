@@ -445,18 +445,21 @@ def inspect_repository(path: Path) -> tuple[Path, str]:
     return top, branch
 
 
+def _as_user(repo: Path, *args: str) -> str:
+    """What git says to the user there, with their own settings. Nothing if it cannot."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    if not repo.is_dir():
+        return ""
+    return subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, text=True, check=False).stdout
+
+
 def uncommitted(repo: Path) -> int:
-    """How many files differ from the last commit. Without its optional locks, git changes nothing there."""
-    return len(git("--no-optional-locks", "status", "--porcelain", cwd=repo).splitlines())
+    """How many changes are not in the last commit. The line ends that Windows writes are none. Without its optional
+    locks, git changes nothing there."""
+    return len(_as_user(repo, "--no-optional-locks", "-c", "core.autocrlf=input", "status", "--porcelain").splitlines())
 
 
 def identity_of(repo: Path) -> tuple[str, str]:
     """The identity the user commits with in this repository, or a neutral one."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-
-    def value(key: str) -> str:
-        result = subprocess.run(["git", "config", key], cwd=repo, env=env, capture_output=True, text=True, check=False)
-        return result.stdout.strip()
-
-    name, email = value("user.name"), value("user.email")
+    name, email = (_as_user(repo, "config", key).strip() for key in ("user.name", "user.email"))
     return (name, email) if name and email else NEXUS_IDENTITY

@@ -104,7 +104,7 @@ def remind_daemon(app_: Nexus, text: str = "работа начнётся пос
 
 def remind_uncommitted(app_: Nexus, project_id: str) -> None:
     if count := app_.uncommitted(project_id):
-        text = f"Незакоммиченных файлов: {count}. Агенты их не увидят: они начинают с последнего коммита."
+        text = f"Незакоммиченных изменений: {count}. Агенты их не увидят: они начинают с последнего коммита."
         console.print(f"[yellow]{text}[/yellow]", soft_wrap=True)
 
 
