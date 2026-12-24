@@ -35,6 +35,9 @@ def test_demo_tells_the_whole_story(tmp_path):
     report = (root / "report.md").read_text()
     assert "| todo | alpha | beta | исчерпан лимит |" in report
     assert "✓ add, ✓ list, ✗ done, ✗ delete, ✗ persist" in report and "✓ persist" in report
+    evidence = (root / "evidence.md").read_text()
+    assert "| work | alpha | quota_exhausted |" in evidence and "| 2 of 5 |" in evidence and "Linux" in evidence
+    assert str(tmp_path) not in evidence and "add passed, list passed, done failed" in evidence
     # The result is a branch of the sample project, and nothing else in it has changed.
     repo = root / "todo-project"
     assert run_git(repo, "status", "--porcelain") == "" and run_git(repo, "branch", "--show-current") == "main\n"

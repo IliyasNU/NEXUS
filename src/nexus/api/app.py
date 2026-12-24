@@ -59,6 +59,7 @@ class NewProject(Body):
     name: str | None = None
     branch: str | None = None
     settings: dict[str, Any] = {}
+    create: bool = False
 
 
 class ProjectChange(Body):
@@ -457,7 +458,7 @@ def _commands(nexus: Nexus) -> APIRouter:
 
     @api.post("/projects")
     def add_project(body: NewProject) -> dict[str, Any]:
-        return nexus.add_project(body.path, body.name, body.branch, body.settings)
+        return nexus.add_project(body.path, body.name, body.branch, body.settings, body.create)
 
     @api.patch("/projects/{project_id}")
     def change_project(project_id: str, body: ProjectChange) -> dict[str, Any]:

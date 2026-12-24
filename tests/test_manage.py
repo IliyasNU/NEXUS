@@ -95,6 +95,17 @@ def test_a_pool_that_comes_back_has_no_money(lab):
         lab.nexus.add_pool("api", "anthropic", "API", "api")
 
 
+def test_a_project_can_begin_with_nexus(lab, tmp_path):
+    writer(lab, "worker", "one")
+    project = lab.nexus.add_project(tmp_path / "new" / "app", create=True)
+    done = accepted(lab, project, "one")
+    repo = tmp_path / "new" / "app"
+    run_git(repo, "merge", "-q", done["published_branch"])  # as the dashboard suggests
+    assert (repo / "one.txt").read_text() == "x"
+    with pytest.raises(NexusError, match="already"):
+        lab.nexus.add_project(repo, name="again", create=True)
+
+
 def test_a_project_can_be_renamed_and_moved(lab, user_repo, tmp_path):
     project = lab.nexus.add_project(user_repo)
     other = tmp_path / "other"

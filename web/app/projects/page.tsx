@@ -64,6 +64,7 @@ export default function ProjectsPage() {
 function AddProject({ onClose }: { onClose: () => void }) {
   const { run, busy, error } = useAction();
   const [value, setValue] = useState({ path: "", name: "", branch: "", setup: "", commands: "" });
+  const [create, setCreate] = useState(false);
   const router = useRouter();
   const input = (key: keyof typeof value) => ({
     value: value[key],
@@ -77,6 +78,7 @@ function AddProject({ onClose }: { onClose: () => void }) {
         name: value.name.trim() || null,
         branch: value.branch.trim() || null,
         settings: { setup: lines(value.setup), commands: lines(value.commands) },
+        create,
       });
       router.replace(`/projects/?id=${added.id}`);
     });
@@ -87,6 +89,10 @@ function AddProject({ onClose }: { onClose: () => void }) {
         <Field name={t.projects.path} hint={t.projects.pathHelp}>
           <input className="input mono" required {...input("path")} />
         </Field>
+        <label className="check">
+          <input type="checkbox" checked={create} onChange={(e) => setCreate(e.target.checked)} />
+          {t.projects.create}
+        </label>
         <div className={css.two}>
           <Field name={t.projects.name} hint={t.projects.nameHelp}>
             <input className="input" {...input("name")} />

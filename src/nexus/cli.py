@@ -638,10 +638,11 @@ def project_add(
         list[str] | None, typer.Option(help="Команда, которая готовит чистую копию, например npm ci")
     ] = None,
     command: Annotated[list[str] | None, typer.Option(help="Команда, разрешённая агентам без изоляции")] = None,
+    new: Annotated[bool, typer.Option("--new", help="Создать пустой репозиторий в новом каталоге")] = False,
 ) -> None:
     """Добавить проект. Сам репозиторий при этом не меняется."""
     found = nexus()
-    row = found.add_project(path, name, branch, {"setup": setup or [], "commands": command or []})
+    row = found.add_project(path, name, branch, {"setup": setup or [], "commands": command or []}, new)
     show_project(row)
 
 

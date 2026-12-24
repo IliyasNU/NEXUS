@@ -284,6 +284,19 @@ def test_inherited_git_environment_is_ignored(hub, tmp_path, monkeypatch):
     assert hub.files(hub.resolve("refs/nexus/source/main")) == ["README.md"]
 
 
+def test_paths_as_windows_copies_them():
+    for given, found in {
+        r"C:\Users\Dana\my app": "/mnt/c/Users/Dana/my app",
+        r'"D:\code"': "/mnt/d/code",
+        r"\\wsl.localhost\Ubuntu-24.04\home\dana\app": "/home/dana/app",
+        r"\\wsl$\Ubuntu\home\dana": "/home/dana",
+        " /home/dana/app ": "/home/dana/app",
+        "~/app": "~/app",
+        "/odd\name": "/odd\name",
+    }.items():
+        assert str(git.linux_path(given)) == found
+
+
 def test_repository_inspection(user_repo, tmp_path):
     (user_repo / "sub").mkdir()
     assert inspect_repository(user_repo / "sub") == (user_repo, "main")

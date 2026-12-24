@@ -407,6 +407,24 @@ def _reachable(workspace: Path, path: str) -> str:
     return path
 
 
+def linux_path(given: Path | str) -> Path:
+    """A path the way Windows copies it, as WSL sees it: "C:\\code\\app" or \\\\wsl.localhost\\Ubuntu\\home\\me\\app."""
+    text = str(given).strip().strip('"')
+    if on_drive := re.fullmatch(r"([A-Za-z]):[\\/](.*)", text):
+        return Path("/mnt", on_drive[1].lower(), on_drive[2].replace("\\", "/"))
+    if shared := re.fullmatch(r"\\\\wsl(?:\.localhost|\$)\\[^\\]+(.*)", text, re.IGNORECASE):
+        return Path(shared[1].replace("\\", "/") or "/")
+    return Path(text)
+
+
+def create_repository(path: Path) -> None:
+    """An empty repository in a new or an empty directory, for a project that begins with NEXUS."""
+    path = path.expanduser()
+    if path.exists() and (not path.is_dir() or any(path.iterdir())):
+        raise NexusError("{path} is there already. Name a new directory", path=path)
+    git("init", "-q", "-b", "main", str(path))
+
+
 def inspect_repository(path: Path) -> tuple[Path, str]:
     """Return the top level and current branch of a user's repository."""
     try:
@@ -420,6 +438,8 @@ def inspect_repository(path: Path) -> tuple[Path, str]:
         top = Path(git("rev-parse", "--show-toplevel", cwd=path).strip())
         branch = git("symbolic-ref", "--short", "-q", "HEAD", cwd=path, ok=(0, 1)).strip()
     except GitError as error:
+        if "dubious ownership" in str(error):
+            raise NexusError("{path} belongs to another user, and git does not trust it", path=path) from error
         raise NexusError("{path} is not a usable git repository: {error}", path=path, error=error) from error
     if not branch:
         raise NexusError("{path} has a detached HEAD. Check out a branch first.", path=path)

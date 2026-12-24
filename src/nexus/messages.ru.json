@@ -401,7 +401,8 @@
     "NEXUS is still finishing its last step. Try again in a moment": "NEXUS ещё заканчивает последний шаг. Повторите через несколько секунд",
     "Windows did not allow it": "Windows не дал изменить автозапуск. Попробуйте добавить ярлык сами: это описано в руководстве",
     "systemd did not allow it: {why}": "systemd не дал изменить автозапуск: {why}",
-    "{title} cannot have a sign-in of its own": "{title}: отдельный вход эта программа не поддерживает"
+    "{title} cannot have a sign-in of its own": "{title}: отдельный вход эта программа не поддерживает",
+    "{path} belongs to another user, and git does not trust it": "{path}: каталог принадлежит другому пользователю, и git ему не доверяет. Верните его себе: sudo chown -R $USER"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",

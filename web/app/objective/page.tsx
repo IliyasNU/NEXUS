@@ -9,7 +9,7 @@ import { TaskGraph, TaskList } from "@/components/Graph";
 import { RelayTimeline, RunTable } from "@/components/Relay";
 import { useOverview } from "@/components/Shell";
 import { TaskPanel } from "@/components/TaskPanel";
-import { ActionButton, Empty, Pending, Section, StateBadge, StateIcon, Switch, Time } from "@/components/ui";
+import { ActionButton, CopyButton, Empty, Pending, Section, StateBadge, StateIcon, Switch, Time } from "@/components/ui";
 import { download, send, useApi } from "@/lib/api";
 import { upper } from "@/lib/format";
 import { label } from "@/lib/text";
@@ -134,7 +134,7 @@ export default function ObjectivePage() {
             onClose={() => select(null)}
           />
         ) : (
-          <About objective={data} />
+          <About objective={data} repository={state?.projects.find((p) => p.id === data.project_id)?.repo_path ?? ""} />
         )}
       </div>
       {showDiff && (
@@ -148,8 +148,9 @@ export default function ObjectivePage() {
   );
 }
 
-function About({ objective }: { objective: Objective }) {
+function About({ objective, repository }: { objective: Objective; repository: string }) {
   const final = objective.final_check;
+  const merge = `git -C '${repository.replaceAll("'", "'\\''")}' merge ${objective.published_branch}`;
   return (
     <aside className="stack" style={{ gap: 24 }}>
       <Section title={t.objective.about}>
@@ -166,6 +167,10 @@ function About({ objective }: { objective: Objective }) {
               <dt>{t.objective.branch}</dt>
               <dd>
                 <code>{objective.published_branch}</code>
+              </dd>
+              <dt>{t.objective.merge}</dt>
+              <dd>
+                <code>{merge}</code> <CopyButton small text={merge} />
               </dd>
             </>
           )}

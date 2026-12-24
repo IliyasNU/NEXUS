@@ -7,10 +7,12 @@ user's projects and the normal NEXUS home are not touched.
 from __future__ import annotations
 
 import os
+import platform
 import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,7 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
-from .. import config, db, messages, queries, report
+from .. import __version__, config, db, isolation, messages, queries, report
 from ..agents.registry import ADAPTERS
 from ..db import Row
 from ..service import SUBSCRIPTIONS, Nexus
@@ -190,8 +192,44 @@ class Scenario:
         self.console.print(f"Состояние цели: [bold]{messages.label('objective_state', data['state'])}[/bold]")
         for q in questions:
             self.console.print(f"{messages.label('approval', q['kind'])}: {q['task_key'] or 'вся цель'}. {q['why']}")
+        (self.root / "evidence.md").write_text(self._evidence(data, first), encoding="utf-8")
         self.console.print(f"Полная история: {self.root / 'report.md'}")
         self.console.print(f"Что получил второй агент: {self.root / 'brief.md'}")
         if data["published_branch"]:
             self.console.print(f"Результат: ветка {data['published_branch']} в {repo}")
+        if not self.simulated:
+            self.console.print(f"Протокол без имён, путей и ключей: {self.root / 'evidence.md'}", soft_wrap=True)
         self.console.print(f"Посмотреть в интерфейсе: NEXUS_HOME={self.nexus.config.home} nexus open", soft_wrap=True)
+
+    def _evidence(self, data: dict[str, Any], first: dict[str, Any] | None) -> str:
+        """What ran, in which versions, and how it ended: for docs/evidence. Without names, paths or keys."""
+        with self.nexus.store.read() as tx:
+            agents = queries.agents(tx)
+        sandboxed = isolation.enabled(self.nexus.config.isolation)
+        release = "unknown distribution"
+        with suppress(OSError):
+            release = platform.freedesktop_os_release()["PRETTY_NAME"]
+        facts = {
+            "NEXUS": __version__, "System": f"{release}, Linux {platform.release()}",
+            "Sandbox": "on" if sandboxed else "off",
+            **{a["id"]: f"{ADAPTERS[a['adapter']].title}, {a['version'] or 'no version'}" for a in agents},
+            "State of the objective": data["state"],
+        }  # fmt: skip
+        out = [f"# `nexus demo` on {datetime.now():%Y-%m-%d}", "", "| | |", "|---|---|"]
+        out += [f"| {name} | {value} |" for name, value in facts.items()]
+        out += [
+            "",
+            "| Run | By | Outcome | Seconds | Checks passed | Tokens in, cached, out |",
+            "|---|---|---|---|---|---|",
+        ]
+        for run in data["runs"]:
+            verdict, used = data["verdicts"].get(run["id"]), run["usage"] or {}
+            passed = f"{verdict['passed']} of {verdict['total']}" if verdict else ""
+            tokens = ", ".join(str(used.get(k, "?")) for k in ("input_tokens", "cached_tokens", "output_tokens"))
+            spent = report.duration(run).replace(" с", "").replace(" мин", " min")
+            cells = (run["kind"], run["agent_id"] or "NEXUS", run["outcome"], spent, passed, tokens if used else "")
+            out.append(f"| {' | '.join(map(str, cells))} |")
+        if first:
+            known = ", ".join(f"{c['id']} {c['status']}" for c in first["packet"]["criteria"])
+            out += ["", f"What {first['to_agent']} was told, without the conversation of the agent before it: {known}."]
+        return "\n".join(out) + "\n"

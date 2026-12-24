@@ -31,7 +31,7 @@ from .engine.states import (
     request_approval,
     withdraw_approvals,
 )
-from .git import Hub, inspect_repository
+from .git import Hub, create_repository, inspect_repository, linux_path
 from .messages import label
 from .plan import ObjectiveSpec, TaskSpec, validate
 from .util import Conflict, NexusError, NotFound, in_seconds, new_id, now
@@ -94,8 +94,13 @@ class Nexus:
         name: str | None = None,
         branch: str | None = None,
         settings: dict[str, Any] | None = None,
+        create: bool = False,
     ) -> Row:
-        repo, current = inspect_repository(Path(path))
+        """With `create`, the project begins with an empty repository in a new directory."""
+        path = linux_path(path)
+        if create:
+            create_repository(path)
+        repo, current = inspect_repository(path)
         if repo.is_relative_to(self.config.home):
             raise NexusError("Repositories inside the NEXUS home cannot be registered")
         settings = _project_settings(settings or {})
@@ -135,7 +140,7 @@ class Nexus:
         repository was moved to."""
         with self.store.read() as tx:
             project = tx.get(db.projects, project_id)
-        repo = self._moved(project, Path(path)) if path else Path(project["repo_path"])
+        repo = self._moved(project, linux_path(path)) if path else Path(project["repo_path"])
         if branch or path:
             wanted = branch or project["default_branch"]
             self.hub(project_id).import_source(repo, wanted)  # refuses one that is not there
