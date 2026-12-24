@@ -200,9 +200,12 @@ test("a result is looked at, sent back only with a reason, and accepted", async 
   await request.getByRole("button", { name: "Принять результат" }).click();
   await expect(request).toBeHidden();
   await page.getByRole("main").getByRole("link", { name: TODO }).click();
-  await expect(page.getByText("nexus/spisok-del-v-terminale")).toBeVisible();
+  await expect(page.getByText("nexus/spisok-del-v-terminale", { exact: true })).toBeVisible();
   expect(git("todo-app", "log", "--format=%an", "-1", "nexus/spisok-del-v-terminale")).not.toContain("nexus");
   expect(git("todo-app", "status", "--porcelain")).toBe("");
+  expect(git("todo-app", "ls-files")).not.toContain("todo/store.py");
+  execFileSync("bash", ["-c", (await page.getByText("merge nexus/").textContent())!]); // the command it offers
+  expect(git("todo-app", "ls-files")).toContain("todo/store.py");
 });
 
 test("somebody outside of NEXUS gets the files and brings back a patch", async ({ page }) => {
