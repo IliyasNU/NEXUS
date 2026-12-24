@@ -205,11 +205,11 @@ TODO: dict[str, Callable[[Context], str | None]] = {
 
 
 def apply_recipe(behaviour: dict[str, Any], context: Context, item: str) -> str | None:
-    recipe = behaviour.get("recipe", "todo")
-    if recipe == "todo":
-        return TODO[item](context)
     # "files": {"task key": {"path": "content", or null to delete it}} - for tests with arbitrary graphs
-    for path, content in behaviour.get("files", {}).get(context["task"]["key"], {}).items():
+    files = behaviour.get("files", {}).get(context["task"]["key"])
+    if files is None and behaviour.get("recipe", "todo") == "todo":
+        return TODO[item](context)
+    for path, content in (files or {}).items():
         target = Path(path)
         if content is None:
             target.unlink(missing_ok=True)
