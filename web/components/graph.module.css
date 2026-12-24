@@ -61,12 +61,7 @@
 }
 
 .graph :global(.react-flow__edge-path) {
-  stroke: var(--line-strong);
   stroke-width: 1.5;
-}
-
-.graph :global(.react-flow__edge.done .react-flow__edge-path) {
-  stroke: var(--good);
 }
 
 .graph :global(.react-flow__controls) {

@@ -133,9 +133,26 @@
 
 /* -- what happened -- */
 
+.output {
+  max-height: 240px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: auto;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+.judge {
+  padding-left: 18px;
+  color: var(--ink);
+  list-style: disc;
+}
+
 .feed li {
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr) minmax(0, 380px);
+  grid-template-columns: 62px minmax(0, 1.7fr) minmax(0, 1fr);
   gap: 12px;
   padding: 4px 0;
 }
@@ -171,6 +188,17 @@
 
 .feed.short .day {
   padding: 10px 0 4px;
+}
+
+@media (max-width: 720px) {
+  .feed li {
+    grid-template-columns: 62px minmax(0, 1fr);
+    gap: 0 12px;
+  }
+
+  .feed .where {
+    grid-column: 2;
+  }
 }
 
 /* -- a pool of tokens -- */

@@ -2,7 +2,7 @@
 
 import "@xyflow/react/dist/base.css";
 import dagre from "@dagrejs/dagre";
-import { Controls, type Edge, Handle, type Node, type NodeProps, Position, ReactFlow, useReactFlow } from "@xyflow/react";
+import { Controls, type Edge, Handle, MarkerType, type Node, type NodeProps, Position, ReactFlow } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { tone } from "@/lib/text";
 import type { Objective, Task } from "@/lib/types";
@@ -13,8 +13,12 @@ import { Pips, StateBadge } from "./ui";
 
 const WIDTH = 236;
 const HEIGHT = 84;
-const TALLEST = 560;
+const TALLEST = 900;
+const SMALLEST = 0.6; // a graph that would need less is shown in part, and larger
+const READABLE = 0.8;
 const MARGIN = 20;
+/** Where the user has to look first if not everything fits. */
+const URGENT = ["blocked", "running", "verifying", "reviewing", "integrating", "ready", "pending", "draft"];
 
 type Direction = "LR" | "TB";
 type TaskNode = Node<{ task: Task; agent: string | null; direction: Direction; onSelect: (id: string) => void }, "task">;
@@ -35,7 +39,8 @@ function arrange(tasks: Task[], direction: Direction) {
   return { graph, direction, width, height };
 }
 
-/** From left to right, or from top to bottom if that leaves the text larger. */
+/** From left to right, or from top to bottom if that leaves the text larger. What is too large for that stays
+ * readable and can be moved with the mouse. */
 function layout(objective: Objective, available: number) {
   const tasks = objective.tasks;
   const scale = (x: { width: number; height: number }) =>
@@ -44,6 +49,16 @@ function layout(objective: Objective, available: number) {
   const down = arrange(tasks, "TB");
   const best = scale(down) > scale(across) + 0.05 ? down : across;
   const { graph, direction } = best;
+  const whole = scale(best) >= SMALLEST;
+  const zoom = whole ? scale(best) : READABLE;
+  const height = Math.min(TALLEST, Math.ceil(best.height * zoom) + 2 * MARGIN);
+  const rank = (task: Task) => URGENT.indexOf(task.state) >>> 0; // what is finished comes last
+  const first = graph.node(tasks.toSorted((a, b) => rank(a) - rank(b))[0]?.id ?? "") ?? { x: 0, y: 0 };
+  const start = (room: number, size: number, focus: number) =>
+    size * zoom <= room - 2 * MARGIN + 1
+      ? (room - size * zoom) / 2
+      : Math.min(MARGIN, Math.max(room - MARGIN - size * zoom, room / 2 - focus * zoom));
+  const view = { x: start(available, best.width, first.x), y: start(height, best.height, first.y), zoom };
   const done = new Set(tasks.filter((x) => x.state === "done").map((x) => x.id));
   const nodes: TaskNode[] = tasks.map((task) => {
     const { x, y } = graph.node(task.id);
@@ -55,15 +70,19 @@ function layout(objective: Objective, available: number) {
     };
   });
   const edges: Edge[] = tasks.flatMap((task) =>
-    task.depends_on.map((before) => ({
-      id: `${before}-${task.id}`,
-      source: before,
-      target: task.id,
-      className: done.has(before) ? "done" : undefined,
-      focusable: false,
-    })),
+    task.depends_on.map((before) => {
+      const color = done.has(before) ? "var(--good)" : "var(--ink-3)";
+      return {
+        id: `${before}-${task.id}`,
+        source: before,
+        target: task.id,
+        style: { stroke: color },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color },
+        focusable: false,
+      };
+    }),
   );
-  return { nodes, edges, direction, height: Math.ceil(best.height * scale(best)) + 2 * MARGIN };
+  return { nodes, edges, height, view, whole };
 }
 
 function TaskBox({ data: { task, agent, direction, onSelect }, selected }: NodeProps<TaskNode>) {
@@ -99,13 +118,6 @@ const WORDS = {
 };
 const FIT = { maxZoom: 1, padding: `${MARGIN}px` } as const;
 
-/** Brings everything into view again when the plan or the size of the area changes. */
-function Refit({ shape }: { shape: string }) {
-  const { fitView } = useReactFlow();
-  useEffect(() => void fitView(FIT), [shape, fitView]);
-  return null;
-}
-
 interface Props {
   objective: Objective;
   selected: string | null;
@@ -123,18 +135,26 @@ export function TaskGraph({ objective, selected, onSelect }: Props) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const { nodes, edges, direction, height } = useMemo(() => layout(objective, width || 800), [objective, width]);
-  const shape = [direction, width, height, ...edges.map((e) => e.id)].join();
+  const { nodes, edges, height, view, whole } = useMemo(() => layout(objective, width || 800), [objective, width]);
+  // Everything comes into view again when the plan or the size of the area changes, but not with every new state.
+  const shape = [width, height, ...nodes.map((n) => [n.id, n.position.x, n.position.y])].join();
+  const [seen, setSeen] = useState(shape);
+  const [viewport, setViewport] = useState(view);
+  if (seen !== shape) {
+    setSeen(shape);
+    setViewport(view);
+  }
   return (
     <div className={css.graph} style={{ height }} ref={area}>
       <ReactFlow
         nodes={nodes.map((n) => ({ ...n, selected: n.id === selected, data: { ...n.data, onSelect } }))}
         edges={edges}
         nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={FIT}
+        viewport={viewport}
+        onViewportChange={setViewport}
         minZoom={0.2}
         maxZoom={1.25}
+        panOnDrag={!whole || viewport.zoom > view.zoom}
         nodesDraggable={false}
         nodesConnectable={false}
         nodesFocusable={false}
@@ -144,8 +164,7 @@ export function TaskGraph({ objective, selected, onSelect }: Props) {
         ariaLabelConfig={WORDS}
         proOptions={{ hideAttribution: true }}
       >
-        {nodes.length > 4 && <Controls showInteractive={false} position="bottom-right" />}
-        <Refit shape={shape} />
+        {nodes.length > 4 && <Controls showInteractive={false} position="bottom-right" fitViewOptions={FIT} />}
       </ReactFlow>
     </div>
   );

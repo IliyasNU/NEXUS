@@ -12,6 +12,7 @@ import css from "./pages.module.css";
 
 const FINISHED = ["accepted", "cancelled"];
 const LATEST = 40; // how many finished objectives /api/state has
+const FIRST = 2; // more would push away who is working
 
 export default function Overview() {
   const { data: state } = useOverview();
@@ -34,7 +35,10 @@ export default function Overview() {
           <div className="stack" style={{ gap: 28 }}>
             <Section title={t.overview.needsYou}>
               {!state.approvals.length && !waiting.length && <Empty>{t.overview.nothingNeeded}</Empty>}
-              <Approvals list={state.approvals} pools={state.pools} />
+              <Approvals list={state.approvals.slice(0, FIRST)} pools={state.pools} />
+              {state.approvals.length > FIRST && (
+                <Link href="/approvals/">{t.overview.allDecisions(state.approvals.length)}</Link>
+              )}
               {waiting.length > 0 && (
                 <Rows>
                   {waiting.map((run) => (

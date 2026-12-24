@@ -31,7 +31,7 @@ from .engine.states import (
     request_approval,
     withdraw_approvals,
 )
-from .git import Hub, create_repository, inspect_repository, linux_path
+from .git import Hub, create_repository, inspect_repository, linux_path, uncommitted
 from .messages import label
 from .plan import ObjectiveSpec, TaskSpec, validate
 from .util import Conflict, NexusError, NotFound, in_seconds, new_id, now
@@ -169,6 +169,11 @@ class Nexus:
                     "project.updated", actor=HUMAN, project_id=project_id, changes=sorted({*changes, *(settings or {})})
                 )
             return tx.get(db.projects, project_id)
+
+    def uncommitted(self, project_id: str) -> int:
+        """How many files of the user agents will not see, because they are not in the last commit."""
+        with self.store.read() as tx:
+            return uncommitted(Path(tx.get(db.projects, project_id)["repo_path"]))
 
     def _refuse_taken(self, tx: Tx, repo: Path, name: str, own: str = "") -> None:
         if repo.is_relative_to(self.config.home):
@@ -672,10 +677,14 @@ class Nexus:
             return record_work_run(tx, objective, task, agent, [])
 
     def external_run(self, run_id: str, agent_id: str) -> Row:
+        r = db.runs.c
         with self.store.read() as tx:
             run = tx.maybe(db.runs, run_id)
-        if not run or run["agent_id"] != agent_id or run["executor"] != "external":
-            raise NotFound("Agent {id} has no run {run}", id=agent_id, run=run_id)
+            if not run or run["agent_id"] != agent_id or run["executor"] != "external":
+                raise NotFound("Agent {id} has no run {run}", id=agent_id, run=run_id)
+            same = (r.task_id == run["task_id"], r.agent_id == agent_id, r.state == "running")
+            if run["state"] == "finished" and (newer := tx.find(db.runs, *same, limit=1)):
+                raise Conflict("{run} is over. The task goes on as {newer}", run=run_id, newer=newer[0]["id"])
         return run
 
     def report(self, run_id: str, agent_id: str, text: str) -> None:
@@ -693,7 +702,7 @@ class Nexus:
         with self.store.read() as tx:
             run = tx.get(db.runs, run_id)
         if run["executor"] != "external" or run["state"] != "running":
-            raise Conflict("Only a task that was handed out by hand can receive files")
+            raise Conflict("Nobody outside of NEXUS works on this task now")
         workspace = Path(run["workspace"])
         if patch.strip():
             return bundle.apply_patch(self.hub(run["project_id"]), workspace, patch)

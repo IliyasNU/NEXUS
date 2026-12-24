@@ -2,6 +2,37 @@
 
 import { count, plural } from "@/lib/format";
 
+/** A plan that works, to start from. */
+export const PLAN_EXAMPLE = `title: Приветствие в терминале
+description: Маленькая программа на Python 3 без зависимостей.
+
+checks:                      # проверка всего результата в конце
+  - id: all
+    run: python3 hello.py Мир | grep -qx "Привет, Мир!"
+
+tasks:
+  - key: hello
+    title: Программа hello.py
+    description: |
+      python3 hello.py ИМЯ печатает «Привет, ИМЯ!».
+      Без имени программа завершается с кодом 2.
+    criteria:
+      - {id: greet, text: "Здоровается по имени", check: greet}
+      - {id: empty, text: "Без имени код завершения 2", check: empty}
+    checks:
+      - id: greet
+        run: python3 hello.py Мир | grep -qx "Привет, Мир!"
+      - id: empty
+        run: python3 hello.py; test $? -eq 2
+
+  - key: readme
+    title: Описание для пользователя
+    depends_on: [hello]      # начнётся, когда закончится hello
+    description: README.md с одним примером запуска.
+    criteria:
+      - {id: example, text: "Пример запуска верный и понятный"}   # без check это решает рецензент
+`;
+
 export const t = {
   errors: {
     unreachable: "NEXUS не отвечает. Запустите его командой nexus start.",
@@ -37,8 +68,10 @@ export const t = {
     history: "История",
     newObjective: "Новая цель",
     active: "Цели в работе",
-    engineOn: "Движок работает",
-    engineOff: "Движок не запущен",
+    run: "Запуск",
+    noConnection: "Нет связи",
+    engineOn: "Работает",
+    engineOff: "Не запущен",
     engineOffHelp: "Запустите nexus start: задачи выполняет он",
     offline: "Нет связи, переподключаемся",
     diskFull: (left: string) => `На диске осталось ${left}. Освободите место, иначе NEXUS не сможет сохранять работу агентов`,
@@ -51,8 +84,8 @@ export const t = {
   },
   login: {
     title: "Вход",
-    text: "Откройте ссылку, которую показывает команда, или вставьте ключ доступа из неё.",
-    command: "nexus link",
+    text: "Откройте ссылку, которую показывает команда",
+    orKey: ", или вставьте ключ доступа из неё.",
     token: "Ключ доступа",
     submit: "Войти",
   },
@@ -60,6 +93,7 @@ export const t = {
     title: "Обзор",
     needsYou: "Ждут вас",
     nothingNeeded: "Решений от вас сейчас не требуется.",
+    allDecisions: (n: number) => `Все решения: ${n}`,
     running: "Сейчас работают",
     idle: "Агенты свободны.",
     objectives: "Цели",
@@ -71,6 +105,7 @@ export const t = {
     feed: "Последние события",
     allHistory: "Вся история",
     noTasks: "план ещё не готов",
+    tasksCancelled: (n: number) => plural(n, "задача отменена", "задачи отменены", "задач отменено"),
     tasksDone: (done: number, total: number) => `${done} из ${plural(total, "задачи", "задач", "задач")}`,
     handOut: "Ждёт исполнителя вне NEXUS",
     setup: {
@@ -91,6 +126,8 @@ export const t = {
     open: "Открыть цель",
     changes: "Посмотреть изменения",
     settings: "Настройки проекта",
+    failing: "Не проходит:",
+    judge: "Команды для этого нет, решать вам:",
     plan: {
       text: (n: number, author: string | null) =>
         `${plural(n, "задача", "задачи", "задач")}. ${author ? `План составил агент ${author}.` : "План составили вы."} Пока вы не согласны, ничего не запускается.`,
@@ -211,9 +248,12 @@ export const t = {
     tokenDetail: (input: string, cached: string, output: string) => `вход ${input}, кэш ${cached}, выход ${output}`,
     cost: "Оценка стоимости",
     summary: "Итог словами агента",
-    error: "Ошибка",
+    error: "Причина",
+    manage: "К задаче: пауза, отмена, передача",
+    json: "Ответ в формате JSON",
     drill: "Оборвать, как при исчерпании лимита",
-    drillText: "Агент остановится, NEXUS сохранит его работу и передаст задачу следующему. Лимит не тратится.",
+    drillText:
+      "Это учение. Агент остановится, NEXUS сохранит его работу и передаст задачу следующему. Лимит не тратится, но 10 минут NEXUS будет считать его исчерпанным. Раньше его вернёт кнопка «Лимит снова есть» на странице агентов.",
     result: "Результат",
     manual: {
       title: "Эту задачу выполняет кто-то вне NEXUS",
@@ -224,7 +264,7 @@ export const t = {
       summary: "Что сделано и что осталось",
       file: "Архив с изменёнными файлами (zip) или патч",
       complete: "Работа закончена",
-      completeHelp: "Снимите отметку, и задачу продолжит другой агент.",
+      completeHelp: "Снимите отметку, если осталось что-то ещё: сделанное сохранится, а задача останется за тем же исполнителем.",
       none: "Без файлов",
     },
   },
@@ -250,9 +290,10 @@ export const t = {
     cancelText: "Вместе с ней отменятся задачи, которые от неё зависят.",
     agent: "Исполнитель",
     anyAgent: "выбирает NEXUS",
-    switchedOff: (agent: string) => `${agent}, выключен`,
     reassign: "Передать",
     reassignText: (agent: string) => `Текущий агент остановится, NEXUS сохранит его работу и передаст её агенту ${agent}.`,
+    reassignWaits: (agent: string, obstacle: string) => `Сейчас ${agent}: ${obstacle}. Задача будет его ждать.`,
+    ownReview: "Ваша проверка",
     needs: "Навыки",
     paths: "Файлы",
     dependsOn: "После",
@@ -291,8 +332,11 @@ export const t = {
     modeHelp: {
       agent: "Агент изучит проект и предложит задачи с критериями. Работа начнётся после вашего согласия.",
       tasks: "Опишите задачи и критерии сами. Независимые задачи пойдут параллельно.",
-      yaml: "Формат как в src/nexus/demo/todo.yaml.",
+      yaml: "План одним текстом, тот же, что для команды nexus submit.",
     },
+    yamlExample: "Вставить пример",
+    uncommitted: (n: number) =>
+      `В репозитории ${plural(n, "незакоммиченный файл", "незакоммиченных файла", "незакоммиченных файлов")}. Агенты их не увидят: они начинают с последнего коммита.`,
     name: "Что нужно получить",
     description: "Подробности",
     descriptionHelp: "Требования, ограничения, примеры. Это прочитают все агенты.",
@@ -353,7 +397,7 @@ export const t = {
     authorize: "Разрешить всего, $",
     authorizeSubmit: "Разрешить",
     agents: "Агенты",
-    noAgents: "Агентов пока нет.",
+    noAgents: "Агентов пока нет. Найдите установленные программы или сначала добавьте ресурс, а потом агента.",
     detect: "Найти установленных",
     detected: (n: number) => (n ? `Добавлено: ${n}` : "Новых не нашлось"),
     probe: "Проверить",
@@ -403,6 +447,8 @@ export const t = {
     project: "Проект",
     objective: "Цель",
     all: "Все",
+    show: "Показать",
+    amount: { main: "Главное", all: "Всё" },
     empty: "Событий пока нет.",
   },
   diff: {

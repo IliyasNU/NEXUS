@@ -161,6 +161,7 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
         "schema": SCHEMA,
         "kind": run["kind"],
         "run_id": run["id"],
+        "by_hand": tx.get(db.agents, run["agent_id"])["adapter"] == "manual",
         "project": {
             "name": project["name"],
             "allowed_commands": project["settings"].get("commands", []),
@@ -220,6 +221,21 @@ def for_reviewer(hub: Hub, base: str, commit: str) -> tuple[str, list[str]]:
     return hub.with_files_of(base, commit, changed) if changed else hub.tree_of(commit), changed
 
 
+RETURN = """
+## How to return your work
+
+You received this as a zip file: this brief, and the project in the directory `project`.
+Return one of the following:
+
+- a git patch (`git diff`) with paths relative to `project`, or
+- a zip file with the complete new content of every file you changed or added, at the same paths.
+  Deletions need a patch.
+
+Add a short summary: what is done, what is open, and which decisions the next person must know.
+Do not include files you did not change.
+"""
+
+
 def digest(packet: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(packet, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -230,11 +246,12 @@ def digest(packet: dict[str, Any]) -> str:
 def render(packet: dict[str, Any], protected: list[str]) -> str:
     """The brief an agent reads."""
     task, work = packet["task"], packet["workspace"]
-    started = bool(packet["history"])
+    started, by_hand = bool(packet["history"]), packet.get("by_hand", False)
+    place = "in the directory `project` next to this document" if by_hand else "a git working tree prepared by NEXUS"
     out = [
         f"# {'Continue' if started else 'Start'}: {task['title']}",
         "",
-        "You are working in a git working tree prepared by NEXUS. You have no access to earlier conversations "
+        f"The files of the project are {place}. You have no access to earlier conversations "
         "and do not need them: everything known is in this document and in the files.",
         "",
         "## Goal of the project",
@@ -271,7 +288,7 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
     if work["changes_total"]:
         out += [f"## Changes since the task began ({work['changes_total']} files)", ""]
         out += [f"- {c['status']} {one_line(c['path'])} (+{c['added']} -{c['deleted']})" for c in work["changes"][:60]]
-        out += ["", f"See them with `git diff {work['base_commit'][:12]}`.", ""]
+        out += ["", *([] if by_hand else [f"See them with `git diff {work['base_commit'][:12]}`.", ""])]
     if work["conflicts"]:
         out += [
             "## Resolve this first: merge conflict",
@@ -306,7 +323,7 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
 
     out += _render_context(packet)
     out += _render_rules(packet, protected)
-    return "\n".join(out)
+    return "\n".join(out) + (RETURN if by_hand else "")
 
 
 def _render_context(packet: dict[str, Any]) -> list[str]:
@@ -345,13 +362,16 @@ def _render_context(packet: dict[str, Any]) -> list[str]:
 
 def _render_rules(packet: dict[str, Any], protected: list[str]) -> list[str]:
     checks = [c for c in packet["criteria"] if c["command"]]
-    rules = [
-        "Look at the existing files before changing anything."
-        + (f" The project has its own rules in {names}: read and follow them." if (names := guides(packet)) else ""),
+    working_here = [
         "Keep `.nexus/PROGRESS.md` current *while* you work: after every finished step, and as soon as you decide "
         "something others must know. You can be interrupted at any moment, and there will be no chance to write a "
         "summary then. Keep its headings: Done, Remaining, Decisions, Risks.",
         "Stay inside this directory. Do not push, and do not change git configuration. Commits are not needed.",
+    ]
+    rules = [
+        "Look at the existing files before changing anything."
+        + (f" The project has its own rules in {names}: read and follow them." if (names := guides(packet)) else ""),
+        *([] if packet.get("by_hand") else working_here),
         "You are finished when every criterion holds. End with a short summary of what you did and what is open. "
         "NEXUS runs the checks itself on a clean copy, so do not claim more than you verified.",
     ]

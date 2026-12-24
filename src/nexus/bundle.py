@@ -20,28 +20,13 @@ from .util import NexusError
 
 LIMIT = 200 * 1024 * 1024
 SKIPPED = {".git", ".nexus", "node_modules", ".venv", "__pycache__"}
-RETURN = """
-## How to return your work
-
-You received this as a zip file: this brief, and the project in the directory `project`.
-Return one of the following:
-
-- a git patch (`git diff`) with paths relative to `project`, or
-- a zip file with the complete new content of every file you changed or added, at the same paths.
-  Deletions need a patch.
-
-Add a short summary: what is done, what is open, and which decisions the next person must know.
-Do not include files you did not change.
-"""
 
 
 def export(workspace: Path) -> bytes:
     """The brief and the files of a workspace as a zip file."""
-    brief = read_brief(workspace)
-    brief = re.sub(r"2\. Keep `\.nexus/PROGRESS\.md`.*?\n(?=3\.)", "", brief, flags=re.S)  # nobody could read it
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("BRIEF.md", brief + RETURN)
+        archive.writestr("BRIEF.md", read_brief(workspace))
         for root, directories, files in os.walk(workspace):
             directories[:] = sorted(d for d in directories if d not in SKIPPED)
             for name in sorted(files):

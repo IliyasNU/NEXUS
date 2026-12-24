@@ -6,6 +6,7 @@ import contextlib
 import itertools
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,19 @@ from .util import NexusError, NotFound, size_of
 
 class Commands(typer.core.TyperGroup):
     """Shows refusals and ordinary mistakes, such as a missing file, as one line instead of a traceback."""
+
+    def main(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            code = super().main(*args, **{**kwargs, "standalone_mode": False})
+        except typer.TyperException as error:
+            if text := messages.usage(error.format_message()):  # there is none if the help was shown instead
+                errors.print(f"[red]Ошибка:[/red] {escape(text)}", soft_wrap=True)
+            if text and (context := getattr(error, "ctx", None)):
+                errors.print(f"[dim]Справка: {context.command_path} --help[/dim]")
+            sys.exit(2)
+        except typer.Abort:  # Ctrl+C
+            sys.exit(130)
+        sys.exit(code if isinstance(code, int) else 0)
 
     def invoke(self, ctx: Any) -> Any:
         try:
@@ -86,6 +100,12 @@ def remind_daemon(app_: Nexus, text: str = "работа начнётся пос
     """Commands only write down what the user wants. A running NEXUS carries it out."""
     if not daemon_running(app_.config.home):
         console.print(f"[yellow]NEXUS не запущен: {text}[/yellow]", soft_wrap=True)
+
+
+def remind_uncommitted(app_: Nexus, project_id: str) -> None:
+    if count := app_.uncommitted(project_id):
+        text = f"Незакоммиченных файлов: {count}. Агенты их не увидят: они начинают с последнего коммита."
+        console.print(f"[yellow]{text}[/yellow]", soft_wrap=True)
 
 
 LATER = "он выполнит это после `nexus start`. До тех пор работающие агенты продолжают."
@@ -185,7 +205,9 @@ def launch(found: Nexus) -> None:
     if daemon_running(found.config.home):
         console.print("NEXUS уже работает.")
     elif background.start(found.config):
-        console.print("NEXUS работает в фоне. Остановить: nexus stop")
+        home = os.environ.get("NEXUS_HOME")  # without it, the next command would mean another NEXUS
+        stop_it = f"NEXUS_HOME={shlex.quote(home)} nexus stop" if home else "nexus stop"
+        console.print(f"NEXUS работает в фоне. Остановить: {escape(stop_it)}", soft_wrap=True)
     else:
         console.print(
             "[yellow]NEXUS работает, но только пока открыто хотя бы одно окно Ubuntu: потом Windows остановит WSL "
@@ -232,6 +254,7 @@ def open_() -> None:
     found = nexus()
     if not daemon_running(found.config.home):
         launch(found)
+    console.print(f"Интерфейс: {login_url(found)}", soft_wrap=True)
     background.open_page(login_url(found))
 
 
@@ -375,6 +398,7 @@ def submit(
     spec["checks"] += [{"id": next(free), "run": command} for command in check or []]
     created = found.create_objective(project_id, validate(spec))
     console.print(f"Цель [bold]{created['id']}[/bold]: {label('objective_state', created['state'])}")
+    remind_uncommitted(found, project_id)
     remind_daemon(found)
 
 
@@ -413,7 +437,7 @@ def status(given: Annotated[str | None, typer.Argument(metavar="[ID]")] = None) 
 def objective_state(o: Row) -> str:
     if o["held"] and o["state"] not in OBJECTIVE_FINAL:
         return label("task_state", "paused")
-    return label("objective_state", o["state"]) + (f": {o['why']}" if o["why"] else "")
+    return label("objective_state", "waiting" if o["waits"] else o["state"]) + (f": {o['why']}" if o["why"] else "")
 
 
 def show_objective(o: dict[str, Any]) -> None:
@@ -523,9 +547,10 @@ def explain_approval(a: Row) -> str:
     subject = ", ".join(x for x in (a["objective_title"], a["task_key"]) if x)
     match a["kind"]:
         case "review":
-            return f"{subject}. {label('why_review', detail['why'])}"
+            return " ".join([f"{subject}. {label('why_review', detail['why'])}", *a["judge"]])
         case "blocked":
-            return f"{subject}: {messages.note(detail)}"
+            failing = "".join(f". Не проходит: {check['run']}" for check in a["failing"])
+            return f"{subject}: {messages.note(detail)}{failing}"
         case "spend":
             return f"{detail['pool_id']}: до ${detail['usd']:.2f}"
         case "accept":
@@ -546,6 +571,11 @@ def decide(given: str, approve: bool, comment: str) -> None:
         _, row = resolve(tx, given)
     found.decide(row["id"], approve, comment)
     console.print(f"{label('approval', row['kind'])}: {label('approval_state', 'approved' if approve else 'rejected')}")
+    if row["kind"] == "accept" and approve:
+        with found.store.read() as tx:
+            repo = tx.get(db.projects, row["project_id"])["repo_path"]
+        merge = shlex.join(["git", "-C", repo, "merge", row["detail"]["branch"]])
+        console.print(f"В репозитории появится ветка с результатом. Влить её: {escape(merge)}", soft_wrap=True)
     if row["kind"] == "plan" and not approve:
         with found.store.read() as tx:
             state = tx.get(db.objectives, row["objective_id"])["state"]
@@ -604,6 +634,12 @@ def reassign(
         _, row = resolve(tx, given)
     found.reassign_task(row["id"], agent)
     console.print("Готово.")
+    if agent:
+        with found.store.read() as tx:
+            chosen = tx.get(db.agents, agent)
+            why = queries.obstacle(chosen, tx.get(db.pools, chosen["pool_id"]), found.config.quota_soft_limit)
+        if why:
+            console.print(f"[yellow]Но сейчас {agent}: {why}. Задача будет ждать.[/yellow]")
     remind_daemon(found, LATER)
 
 
@@ -647,6 +683,7 @@ def project_add(
     found = nexus()
     row = found.add_project(path, name, branch, {"setup": setup or [], "commands": command or []}, new)
     show_project(row)
+    remind_uncommitted(found, row["id"])
     if row["settings"]["setup"] and not setup:
         console.print(f"[dim]Подготовку NEXUS определил сам. Изменить: nexus project set {row['name']} --setup …[/dim]")
 
@@ -909,12 +946,14 @@ def pool_available(pool_id: str) -> None:
 
 def handed_out(tx: Tx, given: str) -> Row:
     """The open run of a task that somebody works on outside of NEXUS, by its own id or that of the task."""
-    _, row = resolve(tx, given)
+    kind, row = resolve(tx, given)
     r = db.runs.c
-    same = (r.id == row["id"]) | (r.task_id == row["id"])
+    same = r.task_id == (row["id"] if kind == "tsk" else row.get("task_id"))
     found = tx.find(db.runs, same, r.executor == "external", r.state == "running")
     if not found:
-        raise NexusError("Only a task that was handed out by hand can receive files")
+        raise NexusError("Nobody outside of NEXUS works on this task now")
+    if kind == "run" and row["id"] != found[0]["id"]:
+        raise NexusError("{run} is over. The task goes on as {newer}", run=row["id"], newer=found[0]["id"])
     return found[0]
 
 

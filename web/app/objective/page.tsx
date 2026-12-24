@@ -23,7 +23,8 @@ export default function ObjectivePage() {
   const id = params.get("id");
   const { data, error } = useApi<Objective>(id && `/api/objectives/${id}`);
   const { data: state } = useOverview();
-  const [tasksAs, setTasksAs] = useState<"graph" | "list">("graph");
+  // On a phone the graph would be either too small to read or in the way of scrolling.
+  const [tasksAs, setTasksAs] = useState<"graph" | "list">(() => (innerWidth < 600 ? "list" : "graph"));
   const [runsAs, setRunsAs] = useState<"relay" | "table">("relay");
   const [showDiff, setShowDiff] = useState(false);
   // A refresh that fails leaves everything as it is, above all what somebody is typing.
@@ -49,7 +50,7 @@ export default function ObjectivePage() {
           <Link href={`/projects/?id=${data.project_id}`}>{data.project_name}</Link>
         </p>
         <h1>{data.title}</h1>
-        <StateBadge section="objective_state" code={data.state} held={data.held} />
+        <StateBadge section="objective_state" code={data.waits ? "waiting" : data.state} held={data.held} />
         <div className="row wrap" style={{ marginLeft: "auto" }}>
           {data.runs.length > 0 && (
             <ActionButton className="btn quiet" action={() => download(`/api/objectives/${data.id}/report`)}>
@@ -103,7 +104,7 @@ export default function ObjectivePage() {
           </Section>
           <Section
             title={t.objective.relay}
-            help={t.objective.relayHelp}
+            help={runsAs === "relay" ? t.objective.relayHelp : undefined}
             actions={
               data.runs.length > 0 && (
                 <Switch

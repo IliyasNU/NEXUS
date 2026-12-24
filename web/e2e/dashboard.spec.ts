@@ -92,12 +92,35 @@ test("other programs on this computer do not get the key", async ({ page, contex
 
 test("the overview shows what waits, who works and what is left", async ({ page }) => {
   expect(page.url()).not.toContain("token"); // the key does not stay in the address bar
-  await expect(page.locator("[data-approval]")).toHaveCount(3);
+  await expect(page.locator("[data-approval]")).toHaveCount(2); // the rest would push away who is working
+  await expect(page.locator("[data-approval=blocked]")).toContainText("Не проходит: python3 -m py_compile search.py");
+  await expect(page.getByRole("link", { name: "Все решения: 3" })).toBeVisible();
   await expect(nav(page, "Согласования")).toContainText("3");
   await expect(page.getByRole("link", { name: /delta.*cart/ })).toBeVisible();
   await expect(page.getByRole("link", { name: new RegExp(`нужна|в работе.*${SHOP}.*2 из 6 задач`) }).last()).toBeVisible();
   await expect(page.locator('[data-pool="pool-alpha"]')).toContainText("исчерпан");
   await expect(page.getByRole("meter", { name: /pool-gamma|gamma, 7 дней/ })).toHaveAttribute("aria-valuenow", "93");
+});
+
+test("the graph shows every task, in any window and after any reload", async ({ page }) => {
+  await open(page, SHOP);
+  const outside = () =>
+    page.evaluate(() => {
+      const area = document.querySelector(".react-flow")!.getBoundingClientRect();
+      const boxes = [...document.querySelectorAll(".react-flow__node")].map((node) => node.getBoundingClientRect());
+      const cut = boxes.filter((b) => b.top < area.top || b.bottom > area.bottom || b.left < area.left || b.right > area.right);
+      return { tasks: boxes.length, cut: cut.length };
+    });
+  for (const [width, height] of [[1280, 800], [1920, 1080], [1024, 768]] as const) {
+    await page.setViewportSize({ width, height });
+    for (let visit = 0; visit < 3; visit++) {
+      if (visit) await page.reload();
+      await expect(task(page, "Отчёт о продажах за месяц")).toBeVisible();
+      await expect.poll(outside).toEqual({ tasks: 6, cut: 0 });
+    }
+  }
+  await task(page, "Корзина и пересчёт суммы").click(); // the panel is below the graph now, so the page goes there
+  await expect(panel(page, "cart")).toBeInViewport({ ratio: 0.3 });
 });
 
 test("the timeline and the packet show how beta took over from alpha", async ({ page }) => {
@@ -362,13 +385,17 @@ test("agents, resources and projects can be changed and removed", async ({ page,
   await expect(spare).toContainText("Имитация агента, big, high");
   await expect(spare).toContainText("Навыки: react, sql");
   await expect(spare.getByLabel("разработка")).toBeChecked(); // the roles stay
+  await spare.getByLabel("Задач сразу").fill("99");
+  await spare.getByLabel("Задач сразу").press("Enter");
+  await expect(dialog).toContainText("задач сразу: должно быть не больше 32");
+  await dialog.getByRole("button", { name: "Закрыть" }).click();
 
   const pool = page.locator('[data-pool="spare-plan"]');
   await pool.getByRole("button", { name: "Изменить" }).click();
   await dialog.getByRole("button", { name: "Убрать ресурс" }).click();
   await dialog.last().getByRole("button", { name: "Убрать ресурс" }).click();
   await expect(refusal(page)).toContainText("ещё пользуются агенты: spare");
-  await dialog.last().getByRole("button", { name: "Отмена" }).click();
+  await dialog.last().getByRole("button", { name: "Закрыть" }).last().click();
   await dialog.getByRole("button", { name: "Отмена" }).click();
   await spare.getByRole("button", { name: "Изменить" }).click();
   await dialog.getByRole("button", { name: "Убрать агента" }).click();
@@ -445,7 +472,7 @@ test("a hidden tab still counts what waits, and a dead connection is noticed", a
   await page.clock.install();
   await page.goto(`${base()}/`);
   await expect.poll(() => streams.length).toBe(1);
-  await expect(page).toHaveTitle(/^\(\d+\) NEXUS$/);
+  await expect(page).toHaveTitle(/^\(\d+\) Обзор · NEXUS$/);
   await page.clock.fastForward(41_000); // longer than the server is ever silent
   await expect(page.getByText("Нет связи, переподключаемся")).toBeVisible();
   await page.clock.fastForward(2_000);
@@ -459,17 +486,17 @@ test("a hidden tab still counts what waits, and a dead connection is noticed", a
     }, hidden);
   const state = await call(request, "GET", "/state");
   const count = state.approvals.length;
-  await expect(page).toHaveTitle(`(${count}) NEXUS`);
+  await expect(page).toHaveTitle(`(${count}) Обзор · NEXUS`);
   await hide(true);
   const spec = { title: "Ещё одна", autonomy: "manual", tasks: [{ key: "a", title: "A" }] };
   const { id } = await call(request, "POST", `/projects/${state.projects[0].id}/objectives`, { spec });
   await page.clock.fastForward(31_000);
   await page.clock.fastForward(2_000);
-  await expect(page).toHaveTitle(`(${count + 1}) NEXUS`);
+  await expect(page).toHaveTitle(`(${count + 1}) Обзор · NEXUS`);
   expect(streams.length).toBe(2);
   await hide(false);
   await call(request, "POST", `/objectives/${id}/cancel`, {});
-  await expect(page).toHaveTitle(`(${count}) NEXUS`);
+  await expect(page).toHaveTitle(`(${count}) Обзор · NEXUS`);
 });
 
 test("the browser says when something waits and nobody looks", async ({ page, request }) => {
@@ -523,6 +550,18 @@ test("mistakes in a plan are explained in Russian", async ({ page }) => {
   await page.getByRole("textbox", { name: "План" }).fill("title: A\ntasks:\n  - {key: a, title: A, depends_on: [b]}\n");
   await page.getByRole("button", { name: "Поставить цель" }).click();
   await expect(refusal(page)).toContainText("зависит от неизвестных задач: b");
+  await page.getByRole("textbox", { name: "План" }).fill("title: A\ntasks:\n  - {key: a, title: A}\n  - {key: b}\n");
+  await page.getByRole("button", { name: "Поставить цель" }).click();
+  await expect(refusal(page)).toContainText("задача 2, название: обязательное поле не заполнено");
+});
+
+test("a plan can begin with the example", async ({ page, request }) => {
+  await page.getByRole("link", { name: "Новая цель" }).click();
+  await page.getByRole("button", { name: "Готовый YAML" }).click();
+  await page.getByRole("button", { name: "Вставить пример" }).click();
+  await page.getByRole("button", { name: "Поставить цель" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Приветствие в терминале" })).toBeVisible();
+  await call(request, "POST", `/objectives/${new URL(page.url()).searchParams.get("id")}/cancel`, {});
 });
 
 test("the history can be filtered", async ({ page }) => {
@@ -539,6 +578,9 @@ test("the history can be filtered", async ({ page }) => {
   await expect(page.getByText("Цель создана: Две заметки")).toBeHidden();
   await expect(page.getByText(/Передача: alpha → beta/)).toBeVisible();
   await expect(page.getByText(`Цель создана: ${TODO}`)).toBeVisible();
+  await expect(page.getByText(/Контрольная точка/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Всё", exact: true }).click();
+  await expect(page.getByText(/Контрольная точка/).first()).toBeVisible();
 });
 
 test("every page fits a narrow window", async ({ page }) => {

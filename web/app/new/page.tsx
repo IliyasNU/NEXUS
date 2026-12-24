@@ -8,11 +8,11 @@ import { objectiveUrl } from "@/components/blocks";
 import { useOverview } from "@/components/Shell";
 import { TaskEditor } from "@/components/TaskEditor";
 import { Empty, ErrorNote, Field, Switch } from "@/components/ui";
-import { send, useAction } from "@/lib/api";
+import { send, useAction, useApi } from "@/lib/api";
 import { newTask, specOf, type TaskDraft } from "@/lib/draft";
 import { upper } from "@/lib/format";
 import { codes, label } from "@/lib/text";
-import { t } from "@/strings/ru";
+import { PLAN_EXAMPLE, t } from "@/strings/ru";
 import css from "../pages.module.css";
 
 type Mode = "agent" | "tasks" | "yaml";
@@ -30,6 +30,7 @@ export default function NewObjective() {
   const [checks, setChecks] = useState("");
   const [tasks, setTasks] = useState<TaskDraft[]>([newTask(1)]);
   const [yaml, setYaml] = useState("");
+  const { data: hidden } = useApi<{ files: number }>(project && `/api/projects/${project}/uncommitted`);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -63,7 +64,7 @@ export default function NewObjective() {
         <h1>{t.create.title}</h1>
       </header>
       <form className={css.form} onSubmit={submit}>
-        <Field name={t.create.project}>
+        <Field name={t.create.project} hint={hidden?.files ? t.create.uncommitted(hidden.files) : undefined}>
           <select className="input" value={project} onChange={(e) => setProject(e.target.value)}>
             {state.projects.map((p) => (
               <option key={p.id} value={p.id}>
@@ -78,6 +79,13 @@ export default function NewObjective() {
             <Switch label={t.create.mode} value={mode} onChange={setMode} options={t.create.modes} />
           </div>
           <span className="hint">{t.create.modeHelp[mode]}</span>
+          {mode === "yaml" && !yaml.trim() && (
+            <div>
+              <button type="button" className="btn small" onClick={() => setYaml(PLAN_EXAMPLE)}>
+                {t.create.yamlExample}
+              </button>
+            </div>
+          )}
         </div>
 
         {mode === "yaml" ? (

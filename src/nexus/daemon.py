@@ -109,7 +109,7 @@ def serve(nexus: Nexus, host: str, port: int, ready: Callable[[], None]) -> None
         daemon.stopping.wait()
         server.should_exit = True
 
-    with _listen(host, port) as listening:
+    with _listen(host, port, nexus.config.home / "nexus.toml") as listening:
         daemon.start()
         threading.Thread(target=watch, daemon=True).start()
         ready()
@@ -121,13 +121,14 @@ def serve(nexus: Nexus, host: str, port: int, ready: Callable[[], None]) -> None
         raise daemon.failure
 
 
-def _listen(host: str, port: int) -> socket.socket:
+def _listen(host: str, port: int, settings: Path) -> socket.socket:
     try:
         family = socket.AF_INET6 if ":" in host else socket.AF_INET
         return socket.create_server((host, port), family=family, backlog=128)
     except OSError as error:
         if error.errno == errno.EADDRINUSE:
-            raise NexusError("Port {port} is in use. Choose another one with --port", port=port) from error
+            other = "Port {port} is in use by something else or by another NEXUS. Write another one into {file}"
+            raise NexusError(other, port=port, file=settings) from error
         raise
 
 

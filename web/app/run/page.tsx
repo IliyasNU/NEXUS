@@ -107,7 +107,10 @@ function OneRun(props: { run: RunDetail; byHand: boolean; hasSetup: boolean; ask
         )}
         {run.stop_intent && active && <span className="muted">{label("stop_intent", run.stop_intent)}</span>}
         {active && run.kind === "work" && !byHand && (
-          <div style={{ marginLeft: "auto" }}>
+          <div className="row wrap" style={{ marginLeft: "auto" }}>
+            <Link className="btn" href={objectiveUrl(run.objective_id, run.task_id)}>
+              {t.run.manage}
+            </Link>
             <ActionButton
               action={() => send(`/api/runs/${run.id}/simulate-quota`)}
               confirm={{ title: t.run.drill, text: t.run.drillText }}
@@ -196,7 +199,7 @@ function Facts({ run }: { run: RunDetail }) {
           )}
         </Section>
       )}
-      {run.summary && (
+      {run.summary && !structured(run.summary) && (
         <Section title={t.run.summary}>
           <p className="prose">{run.summary}</p>
         </Section>
@@ -395,7 +398,11 @@ function Events({ run }: { run: RunDetail }) {
   useEffect(() => {
     if (active && follow) end.current?.scrollIntoView({ block: "nearest" });
   }, [events, active, follow]);
-  const shown = events.filter((e) => e.kind !== "usage" && (e.text || e.kind === "todo" || e.kind === "quota"));
+  const last = events.findLast((e) => e.kind === "message")?.text.trim();
+  const repeated = (e: RunEvent) => e.kind === "final" && e.text.trim() === last; // some programs end with it again
+  const shown = events.filter(
+    (e) => e.kind !== "usage" && !repeated(e) && (e.text || e.kind === "todo" || e.kind === "quota"),
+  );
   if (!shown.length) return error ? <Pending error={error} /> : <Empty>{t.run.noEvents}</Empty>;
   return (
     <>
@@ -450,6 +457,15 @@ function EventBody({ event, failed }: { event: RunEvent; failed: boolean }) {
       </span>
     );
   }
+  const answer = event.kind === "tool" || event.kind === "tool_result" ? undefined : structured(event.text);
+  if (answer) {
+    return (
+      <details>
+        <summary>{t.run.json}</summary>
+        <pre>{answer}</pre>
+      </details>
+    );
+  }
   const [first = "", ...rest] = event.text.trimEnd().split("\n");
   if (event.kind === "tool_result") {
     if (!rest.length && first.length < 160) return <code className={failed ? css.bad : "faint"}>{first}</code>;
@@ -465,6 +481,16 @@ function EventBody({ event, failed }: { event: RunEvent; failed: boolean }) {
   if (event.kind === "tool") return <code className={css.tool}>{event.text}</code>;
   const quiet = !["message", "final", "error", "limit", "billing", "auth"].includes(event.kind);
   return <div className={`prose ${quiet ? css.note : css.message}`}>{event.text}</div>;
+}
+
+/** Plans and reviews come as JSON, which people read elsewhere in its proper form. Here it is at least laid out. */
+function structured(text: string): string | undefined {
+  if (!text.trimStart().startsWith("{")) return undefined;
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return undefined;
+  }
 }
 
 async function base64(file: File): Promise<string> {

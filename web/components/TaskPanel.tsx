@@ -2,7 +2,7 @@
 
 import { X } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { send, useAction, useApi } from "@/lib/api";
 import { criteriaOf, draftOf } from "@/lib/draft";
 import { between, upper } from "@/lib/format";
@@ -27,12 +27,18 @@ interface Props {
 export function TaskPanel({ task, objective, agents, pools, onClose }: Props) {
   const { data: history } = useApi<TaskHistory>(`/api/tasks/${task.id}`);
   const [showing, setShowing] = useState<"diff" | "editor">();
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // In a narrow window the panel is below the graph, where nobody would notice that it has opened.
+    const { top = 0 } = panel.current?.getBoundingClientRect() ?? {};
+    if (top > innerHeight / 2) panel.current?.scrollIntoView({ behavior: "smooth" });
+  }, []);
   const pending = objective.approvals.filter((a) => a.task_id === task.id && a.state === "pending");
   const names = new Map(objective.tasks.map((x) => [x.id, x.key]));
   const open = !["done", "cancelled"].includes(task.state);
   const last = history?.verifications.findLast((v) => v.purpose === "task");
   return (
-    <aside className={css.panel} aria-label={task.title} data-task={task.key}>
+    <aside ref={panel} className={css.panel} aria-label={task.title} data-task={task.key}>
       <header>
         <div className="row">
           <code className="muted">{task.key}</code>
@@ -159,6 +165,7 @@ const Output = ({ result }: { result: CheckResult }) => (
 function Assignee({ task, agents }: { task: Task; agents: Agent[] }) {
   const { run, busy, error, clear } = useAction();
   const [wanted, setWanted] = useState<string>();
+  const obstacle = agents.find((a) => a.id === wanted)?.obstacle;
   const assign = (id: string) => send(`/api/tasks/${task.id}/reassign`, { agent_id: id || null });
   const choose = (id: string) => (id && task.state === "running" ? setWanted(id) : run(() => assign(id)));
   return (
@@ -183,6 +190,7 @@ function Assignee({ task, agents }: { task: Task; agents: Agent[] }) {
           }}
         >
           {wanted && <p>{t.task.reassignText(wanted)}</p>}
+          {wanted && obstacle && <p>{t.task.reassignWaits(wanted, obstacle)}</p>}
           <ErrorNote>{error}</ErrorNote>
           {wanted && (
             <div className="row">
@@ -241,10 +249,33 @@ function EditDialog({ task, agents, onClose }: { task: Task; agents: Agent[]; on
 
 function History({ task, objective, history }: { task: Task; objective: Objective; history?: TaskHistory }) {
   const runs = objective.runs.filter((r) => r.task_id === task.id);
+  const own = history?.reviews.filter((r) => !r.run_id) ?? []; // decisions of the user, who needs no run
   if (!runs.length) return <Empty>{t.task.noHistory}</Empty>;
+  const steps = [
+    ...runs.map((run) => ({ at: run.created_at, run, review: undefined })),
+    ...own.map((review) => ({ at: review.created_at, run: undefined, review })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
   return (
     <ol className={css.history}>
-      {runs.map((run) => {
+      {steps.map(({ run, review: decision }) => {
+        if (decision) {
+          return (
+            <li key={decision.id}>
+              <span style={{ marginTop: 3 }}>
+                <StateIcon code={decision.verdict} />
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <div className={css.head}>
+                  <span>{t.task.ownReview}</span>
+                  <span className="faint">
+                    <Time value={decision.created_at} />
+                  </span>
+                </div>
+                <ReviewResult review={decision} />
+              </div>
+            </li>
+          );
+        }
         const packet = history?.handoffs.find((h) => h.to_run_id === run.id);
         const before = objective.runs.find((r) => r.id === packet?.from_run_id);
         const saved = history?.checkpoints.filter((c) => c.run_id === run.id).length ?? 0;

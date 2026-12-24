@@ -130,6 +130,7 @@
 
 .login {
   display: grid;
+  grid-template-columns: minmax(0, 380px);
   place-content: center;
   min-height: 100dvh;
   padding: 24px;
@@ -138,7 +139,6 @@
 .login form {
   display: grid;
   gap: 16px;
-  width: min(380px, 100%);
 }
 
 @media (max-width: 860px) {
@@ -149,22 +149,32 @@
 
   .side {
     position: static;
-    flex-direction: row;
+    flex-flow: row wrap;
     align-items: center;
     gap: 8px;
     height: auto;
     padding: 8px 12px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
-    overflow-x: auto;
+  }
+
+  .brand {
+    margin-right: auto;
   }
 
   .nav {
     display: flex;
+    order: 1;
+    flex-basis: 100%;
   }
 
   .nav a {
-    white-space: nowrap;
+    flex: auto;
+    justify-content: center;
+  }
+
+  .badge {
+    margin-left: 0;
   }
 
   .group,
@@ -175,5 +185,16 @@
   .foot {
     margin: 0;
     padding: 0;
+  }
+}
+
+@media (max-width: 680px) {
+  /* Only the icons have room. Screen readers still get the names. */
+  .nav a > span:first-of-type {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }

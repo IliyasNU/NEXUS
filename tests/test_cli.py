@@ -141,8 +141,8 @@ def test_mistakes_are_explained_in_one_line(nexus, lab, user_repo, tmp_path, mon
     [run] = lab.run_until(lambda: [r for r in lab.runs() if r["state"] == "running"])
     project = lab.rows(db.projects)[0]["id"]
     for command, said in (
-        (("manual", "export", objective["id"]), "вы передавали вручную"),
-        (("manual", "submit", project, "-m", "x"), "вы передавали вручную"),
+        (("manual", "export", objective["id"]), "вне NEXUS"),
+        (("manual", "submit", project, "-m", "x"), "вне NEXUS"),
         (("manual", "submit", run["id"], "-m", "x", "--zip", tmp_path / "no.zip"), "no.zip: нет такого файла"),
         (("manual", "submit", run["id"], "-m", "x", "--patch", tmp_path / "picture.png"), "не похож на текст"),
         (("submit", "[/x]", tmp_path / "picture.png"), "Не удалось прочитать"),

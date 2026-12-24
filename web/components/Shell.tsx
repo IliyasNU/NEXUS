@@ -21,6 +21,12 @@ const PAGES = [
   { href: "/history/", name: t.shell.history, icon: History },
 ];
 
+const OTHER_PAGES: Record<string, string> = {
+  "/new/": t.shell.newObjective,
+  "/objective/": t.history.objective,
+  "/run/": t.shell.run,
+};
+
 export const useOverview = () => useApi<State>("/api/state");
 
 /** Signs in with the key from the link, which `nexus serve` prints. The part after # never leaves the browser. */
@@ -76,11 +82,16 @@ function SignedIn({ children }: { children: ReactNode }) {
 function Side({ state }: { state?: State }) {
   const path = usePathname();
   const shown = useSearchParams().get("id");
+  const offline = useConnection() === "offline";
   const waiting = state?.approvals.length ?? 0;
   const active = state?.objectives.filter((o) => !["accepted", "cancelled"].includes(o.state)) ?? [];
+  const place =
+    (path === "/objective/" && state?.objectives.find((o) => o.id === shown)?.title) ||
+    PAGES.find((p) => p.href === path)?.name ||
+    OTHER_PAGES[path];
   useEffect(() => {
-    document.title = waiting ? `(${waiting}) NEXUS` : "NEXUS";
-  }, [waiting]);
+    document.title = `${waiting ? `(${waiting}) ` : ""}${place ? `${place} · ` : ""}NEXUS`;
+  }, [waiting, place]);
   return (
     <div className={css.side}>
       <Link href="/" className={css.brand}>
@@ -95,7 +106,7 @@ function Side({ state }: { state?: State }) {
         {PAGES.map(({ href, name, icon: Icon }) => (
           <Link key={href} href={href} aria-current={path === href ? "page" : undefined}>
             <Icon size={16} aria-hidden />
-            {name}
+            <span>{name}</span>
             {href === "/approvals/" && waiting > 0 && <span className={css.badge}>{waiting}</span>}
           </Link>
         ))}
@@ -110,7 +121,7 @@ function Side({ state }: { state?: State }) {
                 href={`/objective/?id=${o.id}`}
                 aria-current={path === "/objective/" && shown === o.id ? "page" : undefined}
               >
-                <StateIcon code={o.held ? "paused" : o.state} />
+                <StateIcon code={o.held ? "paused" : o.waits ? "waiting" : o.state} />
                 <span className="clip">{o.title}</span>
               </Link>
             ))}
@@ -120,8 +131,8 @@ function Side({ state }: { state?: State }) {
       <div className={css.foot}>
         {state && (
           <>
-            <i className={`${css.dot} ${state.system.running ? "" : css.off}`} />
-            <span>{state.system.running ? t.shell.engineOn : t.shell.engineOff}</span>
+            <i className={`${css.dot} ${offline || !state.system.running ? css.off : ""}`} />
+            <span>{offline ? t.shell.noConnection : state.system.running ? t.shell.engineOn : t.shell.engineOff}</span>
           </>
         )}
         <Bell approvals={state?.approvals} />
@@ -197,7 +208,8 @@ function Login() {
       <form onSubmit={submit}>
         <h1>{t.login.title}</h1>
         <p className="muted">
-          {t.login.text} <code>{t.login.command}</code>
+          {t.login.text} <code>nexus link</code>
+          {t.login.orKey}
         </p>
         <Field name={t.login.token}>
           <input

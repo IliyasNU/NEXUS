@@ -10,9 +10,10 @@ from . import db, messages
 from .agents.registry import ADAPTERS, adapter_for
 from .db import Row, Tx
 from .engine import handoff
-from .engine.selection import live_windows
-from .engine.states import OBJECTIVE_FINAL
+from .engine.selection import live_windows, pool_block
+from .engine.states import OBJECTIVE_FINAL, TASK_FINAL
 from .git import Hub
+from .util import clip
 
 RUN_SUMMARY = [
     c for c in db.runs.c if c.name not in ("signals", "out_offset", "err_offset", "lease_until", "workspace")
@@ -22,6 +23,13 @@ RUN_SUMMARY = [
 OBJECTIVE_SUMMARY = [c for c in db.objectives.c if c.name not in ("protected", "checks", "base_commit", "head_commit")]
 # How many characters of a diff are sent: of each file, of all files together, and of a file somebody asks for.
 EACH, TOGETHER, ALONE = 50_000, 1_000_000, 5_000_000
+WORKING = ("running", "verifying", "reviewing", "integrating")
+SMALL_STEPS = (
+    "task.state", "task.waiting", "run.created", "run.started", "run.stopping", "checkpoint.created",
+    "verification.finished",
+)  # fmt: skip
+STANDSTILL = ("busy", "quota", "needs_authorization", "unavailable", "author", "no_agent", "capacity")
+"""Reasons of a task that waits for something outside of its objective."""
 
 
 def _runs(tx: Tx, *conditions: Any) -> list[Row]:
@@ -39,16 +47,39 @@ def objectives(tx: Tx, *conditions: Any, order: Any = None, limit: int = 1000) -
     counts: dict[str, dict[str, int]] = {}
     for row in tx.all(states.group_by(t.objective_id, t.state)):
         counts.setdefault(row["objective_id"], {})[row["state"]] = row["n"]
-    return [{**x, "tasks": counts.get(x["id"], {}), "why": messages.note(x["note"])} for x in rows]
+    idle = _standstill(tx, rows)
+    return [{**x, "tasks": counts.get(x["id"], {}), **_waiting(x, idle)} for x in rows]
 
 
-def overview(tx: Tx, finished: int = 40) -> dict[str, Any]:
+def _waiting(objective: Row, idle: dict[str, str]) -> dict[str, Any]:
+    """Whether nothing happens although nobody has stopped it, and why."""
+    why = messages.note(objective["note"]) or idle.get(objective["id"], "")
+    return {"why": why, "waits": bool(why) and not objective["held"] and objective["state"] in ("planning", "active")}
+
+
+def _standstill(tx: Tx, objectives: list[Row]) -> dict[str, str]:
+    """For active objectives in which nobody works: which task has to wait, and for what."""
+    t = db.tasks.c
+    active = [o["id"] for o in objectives if o["state"] == "active"]
+    order = (t.state != "blocked", t.created_at, t.key)  # what needs the user comes first
+    rows = tx.find(db.tasks, t.objective_id.in_(active), t.state.not_in(TASK_FINAL), order=order)
+    busy = {x["objective_id"] for x in rows if x["state"] in WORKING}
+    found: dict[str, str] = {}
+    for task in rows:
+        waits = task["state"] == "blocked" or (task["note"] or {}).get("code") in STANDSTILL
+        if waits and task["objective_id"] not in busy:
+            found.setdefault(task["objective_id"], f"{task['key']}: {messages.note(task['note'])}")
+    return found
+
+
+def overview(tx: Tx, finished: int = 40, soft_limit: float = 1.0) -> dict[str, Any]:
     """Everything the main screen shows. Of the finished objectives only the latest: see `objectives` for all."""
     o = db.objectives.c
+    known = {p["id"]: p for p in pools(tx)}
     return {
         "projects": [project(tx, p) for p in tx.find(db.projects, order=db.projects.c.name)],
-        "agents": [agent(a) for a in agents(tx)],
-        "pools": [pool(p) for p in pools(tx)],
+        "agents": [{**agent(a), "obstacle": obstacle(a, known[a["pool_id"]], soft_limit)} for a in agents(tx)],
+        "pools": [pool(p) for p in known.values()],
         "objectives": [
             *objectives(tx, o.state.not_in(OBJECTIVE_FINAL)),
             *objectives(tx, o.state.in_(OBJECTIVE_FINAL), order=o.updated_at.desc(), limit=finished),
@@ -92,6 +123,13 @@ def agent(row: Row) -> Row:
     }
 
 
+def obstacle(agent: Row, pool: Row, soft_limit: float) -> str:
+    """Why an agent would not begin now, also with a task that only it may do. Nothing if it could."""
+    code, until = pool_block(pool, soft_limit) or ("", None)
+    code = "disabled" if not agent["enabled"] else "unavailable" if agent["health"] == "unavailable" else code
+    return messages.fill(messages.TEXTS["candidate"].get(code, ""), {"until": until})
+
+
 def problem(agent: Row) -> str:
     """Why an agent cannot work, from the last check, which is stored as "code: detail"."""
     code, _, detail = (agent["health_detail"] or "").partition(": ")
@@ -122,7 +160,20 @@ def _explained(tx: Tx, approvals: list[Row]) -> list[Row]:
         row["why"] = messages.label("why_review", detail["why"]) if kind == "review" else ""
         if kind == "blocked":
             row["why"] = messages.note(detail)
+        if row["state"] == "pending":
+            row["failing"] = _failing(tx, row) if kind == "blocked" else []
+            task = tx.get(db.tasks, row["task_id"]) if kind == "review" else {"criteria": []}
+            row["judge"] = [c["text"] for c in task["criteria"] if not c.get("check")]
     return _with_names(tx, approvals)
+
+
+def _failing(tx: Tx, request: Row) -> list[dict[str, str]]:
+    """The commands that did not pass when somebody was asked for help, with the end of what they printed."""
+    v, task_id = db.verifications.c, request["task_id"]
+    about = [v.task_id == task_id] if task_id else [v.objective_id == request["objective_id"], v.purpose == "objective"]
+    latest = tx.find(db.verifications, *about, order=v.created_at.desc(), limit=1)
+    results = [r for r in latest[0]["results"] if not r["passed"]] if latest else []
+    return [{"run": r["run"], "output": clip(r["output"].strip(), 800, tail=True)} for r in results[:5]]
 
 
 def active_runs(tx: Tx) -> list[Row]:
@@ -147,11 +198,18 @@ def objective(tx: Tx, objective_id: str) -> dict[str, Any]:
     runs = _runs(tx, r.objective_id == objective_id)
     checks = tx.find(db.verifications, v.objective_id == objective_id, order=v.created_at)
     latest = {x["task_id"]: x for x in checks if x["purpose"] == "task"}
+    judged = {
+        x["task_id"]: x for x in tx.find(db.reviews, db.reviews.c.task_id.in_(ids), order=db.reviews.c.created_at)
+    }
     for task in tasks:
         task["depends_on"] = needs.get(task["id"], [])
         task["why"] = messages.note(task["note"])
-        found = latest.get(task["id"])
-        task["criteria"] = handoff.criteria_status(task, found)
+        found, review = latest.get(task["id"]), judged.get(task["id"])
+        approved = review and review["verdict"] == "approve" and review["commit_sha"] == task["head_commit"]
+        task["criteria"] = [
+            {**c, "status": "passed"} if approved and not c.get("check") else c
+            for c in handoff.criteria_status(task, found)
+        ]
         # While somebody is working, the last results belong to an earlier state of the files.
         task["criteria_current"] = bool(found and found["commit_sha"] == task["head_commit"])
         task["runs"] = [x["id"] for x in runs if x["task_id"] == task["id"]]
@@ -164,7 +222,7 @@ def objective(tx: Tx, objective_id: str) -> dict[str, Any]:
     )
     return {
         **row,
-        "why": messages.note(row["note"]),
+        **_waiting(row, _standstill(tx, [row])),
         "project_name": tx.get(db.projects, row["project_id"])["name"],
         "tasks": tasks,
         "runs": runs,
@@ -254,11 +312,17 @@ def brief(tx: Tx, handoff_id: str) -> dict[str, Any]:
 
 
 def events(
-    tx: Tx, before: int | None = None, after: int | None = None, limit: int = 100, **references: str | None
-) -> list[Row]:
-    """History, newest first. With `after`, oldest first: what happened since."""
+    tx: Tx, before: int | None = None, after: int | None = None, limit: int = 100, main: bool = False,
+    **references: str | None,
+) -> list[Row]:  # fmt: skip
+    """History, newest first. With `after`, oldest first: what happened since. `main` leaves out the small steps."""
     e = db.events.c
     conditions = [e[k] == v for k, v in references.items() if v]
+    if main:
+        conditions += [
+            e.type.not_in(SMALL_STEPS),
+            (e.type != "run.finished") | (e.data["kind"].as_string() != "verify"),
+        ]
     if before is not None:
         conditions.append(e.id < before)
     if after is not None:
@@ -282,6 +346,8 @@ def adapters() -> list[dict[str, Any]]:
     """Every kind of agent NEXUS can work with, and whether its program is ready on this machine."""
     found = []
     for name, cls in ADAPTERS.items():
+        if name == "mock":
+            continue  # without the script of the demo or of a test, it can do nothing
         probe = adapter_for(name).probe()
         c = cls.capabilities
         found.append({

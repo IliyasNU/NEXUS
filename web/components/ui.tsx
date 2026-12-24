@@ -43,6 +43,7 @@ const ICONS: Record<string, LucideIcon> = {
   cancelled: Minus,
   plan_review: Stamp,
   acceptance: Stamp,
+  waiting: Clock3,
   unverified: CircleDashed,
   unknown: CircleDashed,
 };
@@ -218,7 +219,7 @@ export function ActionButton({
               {children}
             </button>
             <button type="button" className="btn quiet" onClick={stop}>
-              {t.common.cancel}
+              {t.common.close}
             </button>
           </div>
         </Dialog>

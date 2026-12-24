@@ -79,6 +79,29 @@ export function ApprovalCard({ approval, pool, place }: { approval: Approval; po
         </span>
       </header>
       {text && <p className="muted">{upper(text)}</p>}
+      {/* The page of the task shows this next to its criteria. */}
+      {place !== "task" &&
+        approval.failing?.map((check) => (
+          <div key={check.run} className="hint">
+            {t.approval.failing} <code>{check.run}</code>
+            {check.output && (
+              <details>
+                <summary>{t.task.output}</summary>
+                <pre className={css.output}>{check.output}</pre>
+              </details>
+            )}
+          </div>
+        ))}
+      {approval.judge && approval.judge.length > 0 && (
+        <div className="hint">
+          {t.approval.judge}
+          <ul className={css.judge}>
+            {approval.judge.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {kind === "blocked" && (
         <div className={css.hintField}>
           <Field name={t.approval.blocked.need}>
@@ -214,7 +237,7 @@ export function UsageTable({ rows }: { rows: AgentUsage[] }) {
 }
 
 /** How far the tasks of an objective are, as one bar and in words. */
-export function TaskProgress({ counts }: { counts: Record<string, number> }) {
+export function TaskProgress({ counts, open }: { counts: Record<string, number>; open: boolean }) {
   const sum = (...states: string[]) => states.reduce((n, state) => n + (counts[state] ?? 0), 0);
   const parts = {
     done: sum("done"),
@@ -223,7 +246,10 @@ export function TaskProgress({ counts }: { counts: Record<string, number> }) {
     left: sum("draft", "pending", "ready"),
   };
   const total = parts.done + parts.working + parts.stuck + parts.left;
-  if (!total) return <span className="faint">{t.overview.noTasks}</span>;
+  if (!total) {
+    const cancelled = counts.cancelled ? t.overview.tasksCancelled(counts.cancelled) : "";
+    return <span className="faint">{open ? t.overview.noTasks : cancelled}</span>;
+  }
   return (
     <span className={css.progress}>
       <span className={css.bar} aria-hidden>
@@ -239,7 +265,7 @@ export function TaskProgress({ counts }: { counts: Record<string, number> }) {
 export function ObjectiveRow({ objective, project }: { objective: ObjectiveSummary; project?: string }) {
   return (
     <Link className={css.objective} href={objectiveUrl(objective.id)}>
-      <StateBadge section="objective_state" code={objective.state} held={objective.held} />
+      <StateBadge section="objective_state" code={objective.waits ? "waiting" : objective.state} held={objective.held} />
       <span className={css.name}>
         <span className="clip" style={{ display: "block", fontWeight: 500 }}>
           {objective.title}
@@ -247,7 +273,7 @@ export function ObjectiveRow({ objective, project }: { objective: ObjectiveSumma
         {project && <span className="faint">{project}</span>}
         {objective.why && <span className={css.waits}>{upper(objective.why)}</span>}
       </span>
-      <TaskProgress counts={objective.tasks} />
+      <TaskProgress counts={objective.tasks} open={!["accepted", "cancelled"].includes(objective.state)} />
       <span className="faint" style={{ textAlign: "right" }}>
         <Time value={objective.updated_at} />
       </span>
@@ -284,7 +310,7 @@ export function WorkerOptions({ agents, current }: { agents: Agent[]; current: s
         .filter((a) => a.id === current || (a.enabled && a.capabilities.includes("work")))
         .map((a) => (
           <option key={a.id} value={a.id}>
-            {a.enabled ? a.id : t.task.switchedOff(a.id)}
+            {[a.id, a.obstacle].filter(Boolean).join(", ")}
           </option>
         ))}
     </>

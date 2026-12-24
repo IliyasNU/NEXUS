@@ -7,7 +7,8 @@
     "acceptance": "ждёт приёмки",
     "accepted": "принята",
     "blocked": "нужна помощь",
-    "cancelled": "отменена"
+    "cancelled": "отменена",
+    "waiting": "ждёт"
   },
   "task_state": {
     "draft": "черновик",
@@ -91,7 +92,7 @@
     "final_checks_fail": "итоговые проверки не проходят и после исправлений",
     "planning_failed": "агенты не смогли составить план",
     "engine_error": "NEXUS не может продолжить: {error}",
-    "no_planner": "нет агента, который составит план: включите кому-нибудь роль «планирование» или добавьте готовый план",
+    "no_planner": "нет агента, который составит план. Включите кому-нибудь роль «планирование» или отмените цель и поставьте её снова с готовым планом",
     "setup_broken": "не проходит подготовка копии из настроек проекта. Что пошло не так, видно в последнем запуске",
     "checks_tampered": "файлы проверок изменены внутри каталога NEXUS, и верить им больше нельзя. Отмените цель и поставьте её заново"
   },
@@ -280,7 +281,8 @@
     "pool.updated": "Изменены настройки ресурса {pool_id}",
     "pool.removed": "Убран ресурс {pool_id}",
     "agent.removed": "Убран агент {agent_id}",
-    "task.released": "Исполнителя выбирает NEXUS"
+    "task.released": "Исполнителя выбирает NEXUS",
+    "handoff.again": "Ещё одна попытка: {to_agent}"
   },
   "verified": {
     "true": "пройдена",
@@ -343,7 +345,7 @@
     "Agent {id} has no run {run}": "У агента {id} нет запуска {run}",
     "This run is {state}": "Этот запуск уже {state:run_state}",
     "{path} is not a directory": "{path}: такого каталога нет",
-    "{path} is not a usable git repository: {error}": "{path}: это не git-репозиторий или его нельзя прочитать",
+    "{path} is not a usable git repository: {error}": "{path}: это не git-репозиторий. Если там ваш код, сначала создайте репозиторий: git init, git add -A, git commit -m \"Начало\"",
     "{path} has a detached HEAD. Check out a branch first.": "{path}: не выбрана ветка (detached HEAD). Сначала переключитесь на ветку.",
     "{file} is not valid TOML: {error}": "{file}: ошибка в формате TOML: {error}",
     "Unknown settings in {file}: {names}": "Неизвестные настройки в {file}: {names}",
@@ -354,7 +356,6 @@
     "protected_dir {path} does not exist": "Каталога protected_dir {path} нет",
     "The plan is not valid:\n{issues}": "В плане есть ошибки:\n{issues}",
     "A proposal needs a plan with tasks": "Предложение должно содержать план с задачами",
-    "Only a task that was handed out by hand can receive files": "Файлы можно сдать только по задаче, которую вы передавали вручную",
     "This is not a git patch": "Это не похоже на git-патч",
     "The patch does not fit: {error}": "Патч не подходит к файлам проекта: {error}",
     "This is not a zip file": "Это не zip-архив",
@@ -375,7 +376,6 @@
     "The amount must be a finite number": "Сумма должна быть обычным числом",
     "protected_dir must be a directory next to the plan, for example tests/acceptance": "protected_dir: укажите каталог рядом с планом, например tests/acceptance",
     "The database has schema version {found}, this NEXUS knows versions up to {known}. Update NEXUS, or start with a new NEXUS_HOME.": "База данных создана более новой версией NEXUS ({found}, а здесь {known}). Обновите NEXUS или возьмите новый каталог NEXUS_HOME.",
-    "Port {port} is in use. Choose another one with --port": "Порт {port} занят другой программой. Выберите другой: --port 8788",
     "Setting {name} must be {kind}, not {value}": "Настройка {name}: нужно {kind:kind}, а указано {value}",
     "Unusable agent settings: {names}": "Такие настройки агента не подходят: {names}",
     "The request contains text or numbers that cannot be stored": "В запросе есть символы или числа, которые нельзя сохранить",
@@ -402,7 +402,12 @@
     "Windows did not allow it": "Windows не дал изменить автозапуск. Попробуйте добавить ярлык сами: это описано в руководстве",
     "systemd did not allow it: {why}": "systemd не дал изменить автозапуск: {why}",
     "{title} cannot have a sign-in of its own": "{title}: отдельный вход эта программа не поддерживает",
-    "{path} belongs to another user, and git does not trust it": "{path}: каталог принадлежит другому пользователю, и git ему не доверяет. Верните его себе: sudo chown -R $USER"
+    "{path} belongs to another user, and git does not trust it": "{path}: каталог принадлежит другому пользователю, и git ему не доверяет. Верните его себе: sudo chown -R $USER",
+    "{run} is over. The task goes on as {newer}": "Запуск {run} уже закончен. Задача продолжается под новым номером: {newer}",
+    "Nobody outside of NEXUS works on this task now": "Эту задачу сейчас никто не выполняет вне NEXUS: её уже сдали или ею занят обычный агент",
+    "Port {port} is in use by something else or by another NEXUS. Write another one into {file}": "Порт {port} занят: там другая программа или другой NEXUS, например из nexus demo. Остановите её или запишите другой порт в {file}, например port = 8790",
+    "{path} is not empty, so there can be no new repository": "{path}: каталог не пуст, а новый репозиторий NEXUS создаёт только на пустом месте. Если там ваш код, создайте репозиторий сами: git init, git add -A, git commit -m \"Начало\". Потом добавьте его как готовый",
+    "protected_dir needs the files next to the plan. Hand it in with nexus submit": "protected_dir: файлы проверок лежат рядом с планом, и браузер их не видит. Отправьте такой план командой nexus submit"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",
@@ -475,6 +480,75 @@
     "Sign in with `{command}`": "войдите командой `{command}`",
     "bubblewrap is not installed (sudo apt install bubblewrap)": "не установлен bubblewrap: sudo apt install bubblewrap",
     "the supervisor process disappeared": "управляющий процесс исчез",
-    "{status}: NEXUS only uses a ChatGPT sign-in, which is not billed": "{status}. NEXUS работает только со входом через ChatGPT: он не оплачивается отдельно"
+    "{status}: NEXUS only uses a ChatGPT sign-in, which is not billed": "{status}. NEXUS работает только со входом через ChatGPT: он не оплачивается отдельно",
+    "simulated by the user": "учебный обрыв",
+    "signed in": "",
+    "signed in ({method})": "",
+    "a drill, the limit was not used up": "учебный обрыв, лимит не израсходован"
+  },
+  "field": {
+    "plan": "план",
+    "tasks": "задачи",
+    "criteria": "критерии",
+    "checks": "проверки",
+    "key": "ключ",
+    "title": "название",
+    "description": "описание",
+    "run": "команда",
+    "text": "текст",
+    "check": "проверка",
+    "timeout": "время на проверку",
+    "depends_on": "зависимости",
+    "needs": "навыки",
+    "paths": "файлы",
+    "agent": "исполнитель",
+    "autonomy": "самостоятельность",
+    "priority": "приоритет",
+    "max_parallel": "задач сразу",
+    "body": "запрос",
+    "query": "запрос",
+    "usd": "сумма",
+    "name": "имя",
+    "label": "название",
+    "path": "путь",
+    "branch": "ветка",
+    "setup": "подготовка",
+    "commands": "команды"
+  },
+  "one": {
+    "tasks": "задача",
+    "criteria": "критерий",
+    "checks": "проверка",
+    "depends_on": "зависимость",
+    "needs": "навык",
+    "paths": "файл",
+    "setup": "команда подготовки",
+    "commands": "команда",
+    "capabilities": "навык"
+  },
+  "yaml": {
+    "mapping values are not allowed": "лишнее двоеточие. Возьмите значение в кавычки",
+    "could not find expected ':'": "не хватает двоеточия",
+    "cannot start any token": "лишний знак или табуляция вместо пробелов",
+    "expected <block end>": "нарушены отступы",
+    "expected ',' or": "не закрыта скобка или не хватает запятой",
+    "while scanning a quoted scalar": "не закрыта кавычка",
+    "found unexpected end of stream": "не закрыта кавычка"
+  },
+  "usage": {
+    "No such command '{name}'. Did you mean {other}?": "нет команды «{name}». Возможно, {other}",
+    "No such command '{name}'.": "нет команды «{name}»",
+    "No such option: {name} Did you mean {other}?": "нет параметра {name}. Возможно, {other}",
+    "No such option: {name} (Possible options: {other})": "нет параметра {name}. Похожие: {other}",
+    "No such option: {name}": "нет параметра {name}",
+    "Missing argument '{name}'.": "не указано: {name}",
+    "Missing option '{name}' / '{short}'.": "не указан параметр {name}",
+    "Missing option '{name}'.": "не указан параметр {name}",
+    "Option '{name}' requires an argument.": "после {name} нужно значение",
+    "Got unexpected extra argument(s) ({names})": "лишние слова: {names}",
+    "Invalid value for '{name}': {why}": "{name}: {why}",
+    "Value error, {why}": "{why}",
+    "'{value}' is not one of {names}.": "«{value}» не подходит, допустимо: {names}",
+    "Input should be a valid integer, unable to parse string as an integer": "нужно целое число"
   }
 }

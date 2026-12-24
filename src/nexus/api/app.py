@@ -253,7 +253,7 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
     @api.get("/state")
     def state() -> dict[str, Any]:
         with store.read() as tx:
-            found = queries.overview(tx)
+            found = queries.overview(tx, soft_limit=nexus.config.quota_soft_limit)
         works, why = isolation.works()
         found["system"] = {
             "version": __version__,
@@ -271,6 +271,10 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
         """All of them, also those that finished long ago and are no longer in `/state`."""
         with store.read() as tx:
             return queries.objectives(tx, *([db.objectives.c.project_id == project_id] if project_id else []))
+
+    @api.get("/projects/{project_id}/uncommitted")
+    def uncommitted(project_id: str) -> dict[str, int]:
+        return {"files": nexus.uncommitted(project_id)}
 
     @api.get("/objectives/{objective_id}")
     def objective(objective_id: str) -> dict[str, Any]:
@@ -332,7 +336,7 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
         with store.read() as tx:
             row = tx.get(db.runs, run_id)
         if row["executor"] != "external" or row["state"] != "running":
-            raise Conflict("Only a task that was handed out by hand can receive files")
+            raise Conflict("Nobody outside of NEXUS works on this task now")
         headers = {"Content-Disposition": f'attachment; filename="nexus-{run_id}.zip"'}
         return Response(bundle.export(Path(row["workspace"])), media_type="application/zip", headers=headers)
 
@@ -386,10 +390,11 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
         objective_id: str | None = None,
         task_id: str | None = None,
         run_id: str | None = None,
+        main: bool = False,
     ) -> list[dict[str, Any]]:
         references = {"project_id": project_id, "objective_id": objective_id, "task_id": task_id, "run_id": run_id}
         with store.read() as tx:
-            return queries.events(tx, before, after, limit, **references)
+            return queries.events(tx, before, after, limit, main, **references)
 
     @api.get("/usage")
     def usage(days: int = Query(7, ge=1, le=366)) -> list[dict[str, Any]]:
@@ -471,6 +476,8 @@ def _commands(nexus: Nexus) -> APIRouter:
     @api.post("/projects/{project_id}/objectives")
     def submit(project_id: str, body: NewObjective) -> dict[str, Any]:
         spec = parse_yaml(body.plan_yaml, "YAML") if body.plan_yaml is not None else body.spec or {}
+        if "protected_dir" in spec:
+            raise NexusError("protected_dir needs the files next to the plan. Hand it in with nexus submit")
         return nexus.create_objective(project_id, spec)
 
     @api.post("/projects/{project_id}/memory")

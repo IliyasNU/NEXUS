@@ -259,7 +259,13 @@ function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
           ))}
         </div>
         <div className="row" style={{ gap: 14 }}>
-          <NumberSetting name={words.parallel} value={agent.max_parallel} min={1} save={(max_parallel) => change({ max_parallel })} />
+          <NumberSetting
+            name={words.parallel}
+            value={agent.max_parallel}
+            min={1}
+            max={32}
+            save={(max_parallel) => change({ max_parallel })}
+          />
           <NumberSetting name={words.priority} value={agent.priority} min={0} save={(priority) => change({ priority })} />
         </div>
       </div>
@@ -333,8 +339,14 @@ const Line = ({ name, children }: { name: string; children: ReactNode }) => (
 );
 
 /** Saves what was typed when the user leaves the field or presses Enter. Until then it shows what is stored. */
-function NumberSetting(props: { name: string; value: number; min: number; save: (value: number) => Promise<unknown> }) {
-  const { run, error } = useAction();
+function NumberSetting(props: {
+  name: string;
+  value: number;
+  min: number;
+  max?: number;
+  save: (value: number) => Promise<unknown>;
+}) {
+  const { run, error, clear } = useAction();
   const [text, setText] = useState<string>();
   const commit = async () => {
     const value = Math.trunc(Number(text));
@@ -343,27 +355,34 @@ function NumberSetting(props: { name: string; value: number; min: number; save: 
     setText(undefined);
   };
   return (
-    <label className={css.inline} title={error}>
-      {props.name}
-      <input
-        className="input"
-        style={{ width: 56 }}
-        type="number"
-        min={props.min}
-        aria-invalid={Boolean(error)}
-        value={text ?? props.value}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => e.key === "Enter" && commit()}
-      />
-    </label>
+    <>
+      <label className={css.inline}>
+        {props.name}
+        <input
+          className="input"
+          style={{ width: 56 }}
+          type="number"
+          min={props.min}
+          max={props.max}
+          value={text ?? props.value}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && commit()}
+        />
+      </label>
+      {error && (
+        <Dialog title={props.name} onClose={clear}>
+          <ErrorNote>{error}</ErrorNote>
+        </Dialog>
+      )}
+    </>
   );
 }
 
 function Adapters({ list }: { list: AdapterInfo[] }) {
   return (
     <div className="scroll">
-      <table className="table">
+      <table className="table" style={{ minWidth: 760 }}>
         <thead>
           <tr>
             <th>{words.adapter}</th>

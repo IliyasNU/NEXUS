@@ -708,7 +708,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.9" },
     { name = "sqlalchemy", specifier = ">=2.0.36" },
-    { name = "typer", specifier = ">=0.15" },
+    { name = "typer", specifier = ">=0.29" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
 

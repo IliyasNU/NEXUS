@@ -4,7 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Feed } from "@/components/blocks";
 import { useOverview } from "@/components/Shell";
-import { ErrorNote, Pending } from "@/components/ui";
+import { ErrorNote, Pending, Switch } from "@/components/ui";
 import { get, useAction, useApi } from "@/lib/api";
 import type { HistoryEvent, ObjectiveSummary } from "@/lib/types";
 import { t } from "@/strings/ru";
@@ -25,12 +25,15 @@ export default function HistoryPage() {
   const params = useSearchParams();
   const [project, setProject] = useState(params.get("project") ?? "");
   const [objective, setObjective] = useState(params.get("objective") ?? "");
-  const filter = objective ? `&objective_id=${objective}` : project ? `&project_id=${project}` : "";
+  const [amount, setAmount] = useState<"main" | "all">("main");
+  const place = objective ? `&objective_id=${objective}` : project ? `&project_id=${project}` : "";
+  const filter = `${place}${amount === "main" ? "&main=true" : ""}`;
   return (
     <div className="page">
       <header>
         <h1>{t.history.title}</h1>
         <div className={css.filters}>
+          <Switch label={t.history.show} value={amount} onChange={setAmount} options={t.history.amount} />
           <label>
             {t.history.project}
             <select

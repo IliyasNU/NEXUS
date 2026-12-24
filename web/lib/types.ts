@@ -29,6 +29,8 @@ export interface Agent {
   /** Why it cannot work, and the command that helps. Both may be empty. */
   problem: string;
   remedy: string;
+  /** Why it would not begin now, for example because its limit is used up. */
+  obstacle: string;
   version: string | null;
   probed_at: string | null;
 }
@@ -69,6 +71,8 @@ export interface ObjectiveSummary {
   tasks: Record<string, number>;
   /** What it waits for, if nothing happens. */
   why: string;
+  /** Nothing happens although nobody has stopped it. */
+  waits: boolean;
 }
 
 export interface Run {
@@ -117,6 +121,9 @@ export interface Approval {
   task_key?: string;
   detail: Record<string, unknown>;
   why: string;
+  /** For a request for help: what does not pass. For a review: what no command can tell. Only while it is pending. */
+  failing?: { run: string; output: string }[];
+  judge?: string[];
   state: "pending" | "approved" | "rejected" | "withdrawn";
   comment: string | null;
   created_at: string;

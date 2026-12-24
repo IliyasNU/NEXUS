@@ -33,6 +33,7 @@ INTENT_OUTCOME = {
     "simulated_quota": "quota_exhausted",
     "billing": "billing_blocked",
 }
+DRILL = "a drill, the limit was not used up"
 LIMIT_GRACE = 15.0
 """Seconds a CLI may keep running after reporting that its limit is reached. Some wait for hours."""
 
@@ -423,8 +424,9 @@ class Runs:
         # Before every other reason: a run that was also paused or timed out has billed all the same.
         if signals.get("billing") and run["pool_id"] and not self._may_spend(run):
             return "billing_blocked", signals["billing"]
-        if reason == "cancelled":
-            return INTENT_OUTCOME.get(run["stop_intent"], "interrupted"), detail
+        if reason == "cancelled":  # somebody asked for it, and the outcome says what
+            drill = run["stop_intent"] == "simulated_quota"
+            return INTENT_OUTCOME.get(run["stop_intent"], "interrupted"), DRILL if drill else ""
         if reason in ("timeout", "idle_timeout", "output_limit"):
             return "timeout", detail
         if reason in ("lost", "supervisor_terminated"):
@@ -447,7 +449,7 @@ class Runs:
         if result.get("exit_code") == 0 and final.get("ok", False):
             return "completed", ""
         if final.get("submitted"):
-            return "handed_back", final.get("text", "")
+            return "handed_back", ""  # what was said about it is the summary of the run
         if signals.get("transient"):
             return "provider_error", signals["transient"]
         how = f"signal {result['signal']}" if result.get("signal") else f"exit code {result.get('exit_code')}"

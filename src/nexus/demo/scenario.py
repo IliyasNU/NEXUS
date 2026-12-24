@@ -43,6 +43,8 @@ class Scenario:
     def run(self, timeout: float) -> bool:
         repo = self._sample_repository()
         home = self.root / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "nexus.toml").write_text("port = 8788\n", encoding="utf-8")  # a NEXUS that runs already keeps its own
         self.nexus = Nexus(config.load(home, checkpoint_interval=1 if self.simulated else 5))
         self._add_agents()
         project = self.nexus.add_project(repo, name="todo")

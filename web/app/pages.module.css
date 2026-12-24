@@ -38,7 +38,7 @@
 
 .split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 420px;
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 28vw, 420px);
   gap: 32px;
   align-items: start;
 }
@@ -354,6 +354,15 @@
 }
 
 @media (max-width: 720px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .facts dd {
+    margin-bottom: 8px;
+  }
+
   .agent,
   .memory li,
   .two {

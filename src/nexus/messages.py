@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
 from sqlalchemy.exc import SQLAlchemyError
 
 from .plan import InvalidPlan
@@ -65,16 +66,38 @@ def event(row: dict[str, Any]) -> str:
         data["names"] = ", ".join(data["files"][:5])
     elif row["type"] == "task.reassigned" and not data["agent_id"]:
         return TEXTS["event"]["task.released"]
+    elif row["type"] == "handoff.created" and data["from_agent"] == data["to_agent"]:
+        return fill(TEXTS["event"]["handoff.again"], data)
     return fill(TEXTS["event"].get(row["type"], row["type"]), data)
 
 
 def issue(where: str, code: str, text: str, values: dict[str, Any]) -> str:
     """What pydantic does not like. `text` is its own English wording."""
-    return f"{where or 'план'}: {fill(TEXTS['plan_issue'].get(code, text), values)}"
+    values = {name: str(value).replace("' or '", "' или '") for name, value in values.items()}
+    return f"{place(where)}: {fill(TEXTS['plan_issue'].get(code, text), values)}"
+
+
+def place(where: str) -> str:
+    """Where a value is, in words: "tasks.0.key" is the key of the first task."""
+    words: list[str] = []
+    for part in where.split(".") if where else ["plan"]:
+        if part.isdigit() and words:
+            words[-1] = f"{label('one', words[-1])} {int(part) + 1}"
+        else:
+            words.append(part)
+    return ", ".join(label("field", word) for word in words)
+
+
+def usage(text: str) -> str:
+    """What the command line does not understand. The parser says it in English."""
+    for pattern, russian in _patterns("usage"):
+        if match := pattern.fullmatch(text):
+            return fill(russian, {k: usage(v) if k == "why" else v for k, v in match.groupdict().items()})
+    return text
 
 
 def error(problem: NexusError) -> str:
-    values = dict(problem.values)
+    values = {k: _reason(v) if isinstance(v, Exception) else v for k, v in problem.values.items()}
     if isinstance(problem, InvalidPlan):
         values["issues"] = "\n".join(issue(**i) for i in problem.issues)
     if "why" in values:
@@ -84,20 +107,34 @@ def error(problem: NexusError) -> str:
 
 
 @functools.cache
-def _stored() -> list[tuple[re.Pattern[str], str]]:
-    """The English texts that are kept with a run or an agent, as patterns, and their translations."""
+def _patterns(*sections: str) -> list[tuple[re.Pattern[str], str]]:
+    """English texts as patterns, and their translations."""
     return [
         (re.compile(re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>.+)", re.escape(english)), re.DOTALL), russian)
-        for english, russian in (*TEXTS["detail"].items(), *TEXTS["error"].items())
+        for section in sections
+        for english, russian in TEXTS[section].items()
     ]
 
 
 def detail(text: str) -> str:
     """The wording for such a text, or the text itself: what programs print stays as it is."""
-    for pattern, russian in _stored():
+    if text in TEXTS["stop_intent"]:  # older versions kept these codes, and the outcome says the same in words
+        return ""
+    for pattern, russian in _patterns("detail", "error"):  # what is kept with a run or an agent
         if match := pattern.fullmatch(text):
             return fill(russian, match.groupdict())
     return text
+
+
+def _reason(problem: Exception) -> str:
+    """Why something could not be read. The file is named by whoever tells it."""
+    if isinstance(problem, yaml.MarkedYAMLError) and problem.problem_mark:
+        known = (text for said, text in TEXTS["yaml"].items() if said in str(problem.problem))
+        mark = problem.problem_mark
+        return f"строка {mark.line + 1}, позиция {mark.column + 1}: {next(known, 'неверная запись')}"
+    if isinstance(problem, OSError):
+        return system_error(OSError(problem.errno, problem.strerror))
+    return system_error(problem) if isinstance(problem, UnicodeError) else str(problem)
 
 
 def system_error(problem: OSError | UnicodeError | SQLAlchemyError) -> str:

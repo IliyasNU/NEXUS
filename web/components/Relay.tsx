@@ -54,6 +54,10 @@ export function RelayTimeline({ objective, task }: { objective: Objective; task:
   }, []);
 
   const relay = useMemo(() => placeRuns(objective, Math.max(300, width - 20), now), [objective, width, now]);
+  // A long history begins at its end, where the work is.
+  useEffect(() => {
+    if (width) track.current?.scrollTo({ left: track.current.scrollWidth });
+  }, [width]);
   const point = (run: Run) => (event: PointerEvent | FocusEvent) => {
     const box = event.currentTarget.getBoundingClientRect();
     setTip({ run, x: "clientX" in event ? event.clientX : box.left, y: box.bottom });

@@ -420,7 +420,7 @@ def linux_path(given: Path | str) -> Path:
 def create_repository(path: Path, branch: str) -> None:
     """An empty repository in a new or an empty directory, for a project that begins with NEXUS."""
     if path.exists() and (not path.is_dir() or any(path.iterdir())):
-        raise NexusError("{path} is there already. Name a new directory", path=path)
+        raise NexusError("{path} is not empty, so there can be no new repository", path=path)
     git("init", "-q", "-b", branch, str(path))
 
 
@@ -443,6 +443,11 @@ def inspect_repository(path: Path) -> tuple[Path, str]:
     if not branch:
         raise NexusError("{path} has a detached HEAD. Check out a branch first.", path=path)
     return top, branch
+
+
+def uncommitted(repo: Path) -> int:
+    """How many files differ from the last commit. Without its optional locks, git changes nothing there."""
+    return len(git("--no-optional-locks", "status", "--porcelain", cwd=repo).splitlines())
 
 
 def identity_of(repo: Path) -> tuple[str, str]:
