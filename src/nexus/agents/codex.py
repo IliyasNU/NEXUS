@@ -9,7 +9,7 @@ import threading
 from datetime import datetime, timedelta
 from typing import Any
 
-from ..util import NexusError, clip, write_json
+from ..util import NexusError, clip, from_epoch, write_json
 from .base import Adapter, Capabilities, Event, Job, Launch, Probe, classify, json_line
 
 SUBSCRIPTION = "Logged in using ChatGPT"
@@ -35,7 +35,7 @@ class Codex(Adapter):
     def launch(self, job: Job) -> Launch:
         # Checked before every run: with an API key stored, the same command would cost money. Codex has a
         # setting that enforces the login method, but on a mismatch it signs the user out.
-        if not self.config.get("skip_login_check") and SUBSCRIPTION not in self._login_status():
+        if not self.config.get("skip_login_check") and SUBSCRIPTION not in self._login_status().splitlines():
             raise NexusError("Codex is not signed in with ChatGPT. Run `{command}`", command=self.login_hint)
         argv = [self.program, "exec", "--json", "--color", "never", "--ephemeral", "--skip-git-repo-check"]
         argv += ["--ignore-user-config", "--ignore-rules", "--sandbox", "workspace-write", "-C", str(job.workspace)]
@@ -75,15 +75,19 @@ class Codex(Adapter):
                 item = raw.get("item") or {}
                 return _item(item) if _kind(item) == "todo_list" else []
             case "turn.completed":
-                used = raw.get("usage") or {}
-                cached = used.get("cached_input_tokens", 0)
-                usage = {
-                    "input_tokens": max(0, used.get("input_tokens", 0) - cached),
-                    "cached_tokens": cached,
-                    "output_tokens": used.get("output_tokens", 0),
-                    "source": "reported",
-                }
-                return [Event("usage", data=usage), Event("final")]  # the text is the last message
+                used = raw.get("usage")
+                if not isinstance(used, dict) or not used:
+                    return [Event("final")]
+                usage: dict[str, Any] = {}
+                total, cached, output = (used.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
+                if type(cached) is int and cached >= 0:
+                    usage["cached_tokens"] = cached
+                    if type(total) is int and total >= cached:
+                        usage["input_tokens"] = total - cached
+                if type(output) is int and output >= 0:
+                    usage["output_tokens"] = output
+                events = [Event("usage", data={**usage, "source": "reported"})] if usage else []
+                return [*events, Event("final")]  # the text is the last message
             case "turn.failed":
                 message = str((raw.get("error") or {}).get("message") or "the turn failed")
                 problem = classify(message)
@@ -101,12 +105,12 @@ class Codex(Adapter):
             return probe
         if self.config.get("skip_login_check"):  # for a model provider of its own, as in the tests
             return Probe("ready", probe.version, "sign-in not checked")
-        status = self._login_status()
-        if SUBSCRIPTION in status:
+        try:
+            status = self._login_status()
+        except NexusError:
+            return Probe("error", probe.version, "CLI status check failed")
+        if SUBSCRIPTION in status.splitlines():
             return Probe("ready", probe.version, "signed in with ChatGPT")
-        if "Logged in" in status:
-            detail = f"{clip(status.split(' - ')[0], 80)}: NEXUS only uses a ChatGPT sign-in, which is not billed"
-            return Probe("not_signed_in", probe.version, detail)
         return Probe("not_signed_in", probe.version, f"Sign in with `{self.login_hint}`")
 
     def _login_status(self) -> str:
@@ -114,18 +118,29 @@ class Codex(Adapter):
             out = self.run_quick("login", "status")
         except (OSError, subprocess.TimeoutExpired) as error:
             raise NexusError("Codex could not be started: {error}", error=error) from error
-        return out.stdout + out.stderr
+        return out.stdout + "\n" + out.stderr if out.returncode == 0 else ""
 
     def read_quota(self) -> list[dict[str, Any]] | None:
         """Ask the app server, which knows the limits without spending any."""
         answer = self._app_server("account/rateLimits/read")
-        snapshot = (answer or {}).get("rateLimits") or {}
+        snapshot = (answer or {}).get("rateLimits")
+        if not isinstance(snapshot, dict):
+            return None
         windows = []
         for key in ("primary", "secondary"):
             window = snapshot.get(key)
-            if isinstance(window, dict) and window.get("usedPercent") is not None:
-                name = _window_name(window.get("windowDurationMins")) or key
-                windows.append({"name": name, "used": window["usedPercent"] / 100, "resets_at": window.get("resetsAt")})
+            if not isinstance(window, dict):
+                continue
+            used = window.get("usedPercent")
+            if isinstance(used, bool) or not isinstance(used, int | float) or not 0 <= used < float("inf"):
+                continue
+            name = _window_name(window.get("windowDurationMins")) or key
+            seconds = window.get("resetsAt")
+            try:
+                reset = from_epoch(seconds) if type(seconds) in (int, float) else None
+            except (OverflowError, ValueError, OSError):
+                reset = None
+            windows.append({"name": name, "used": min(used, 100) / 100, "resets_at": reset})
         return windows or None
 
     def _app_server(self, method: str, timeout: float = 15) -> dict[str, Any] | None:
@@ -208,6 +223,6 @@ def _reset_time(message: str, now: datetime | None = None) -> float | None:
 
 
 def _window_name(minutes: Any) -> str | None:
-    if not isinstance(minutes, int | float) or minutes <= 0:
+    if type(minutes) not in (int, float) or not 0 < minutes < float("inf"):
         return None
     return {300: "five_hour", 10080: "seven_day"}.get(int(minutes), f"{int(minutes)} min")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from typing import Any
 
 from ..util import clip
@@ -91,13 +92,15 @@ class ClaudeCode(Adapter):
         return []
 
     def _rate_limit(self, info: dict[str, Any]) -> list[Event]:
-        reported = dict(info.get("unifiedWindows") or {})
+        reported = info.get("unifiedWindows")
+        if not isinstance(reported, dict):
+            reported = {}
         if not reported and info.get("rateLimitType"):
             reported[info["rateLimitType"]] = info
         windows = [
             {"name": name, "used": w.get("utilization"), "resets_at": w.get("resetsAt")}
             for name, w in reported.items()
-            if w.get("utilization") is not None
+            if isinstance(w, dict) and type(w.get("utilization")) in (int, float) and 0 <= w["utilization"] <= 1
         ]
         events = [Event("quota", data={"windows": windows})] if windows else []
         if info.get("isUsingOverage"):
@@ -109,15 +112,19 @@ class ClaudeCode(Adapter):
         return events
 
     def _result(self, raw: dict[str, Any]) -> list[Event]:
-        used = raw.get("usage") or {}
-        usage = {
-            "input_tokens": used.get("input_tokens", 0) + used.get("cache_creation_input_tokens", 0),
-            "cached_tokens": used.get("cache_read_input_tokens", 0),
-            "output_tokens": used.get("output_tokens", 0),
-            "cost_usd": raw.get("total_cost_usd"),
-            "source": "reported",
-        }
-        events = [Event("usage", data=usage)]
+        used = raw.get("usage")
+        usage: dict[str, Any] = {}
+        if isinstance(used, dict):
+            plain, created = used.get("input_tokens"), used.get("cache_creation_input_tokens", 0)
+            if type(plain) is int and plain >= 0 and type(created) is int and created >= 0:
+                usage["input_tokens"] = plain + created
+            for field, key in (("cache_read_input_tokens", "cached_tokens"), ("output_tokens", "output_tokens")):
+                value = used.get(field)
+                if type(value) is int and value >= 0:
+                    usage[key] = value
+        if raw.get("total_cost_usd") is not None:
+            usage["cost_usd"] = raw["total_cost_usd"]
+        events = [Event("usage", data={**usage, "source": "reported"})] if usage else []
         for denial in raw.get("permission_denials") or []:
             events.append(
                 Event("note", f"Not permitted: {_describe(denial.get('tool_name'), denial.get('tool_input'))}")
@@ -136,8 +143,17 @@ class ClaudeCode(Adapter):
         probe = self.installed_version()
         if probe.status != "ready":
             return probe
-        status = json_line(self.run_quick("auth", "status").stdout.replace("\n", " ")) or {}
-        if not status.get("loggedIn"):
+        try:
+            result = self.run_quick("auth", "status")
+        except (OSError, subprocess.TimeoutExpired):
+            return Probe("error", probe.version, "CLI status check failed")
+        status = json_line(result.stdout.replace("\n", " ")) or {}
+        if (
+            result.returncode != 0
+            or status.get("loggedIn") is not True
+            or ("authMethod" in status and status["authMethod"] not in ("claude.ai", "oauth_token"))
+            or status.get("apiKeySource") not in (None, "none")
+        ):
             return Probe("not_signed_in", probe.version, f"Sign in with `{self.login_hint}`")
         return Probe("ready", probe.version, f"signed in ({status.get('authMethod', 'unknown')})")
 

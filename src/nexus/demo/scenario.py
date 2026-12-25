@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import signal
 import subprocess
 import sys
@@ -24,7 +25,7 @@ from .. import __version__, config, db, isolation, messages, queries, report
 from ..agents.registry import ADAPTERS
 from ..db import Row
 from ..service import SUBSCRIPTIONS, Nexus
-from ..util import NexusError
+from ..util import Conflict, NexusError
 from . import objective
 
 START = "# Todo\n\nУчебный проект: список дел в терминале.\n"
@@ -41,21 +42,38 @@ class Scenario:
         self.simulated = not agents
 
     def run(self, timeout: float) -> bool:
+        if self.root.is_dir() and any(self.root.iterdir()):
+            raise NexusError("Choose an empty demo directory")
         repo = self._sample_repository()
         home = self.root / "home"
         home.mkdir(parents=True, exist_ok=True)
         (home / "nexus.toml").write_text("port = 8788\n", encoding="utf-8")  # a NEXUS that runs already keeps its own
-        self.nexus = Nexus(config.load(home, checkpoint_interval=1 if self.simulated else 5))
+        self.nexus = Nexus(config.load(home, database_url="", checkpoint_interval=1 if self.simulated else 5))
         self._add_agents()
         project = self.nexus.add_project(repo, name="todo")
         self.say(f"Каталог демонстрации: {self.root}")
         self._start_daemon()
         try:
-            self.objective = self.nexus.create_objective(project["id"], objective())
+            spec = objective()
+            if not self.simulated:
+                # A complete implementation in one write leaves nothing for the second agent.
+                spec.description += (
+                    "\nThis is a handoff exercise. Follow the heading at the top of this brief. "
+                    "For Start, first implement only add, list and the in-memory repl in one edit. "
+                    "Then run the add and list checks and wait 15 seconds for a checkpoint before proceeding. "
+                    "For Continue, inspect the existing files and finish all remaining requirements without waiting."
+                )
+            self.objective = self.nexus.create_objective(project["id"], spec)
             deadline = time.monotonic() + timeout
             self._interrupt_and_restart(deadline)
             state = self._follow(deadline)
             if state == "acceptance":
+                with self.nexus.store.read() as tx:
+                    first = self._transfer(tx, queries.objective(tx, self.objective["id"]))
+                if first is None:
+                    self.say("Проверки пройдены, но передача работы не подтверждена. Цель оставлена на приёмке.")
+                    self._summary(repo)
+                    return False
                 self.say("Все проверки пройдены. Принимаем результат вместо вас: в обычной работе это делаете вы.")
                 with self.nexus.store.read() as tx:
                     approval = queries.approvals(tx)[0]
@@ -63,8 +81,8 @@ class Scenario:
                 state = self._follow(deadline, until=("accepted",))
         finally:
             self._stop_daemon(signal.SIGTERM)
-        self._summary(repo)
-        return state == "accepted"
+        transferred = self._summary(repo)
+        return state == "accepted" and transferred
 
     # -- preparation -------------------------------------------------------------------------
 
@@ -101,7 +119,7 @@ class Scenario:
         with open(self.root / "daemon.log", "ab") as log:
             self.daemon = subprocess.Popen(
                 [sys.executable, "-m", "nexus", "engine"], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
-                env={**os.environ, "NEXUS_HOME": str(self.nexus.config.home),
+                env={**os.environ, "NEXUS_DATABASE_URL":"", "NEXUS_HOME": str(self.nexus.config.home),
                      "NEXUS_CHECKPOINT_INTERVAL": str(self.nexus.config.checkpoint_interval)},
             )  # fmt: skip
 
@@ -131,11 +149,13 @@ class Scenario:
         self.say("Убиваем процесс NEXUS (SIGKILL) посреди работы агента. Агент об этом не знает и продолжает.")
         self._stop_daemon(signal.SIGKILL)
         time.sleep(0.5)
-        self.say("Запускаем NEXUS снова.")
-        self._start_daemon()
+        # Persist the interruption before the recovered daemon can consume a fast final answer.
         if not self.simulated:
             self.say(f"Обрываем агента {run['agent_id']}, как будто у него кончился лимит.")
-            self.nexus.simulate_quota(run["id"])
+            with suppress(Conflict):
+                self.nexus.simulate_quota(run["id"])
+        self.say("Запускаем NEXUS снова.")
+        self._start_daemon()
 
     def _state(self) -> str:
         """The state of the objective, or "blocked" if a part of it needs the user's help."""
@@ -169,13 +189,33 @@ class Scenario:
 
     # -- what came out -----------------------------------------------------------------------
 
-    def _summary(self, repo: Path) -> None:
+    def _transfer(self, tx: db.Tx, data: Row) -> Row | None:
+        """A packet alone does not prove that the requested agents both did work."""
+        work = {r["id"]: r for r in data["runs"] if r["kind"] == "work"}
+        h = db.handoffs.c
+        for packet in tx.find(db.handoffs, h.from_run_id.is_not(None), order=h.created_at):
+            before = work.get(packet["from_run_id"])
+            after = work.get(packet["to_run_id"])
+            if (
+                before
+                and after
+                and before["agent_id"] == self.agents[0]
+                and after["agent_id"] == self.agents[1]
+                and before["agent_id"] != after["agent_id"]
+                and before["outcome"] == "quota_exhausted"
+                and after["outcome"] == "completed"
+                and before["start_commit"] != before["end_commit"] == packet["commit_sha"]
+                and packet["commit_sha"] == after["start_commit"] != after["end_commit"]
+            ):
+                return queries.brief(tx, packet["id"])
+        return None
+
+    def _summary(self, repo: Path) -> bool:
         with self.nexus.store.read() as tx:
             data = queries.objective(tx, self.objective["id"])
             questions = queries.approvals(tx)
             document = report.objective_report(tx, self.objective["id"])
-            handoffs = tx.find(db.handoffs, db.handoffs.c.from_run_id.is_not(None), order=db.handoffs.c.created_at)
-            first = queries.brief(tx, handoffs[0]["id"]) if handoffs else None
+            first = self._transfer(tx, data)
         (self.root / "report.md").write_text(document, encoding="utf-8")
         runs = Table(title="Запуски агентов", title_justify="left")
         for column in ("Агент", "Итог", "Длительность", "Начал с", "Закончил на"):
@@ -196,12 +236,15 @@ class Scenario:
             self.console.print(f"{messages.label('approval', q['kind'])}: {q['task_key'] or 'вся цель'}. {q['why']}")
         (self.root / "evidence.md").write_text(self._evidence(data, first), encoding="utf-8")
         self.console.print(f"Полная история: {self.root / 'report.md'}")
-        self.console.print(f"Что получил второй агент: {self.root / 'brief.md'}")
+        if first:
+            self.console.print(f"Что получил второй агент: {self.root / 'brief.md'}")
         if data["published_branch"]:
             self.console.print(f"Результат: ветка {data['published_branch']} в {repo}")
         if not self.simulated:
             self.console.print(f"Протокол без имён, путей и ключей: {self.root / 'evidence.md'}", soft_wrap=True)
         self.console.print(f"Посмотреть в интерфейсе: NEXUS_HOME={self.nexus.config.home} nexus open", soft_wrap=True)
+
+        return first is not None
 
     def _evidence(self, data: dict[str, Any], first: dict[str, Any] | None) -> str:
         """What ran, in which versions, and how it ended: for docs/evidence. Without names, paths or keys."""
@@ -211,10 +254,19 @@ class Scenario:
         release = "unknown distribution"
         with suppress(OSError):
             release = platform.freedesktop_os_release()["PRETTY_NAME"]
+
+        def version(text: str | None) -> str:
+            # Never copy arbitrary CLI output into a public report.
+            found = re.search(r"\b\d+\.\d+\.\d+\b", text or "")
+            return found[0] if found else "no version"
+
         facts = {
             "NEXUS": __version__, "System": f"{release}, Linux {platform.release()}",
             "Sandbox": "on" if sandboxed else "off",
-            **{a["id"]: f"{ADAPTERS[a['adapter']].title}, {a['version'] or 'no version'}" for a in agents},
+            "Agents": "simulated" if self.simulated else "CLI (model service not independently verified)",
+            "Quota cutoff": "simulated",
+            "Handoff": "confirmed" if first else "unconfirmed",
+            **{a["id"]: f"{ADAPTERS[a['adapter']].title}, {version(a['version'])}" for a in agents},
             "State of the objective": data["state"],
         }  # fmt: skip
         out = [f"# `nexus demo` on {datetime.now():%Y-%m-%d}", "", "| | |", "|---|---|"]
@@ -227,7 +279,10 @@ class Scenario:
         for run in data["runs"]:
             verdict, used = data["verdicts"].get(run["id"]), run["usage"] or {}
             passed = f"{verdict['passed']} of {verdict['total']}" if verdict else ""
-            tokens = ", ".join(str(used.get(k, "?")) for k in ("input_tokens", "cached_tokens", "output_tokens"))
+            tokens = ", ".join(
+                str(n) if type(n := used.get(k)) is int and n >= 0 else "?"
+                for k in ("input_tokens", "cached_tokens", "output_tokens")
+            )
             spent = report.duration(run).replace(" с", "").replace(" мин", " min")
             cells = (run["kind"], run["agent_id"] or "NEXUS", run["outcome"], spent, passed, tokens if used else "")
             out.append(f"| {' | '.join(map(str, cells))} |")
