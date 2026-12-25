@@ -103,6 +103,7 @@ h2,
 h3 {
   font-weight: 600;
   text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 h1 {
@@ -135,6 +136,10 @@ pre,
   font-family: var(--mono);
   font-size: 12px;
   font-variant-ligatures: none;
+}
+
+:not(pre) > code {
+  overflow-wrap: anywhere;
 }
 
 button,
@@ -326,6 +331,7 @@ select.input {
 
 .stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-content: start;
   min-width: 0;
@@ -357,6 +363,7 @@ select.input {
 
 .page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
   align-content: start;
   min-width: 0;
@@ -368,6 +375,11 @@ select.input {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
+}
+
+.page > header > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .table {

@@ -7,7 +7,10 @@
   position: absolute;
   bottom: 8px;
   left: 0;
+  right: 44px;
   z-index: 5;
+  width: fit-content;
+  max-width: calc(100% - 44px);
   padding: 2px 8px;
   border-radius: 5px;
   background: var(--page);
@@ -15,6 +18,7 @@
 
 .graph :global(.react-flow) {
   background: transparent;
+  overflow: clip;
 }
 
 .node {
