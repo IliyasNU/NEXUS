@@ -295,3 +295,63 @@ def test_the_user_can_correct_the_shared_memory(lab, objective):
     lab.run_until(lambda: len(lab.rows(db.handoffs)) == 2)
     memory = lab.rows(db.handoffs)[1]["packet"]["memory"]
     assert [(m["text"], m["author"]) for m in memory] == [("Ids are random", "human"), ("No dependencies", "human")]
+
+
+def test_reopening_a_legacy_codex_pool_preserves_the_real_reset(lab):
+    from nexus.engine.selection import pool_block
+    from nexus.service import Nexus
+    from nexus.util import from_epoch
+
+    future = int(time.time()) + 3600
+    past = future - 7200
+    with lab.store.write() as tx:
+        tx.update(
+            db.pools,
+            "pool-alpha",
+            state="exhausted",
+            resets_at=str(future),
+            reset_source="reported",
+            windows=[
+                {"name": "five_hour", "used": 1.0, "resets_at": future},
+                {"name": "expired", "used": 1.0, "resets_at": past},
+                {"name": "seven_day", "used": 0.3, "resets_at": from_epoch(future + 1)},
+            ],
+        )
+    reopened = Nexus(lab.config)
+    with reopened.store.read() as tx:
+        pool = queries.pool(tx.get(db.pools, "pool-alpha"))
+    assert [w["current"] for w in pool["windows"]] == [True, False, True]
+    assert pool_block(pool, 0.95) == ("quota", from_epoch(future))
+    lab.engine.tick()
+    with lab.store.read() as tx:
+        assert tx.get(db.pools, "pool-alpha")["state"] == "exhausted"
+    reopened.store.close()
+
+
+def test_quota_updates_accept_mixed_reset_formats(lab):
+    from nexus.util import from_epoch
+
+    future = int(time.time()) + 3600
+    with lab.store.write() as tx:
+        tx.update(db.pools, "pool-alpha", state="exhausted", reset_source="assumed")
+        record_quota(
+            tx,
+            "pool-alpha",
+            [
+                {"name": "five_hour", "used": 1.0, "resets_at": future},
+                {"name": "seven_day", "used": 1.0, "resets_at": from_epoch(future + 1)},
+            ],
+        )
+        pool = queries.pool(tx.get(db.pools, "pool-alpha"))
+    assert pool["resets_at"] == from_epoch(future + 1)
+    assert pool["windows"][0]["resets_at"] == from_epoch(future)
+
+
+def test_drill_does_not_report_success_while_a_pause_is_pending(lab, objective):
+    working(lab)
+    run = lab.runs()[0]
+    lab.nexus.set_held("objective", objective["id"], True)
+    with pytest.raises(Conflict, match="running work"):
+        lab.nexus.simulate_quota(run["id"])
+    lab.run_until(lambda: lab.runs()[0]["state"] == "finished")
+    assert lab.runs()[0]["outcome"] == "paused"

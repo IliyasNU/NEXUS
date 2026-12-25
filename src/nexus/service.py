@@ -34,7 +34,7 @@ from .engine.states import (
 from .git import Hub, create_repository, inspect_repository, linux_path, uncommitted
 from .messages import label
 from .plan import ObjectiveSpec, TaskSpec, validate
-from .util import Conflict, NexusError, NotFound, in_seconds, new_id, now
+from .util import Conflict, NexusError, NotFound, from_epoch, in_seconds, new_id, now
 
 HUMAN = "human"
 ROLES = ("work", "review", "plan")
@@ -90,6 +90,7 @@ class Nexus:
     def __init__(self, config: Config, store: Store | None = None) -> None:
         self.config = config
         self.store = store or Store(config.db_url)
+        _repair_reset_times(self.store)
 
     def hub(self, project_id: str) -> Hub:
         return Hub(self.config.hubs / f"{project_id}.git")
@@ -528,7 +529,7 @@ class Nexus:
         require_human(principal)
         with self.store.write() as tx:
             run = tx.get(db.runs, run_id)
-            if run["state"] == "finished" or run["kind"] != "work":
+            if run["state"] != "running" or run["kind"] != "work" or run["stop_intent"] is not None:
                 raise Conflict("Only a running work session can be interrupted this way")
             stop_runs(tx, "simulated_quota", db.runs.c.id == run_id)
 
@@ -889,9 +890,41 @@ def add_memory(tx: Tx, project_id: str, kind: str, text: str, author: str, **ref
     return row
 
 
+def _reset_time(value: Any) -> str | None:
+    # Earlier Codex reports stored Unix seconds in JSON and decimal text in a String column.
+    if value is None or (isinstance(value, str) and not re.fullmatch(r"-?[0-9]+(?:[.][0-9]+)?", value)):
+        return value
+    try:
+        return from_epoch(float(value))
+    except (ValueError, OverflowError, OSError, TypeError):
+        return None
+
+
+def _windows(windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**w, "resets_at": _reset_time(w["resets_at"])} if "resets_at" in w else w for w in windows]
+
+
+def _repair_reset_times(store: Store) -> None:
+    """Repair old pools before either scheduling or displaying them, without refreshing observations."""
+    with store.read() as tx:
+        ids = [
+            p["id"]
+            for p in tx.find(db.pools)
+            if _reset_time(p["resets_at"]) != p["resets_at"] or _windows(p["windows"]) != p["windows"]
+        ]
+    if ids:
+        with store.write() as tx:
+            for pool_id in ids:
+                pool = tx.get(db.pools, pool_id)
+                tx.update(
+                    db.pools, pool_id, resets_at=_reset_time(pool["resets_at"]), windows=_windows(pool["windows"])
+                )
+
+
 def record_quota(tx: Tx, pool_id: str, windows: list[dict[str, Any]]) -> None:
     """Store what a provider reported. Windows the report does not mention stay as they were."""
     pool = tx.get(db.pools, pool_id)
+    windows = _windows(windows)
     merged = {w["name"]: w for w in pool["windows"]} | {w["name"]: w for w in windows}
     changes: dict[str, Any] = {"windows": list(merged.values()), "observed_at": now()}
     full = [w["resets_at"] for w in windows if (w.get("used") or 0) >= 0.99 and w.get("resets_at")]
