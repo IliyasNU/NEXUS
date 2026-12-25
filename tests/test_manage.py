@@ -234,3 +234,104 @@ def test_what_the_user_has_approved_counts_as_met(lab, user_repo):
     lab.nexus.decide(request["id"], True, "Fine")
     lab.until_objective(objective["id"], "acceptance")
     assert statuses() == ["passed", "passed"]
+
+
+def test_standstill_and_criteria_edge_cases(lab, user_repo):
+    writer(lab, "alpha", "one", "two")
+    lab.agent("reviewer", capabilities=["review"], priority=1)
+    project = lab.nexus.add_project(user_repo)
+    spec = {
+        "title": "Edge",
+        "tasks": [
+            {"key": "a", "title": "A", "review": True},
+            {"key": "b", "title": "B", "review": True},
+        ],
+    }
+    obj = lab.nexus.create_objective(project["id"], spec)
+    ta, tb = lab.rows(db.tasks, db.tasks.c.objective_id == obj["id"], order=db.tasks.c.key)
+
+    def shown(oid: str = obj["id"]) -> dict:
+        with lab.store.read() as tx:
+            one = queries.objective(tx, oid)
+            [listed] = [x for x in queries.overview(tx)["objectives"] if x["id"] == oid]
+            assert (one["waits"], one["why"]) == (listed["waits"], listed["why"])
+            return one
+
+    # 1. Task in reviewing paused with no active run and no approval must report paused.
+    with lab.store.write() as tx:
+        tx.update(db.tasks, ta["id"], state="reviewing", held=True)
+        tx.update(db.tasks, tb["id"], state="reviewing", held=True)
+    assert shown()["waits"] and shown()["why"] == "a: на паузе"
+
+    # 2. Task in reviewing waiting on reviewer quota must report quota standstill.
+    with lab.store.write() as tx:
+        tx.update(db.tasks, ta["id"], held=False, note={"code": "quota", "until": "2030-01-01T00:00:00.000000Z"})
+    assert shown()["waits"] and "лимиты исчерпаны" in shown()["why"]
+
+    # 3. Pending review approval must supersede stale note on that task.
+    with lab.store.write() as tx:
+        tx.insert(
+            db.approvals,
+            id="apr_revtest1",
+            kind="review",
+            subject=f"task:{ta['id']}",
+            title="Review a",
+            detail={"why": "no_independent_agent"},
+            state="pending",
+            project_id=project["id"],
+            objective_id=obj["id"],
+            task_id=ta["id"],
+            created_at="2026-01-01T00:00:00.000000Z",
+        )
+    assert shown()["waits"] and shown()["why"] == "a: нужно ваше решение"
+
+    # 4. Decision needed on later task B must outrank passive quota wait on earlier task A.
+    with lab.store.write() as tx:
+        tx.update(db.approvals, "apr_revtest1", state="withdrawn")
+        tx.update(db.tasks, tb["id"], held=False)
+        tx.insert(
+            db.approvals,
+            id="apr_revtest2",
+            kind="review",
+            subject=f"task:{tb['id']}",
+            title="Review b",
+            detail={"why": "no_independent_agent"},
+            state="pending",
+            project_id=project["id"],
+            objective_id=obj["id"],
+            task_id=tb["id"],
+            created_at="2026-01-01T00:00:00.000000Z",
+        )
+    assert shown()["waits"] and shown()["why"] == "b: нужно ваше решение"
+
+    # 5. engine_error on a task with no active run must count as standstill.
+    with lab.store.write() as tx:
+        tx.update(db.approvals, "apr_revtest2", state="withdrawn")
+        tx.update(db.tasks, tb["id"], held=True)
+        tx.update(db.tasks, ta["id"], state="ready", note={"code": "engine_error", "error": "hub crashed"})
+    assert shown()["waits"] and "hub crashed" in shown()["why"]
+
+    # 6. Approved non-check criterion must NOT stay passed when merge_parent is set (requeued after conflict).
+    commit = lab.objective(obj["id"])["base_commit"]
+    with lab.store.write() as tx:
+        tx.update(
+            db.tasks,
+            ta["id"],
+            head_commit=commit,
+            merge_parent="f" * 40,
+            criteria=[{"id": "style", "text": "Reads well", "check": None}],
+        )
+        tx.insert(
+            db.reviews,
+            id="rev_merge001",
+            task_id=ta["id"],
+            reviewer="reviewer",
+            independence="other_provider",
+            commit_sha=commit,
+            verdict="approve",
+            summary="ok",
+            findings=[],
+            created_at="2026-01-01T00:00:00.000000Z",
+        )
+    task_a = next(t for t in shown()["tasks"] if t["id"] == ta["id"])
+    assert task_a["criteria"][0]["status"] == "unverified"

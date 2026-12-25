@@ -92,7 +92,11 @@ def usage(text: str) -> str:
     """What the command line does not understand. The parser says it in English."""
     for pattern, russian in _patterns("usage"):
         if match := pattern.fullmatch(text):
-            return fill(russian, {k: usage(v) if k == "why" else v for k, v in match.groupdict().items()})
+            values = {
+                k: usage(v) if k == "why" else " ".join(v.split()) if k == "choices" else v
+                for k, v in match.groupdict().items()
+            }
+            return fill(russian, values)
     return text
 
 

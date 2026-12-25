@@ -271,6 +271,22 @@ def test_agents_resources_and_work_done_by_hand(nexus, lab, user_repo, tmp_path)
     assert lab.rows(db.agents)[0]["enabled"]
 
 
+def test_manual_export_explains_when_run_is_still_being_prepared(nexus, lab, user_repo, tmp_path):
+    nexus("pool", "add", "chat", "openai", "--title", "ChatGPT")
+    nexus("agent", "add", "dots", "manual", "chat", "--role", "work")
+    nexus("project", "add", user_repo, "--name", "hello")
+    plan = tmp_path / "plan.yaml"
+    plan.write_text(PLAN + "    agent: dots\n")
+    nexus("submit", "hello", plan)
+    lab.engine.tick()
+    run = lab.run_until(lambda: next((r for r in lab.runs() if r["executor"] == "external"), None))
+    with lab.store.write() as tx:
+        tx.update(db.runs, run["id"], state="created")
+    output = nexus("manual", "export", run["id"], "-o", tmp_path / "early.zip", code=1)
+    assert "Задание ещё готовится" in output
+    assert "никто не выполняет вне NEXUS" not in output
+
+
 @pytest.mark.parametrize(
     ("command", "said"),
     [
@@ -284,10 +300,46 @@ def test_agents_resources_and_work_done_by_hand(nexus, lab, user_repo, tmp_path)
         ("autostart maybe", "on|off: «maybe» не подходит, допустимо: 'on', 'off'"),
         ("approve a b", "лишние слова: b"),
         ("demo --agent codex", "нужны хотя бы два агента"),
+        ("pool authorize p abc", "usd: нужно число"),
+        ("agent set a --parallel 0", "--parallel: должно быть не меньше 1"),
+        ("agent set a --parallel 33", "--parallel: должно быть не больше 32"),
+        ("agent add a manual p --parallel 0", "--parallel: должно быть не меньше 1"),
+        ("autostart", "не указано: on|off, допустимо: on, off"),
+        ("project add /tmp --new=yes", "параметр --new не принимает значение"),
     ],
 )
 def test_the_command_line_explains_itself_in_russian(nexus, command, said):
-    assert f"Ошибка: {said}" in nexus(*command.split(), code=2)
+    output = nexus(*command.split(), code=2)
+    assert f"Ошибка: {said}" in output, output
+    assert "Input should" not in output and "Choose from" not in output
+
+
+def test_cli_edge_cases_for_paths_interrupts_and_quoting(nexus, lab, user_repo, monkeypatch):
+    # Invalid ~user path must produce a one-line Russian error instead of a RuntimeError traceback.
+    output = nexus("submit", "~nonexistent_user_xyz/app", "--title", "x", code=1)
+    assert "Нет проекта с номером" in output and "RuntimeError" not in output
+
+    # project_add quotes names with spaces and escapes Rich markup in the auto-detected setup hint.
+    (user_repo / "package-lock.json").write_text("{}")
+    run_git(user_repo, "add", "-A")
+    run_git(user_repo, "commit", "-qm", "lock")
+    added = nexus("project", "add", user_repo, "--name", "my [red]app")
+    assert "'my [red]app'" in added
+
+    # project_by_name resolves Windows-style paths via linux_path.
+    monkeypatch.setattr(
+        cli, "linux_path", lambda given: user_repo if str(given).startswith("C:\\") else cli.Path(given)
+    )
+    with lab.store.read() as tx:
+        assert cli.project_by_name(tx, r"C:\work\user-repo")["name"] == "my [red]app"
+
+    # KeyboardInterrupt returns exit code 130 without a traceback.
+    def boom(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.Commands, "invoke", boom)
+    result = CliRunner().invoke(cli.app, ["link"])
+    assert result.exit_code == 130
 
 
 def test_what_agents_will_not_see_is_said_before(nexus, lab, user_repo, tmp_path, monkeypatch):
