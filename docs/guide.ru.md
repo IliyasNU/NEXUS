@@ -255,7 +255,7 @@ nexus agent add dots manual chat --role work
 
 ```bash
 nexus reassign tsk_… dots
-nexus status                                    # здесь появится номер запуска run_…
+nexus status obj_…                              # здесь появится номер запуска run_…
 nexus manual export run_… -o ~/task.zip
 ```
 
