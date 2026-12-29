@@ -1,6 +1,6 @@
 # Project state
 
-As of 2026-12-24. The state of every single feature is in the
+As of 2026-12-29. The state of every single feature is in the
 [README](README.md#what-works-and-how-we-know), together with what *verified*, *contract-tested*,
 *experimental*, *simulated* and *planned* mean. This page says how far the milestones of the
 [ROADMAP](ROADMAP.md) are and, above all, what nobody has checked yet.
@@ -11,7 +11,7 @@ As of 2026-12-24. The state of every single feature is in the
 |---|---|---|
 | M0 Research and design | done | [providers.md](docs/providers.md), [decision records](docs/adr/README.md) |
 | M1 Durable core and continuity | done, with simulated agents | `nexus demo`, [test_handoff.py](tests/test_handoff.py). [test_recovery.py](tests/test_recovery.py) kills the daemon at each of the eleven points where it has just written something |
-| M2 Real CLI agents | **partly** | Codex to Claude Code and back, with the real programs and a scripted model ([test_contracts.py](tests/test_contracts.py)). Claude Code finished the work of a simulated agent on a real subscription ([test_live.py](tests/test_live.py), run by hand). Two real accounts in one run are missing |
+| M2 Real CLI agents | done, with simulated cut-offs | [Two real subscriptions](docs/evidence/2026-12-25-wsl.md): Codex began and Claude Code finished, and the other way round, 5 of 5 checks each time. The limit itself was simulated. How the programs refuse at a real one is contract-tested ([test_contracts.py](tests/test_contracts.py)) |
 | M3 Task graphs in parallel | done, with simulated agents | [test_scheduling.py](tests/test_scheduling.py) |
 | M4 Control and trust | done, with simulated agents | [test_integrity.py](tests/test_integrity.py), [test_spending.py](tests/test_spending.py) |
 | M5 API and MCP | done | [test_api.py](tests/test_api.py), [test_mcp.py](tests/test_mcp.py) |
@@ -37,9 +37,11 @@ done. Now only the last one does.
 
 ## Not checked by anybody yet
 
-- **Two real providers in one run.** The machine this was built on is signed in to Claude Code only.
-- **Windows 11.** CI uses Windows Server 2025, build 26100 like Windows 11 24H2. A laptop with its firewall,
-  its virus scanner and other distributions next to Ubuntu has not been seen.
+- **A real limit.** No subscription has run out while NEXUS was watching. The refusals it knows come from the
+  programs themselves, with a scripted server behind them.
+- **Larger work with real agents.** Two real agents have finished the sample project, not a week of somebody's work.
+- **Windows 11 without a window.** The dashboard and a project on drive C [were seen](docs/evidence/2026-12-25-wsl.md) on
+  Windows 11. That NEXUS stays when every window is closed, and starts with Windows, is shown on Windows Server 2025 only.
 - **Antigravity.** The adapter follows the vendor's documentation and has never met the program.
 - **ChatGPT dots and Claude Duet.** The exchange of files is tested, a real round trip is not.
 - **Hours with real agents.** The longest real run took minutes. That the time of day jumps when a laptop

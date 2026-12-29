@@ -7,7 +7,8 @@ The first release. What each part has been checked with is listed in the
 
 **Continuity.** Independent AI coding agents continue each other's work. NEXUS saves the files while an agent
 works, runs the acceptance checks on exactly those files, and gives the next agent a brief built from that
-evidence. This covers usage limits, crashes, hangs, pauses and restarts of NEXUS itself.
+evidence. This covers usage limits, crashes, hangs, pauses and restarts of NEXUS itself. Codex and Claude Code have
+continued each other's work on real subscriptions, in both directions.
 
 **Agents.** Claude Code, OpenAI Codex and Google Antigravity on the subscriptions you are signed in to; any MCP
 client; ChatGPT dots, Claude Duet or a person through a file that goes out and comes back. Each can have a

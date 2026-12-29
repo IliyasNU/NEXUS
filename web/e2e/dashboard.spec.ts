@@ -647,6 +647,42 @@ test("tabbing through a large graph brings every focused task into view", async 
       if (i < 19) await page.keyboard.press("Tab");
     }
     expect(visited).toBe(20);
+
+    // The mouse must hit what it points at, also a task of which only the edge can be seen.
+    await page.reload();
+    await expect(page.getByText("Здесь только часть плана")).toBeVisible();
+    await expect(nodes).toHaveCount(20);
+    const edge = () =>
+      page.evaluate(() => {
+        const area = document.querySelector(".react-flow")!.getBoundingClientRect();
+        for (const node of document.querySelectorAll(".react-flow__node button")) {
+          const box = node.getBoundingClientRect();
+          const [left, right] = [Math.max(box.left, area.left), Math.min(box.right, area.right)];
+          const [top, bottom] = [Math.max(box.top, area.top), Math.min(box.bottom, area.bottom)];
+          const seen = (right - left) * (bottom - top);
+          const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+          const cut = seen < box.width * box.height * 0.35;
+          if (right - left > 8 && bottom - top > 8 && cut && node.contains(document.elementFromPoint(x, y))) return { x, y };
+        }
+        return null;
+      });
+    const pane = await page.evaluate(() => {
+      const area = document.querySelector(".react-flow")!.getBoundingClientRect();
+      for (let y = area.top + 6; y < Math.min(area.bottom, innerHeight); y += 6)
+        for (let x = area.left + 200; x < area.right; x += 6)
+          if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+      throw new Error("no empty place");
+    });
+    await page.mouse.move(pane.x, pane.y);
+    await page.mouse.down();
+    for (let moved = 0; moved < 400 && !(await edge()); moved += 15) await page.mouse.move(pane.x - moved, pane.y);
+    await page.mouse.up();
+    const point = (await edge())!;
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await page.waitForTimeout(100); // as long as a finger needs
+    await page.mouse.up();
+    await expect(page.locator("aside[data-task]")).toBeVisible();
   } finally {
     await call(request, "POST", `/objectives/${created.id}/cancel`, {});
   }
@@ -703,4 +739,3 @@ test("long unbroken titles do not overflow approvals or objective pages", async 
     await call(request, "POST", `/objectives/${created.id}/cancel`, {});
   }
 });
-

@@ -75,6 +75,8 @@ function layout(objective: Objective, available: number) {
       id: task.id,
       type: "task",
       position: { x: x - WIDTH / 2, y: y - HEIGHT / 2 },
+      width: WIDTH, // otherwise it is hidden for a moment after every refresh, until it has been measured
+      height: HEIGHT,
       data: {
         task,
         agent: agentOf(objective, task),
@@ -108,7 +110,8 @@ function TaskBox({ data: { task, agent, direction, onSelect, onFocus }, selected
       className={`${css.node} ${css[tone(task.state)] ?? ""} ${selected ? css.selected : ""}`}
       aria-pressed={selected}
       onClick={() => onSelect(task.id)}
-      onFocus={() => onFocus(task.id)}
+      // Only for the keyboard. Moved under a pressed mouse button, a task would not get the click.
+      onFocus={(event) => event.currentTarget.matches(":focus-visible") && onFocus(task.id)}
     >
       <Handle type="target" position={start} isConnectable={false} />
       <span className={css.top}>
