@@ -94,3 +94,76 @@ def test_demo_with_the_real_programs(tmp_path, own_home):
     work = [(r["agent_id"], r["outcome"]) for r in rows(root, db.runs) if r["kind"] == "work"]
     assert work == [("codex", "quota_exhausted"), ("claude-code", "completed")]
     assert "Обрываем агента codex" in out.getvalue()
+
+
+def test_solo_success_is_not_a_handoff(tmp_path, monkeypatch):
+    root = tmp_path / "solo"
+    out = io.StringIO()
+    scenario = Scenario(Console(file=out, width=160), root, [], {})
+    register = scenario._add_agents
+
+    def solo():
+        register()
+        scenario.nexus.update_agent("alpha", config={"behaviour": {}})
+
+    monkeypatch.setattr(scenario, "_add_agents", solo)
+    assert not scenario.run(timeout=60)
+    with scenario.nexus.store.read() as tx:
+        objective = tx.get(db.objectives, scenario.objective["id"])
+    assert objective["state"] == "acceptance" and not objective["published_branch"]
+    assert "brief.md" not in out.getvalue() and not (root / "brief.md").exists()
+    assert "unconfirmed" in (root / "evidence.md").read_text()
+
+
+def test_demo_ignores_the_service_database(tmp_path, monkeypatch):
+    external = tmp_path / "service.db"
+    monkeypatch.setenv("NEXUS_DATABASE_URL", f"sqlite:///{external}")
+    root = tmp_path / "isolated"
+    assert Scenario(Console(file=io.StringIO()), root, [], {}).run(timeout=60)
+    assert not external.exists()
+    assert (root / "home/nexus.db").exists()
+
+
+def test_demo_does_not_overwrite_existing_state(tmp_path):
+    from nexus.util import NexusError
+
+    config_file = tmp_path / "home/nexus.toml"
+    config_file.parent.mkdir()
+    config_file.write_text("port = 8901")
+    with pytest.raises(NexusError):
+        Scenario(Console(file=io.StringIO()), tmp_path, [], {}).run(timeout=60)
+    assert config_file.read_text() == "port = 8901"
+    assert not (tmp_path / "todo-project").exists()
+
+
+def test_public_evidence_marks_simulation_and_excludes_cli_text(tmp_path):
+    scenario = Scenario(Console(file=io.StringIO()), tmp_path, [], {})
+    scenario.nexus = Nexus(config.load(tmp_path / "home", database_url=""))
+    scenario._add_agents()
+    private = "private-diagnostic"
+    with scenario.nexus.store.write() as tx:
+        tx.update(db.agents, "alpha", version=f"1.2.3 | {private}")
+    doc = scenario._evidence({"state": "blocked", "runs": []}, None)
+    assert private not in doc
+    assert "simulated" in doc.lower()
+
+
+def test_live_demo_stages_the_work_without_changing_the_checks(tmp_path, monkeypatch):
+    from nexus.demo import objective
+
+    scenario = Scenario(Console(file=io.StringIO()), tmp_path, ["codex", "claude-code"], {})
+    monkeypatch.setattr(scenario, "_add_agents", lambda: None)
+    monkeypatch.setattr(scenario, "_start_daemon", lambda: None)
+
+    def inspect(self, project_id, spec):
+        assert "Start" in spec.description and "Continue" in spec.description
+        assert "add" in spec.description and "list" in spec.description
+        original = objective()
+        assert spec.tasks == original.tasks
+        assert spec.checks == original.checks
+        assert spec.protected_files == original.protected_files
+        raise StopIteration
+
+    monkeypatch.setattr(Nexus, "create_objective", inspect)
+    with pytest.raises(StopIteration):
+        scenario.run(timeout=5)

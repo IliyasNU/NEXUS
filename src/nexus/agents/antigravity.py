@@ -7,6 +7,7 @@ samples only: the binary could not be installed on the build machine. Hence `exp
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Iterator
 from typing import Any
 
@@ -74,20 +75,30 @@ class Antigravity(Adapter):
         probe = self.installed_version()
         if probe.status != "ready":
             return probe
-        if self.run_quick("login", "--status").returncode != 0:
+        try:
+            status = self.run_quick("login", "--status")
+        except (OSError, subprocess.TimeoutExpired):
+            return Probe("error", probe.version, "CLI status check failed")
+        if status.returncode != 0:
             return Probe("not_signed_in", probe.version, f"Sign in with `{self.login_hint}`")
         return Probe("ready", probe.version, "signed in")
 
     def read_quota(self) -> list[dict[str, Any]] | None:
         try:
-            answer = json.loads(self.run_quick("usage", "--output-format", "json").stdout)
-        except (OSError, ValueError):
+            result = self.run_quick("usage", "--output-format", "json")
+            if result.returncode:
+                return None
+            answer = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             return None
         windows = []
         for bucket in _find(answer, "remaining_fraction"):
+            left = bucket["remaining_fraction"]
+            if type(left) not in (int, float) or not 0 <= left <= 1:
+                continue
             name = next((bucket[k] for k in ("name", "label", "display_name", "id") if bucket.get(k)), "limit")
             reset = next((bucket[k] for k in ("resets_at", "reset_time", "reset_at") if bucket.get(k)), None)
-            windows.append({"name": str(name), "used": 1 - float(bucket["remaining_fraction"]), "resets_at": reset})
+            windows.append({"name": str(name), "used": 1 - left, "resets_at": reset})
         return windows or None
 
 

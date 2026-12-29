@@ -213,3 +213,104 @@ def test_windows_programs_are_not_mistaken_for_installed_ones(monkeypatch):
 )
 def test_error_texts(message, kind):
     assert classify(message).kind == kind
+
+
+@pytest.mark.parametrize("code,text", [(1, codex.SUBSCRIPTION), (0, "Not " + codex.SUBSCRIPTION)])
+def test_codex_conflicting_login_status(tmp_path, monkeypatch, code, text):
+    import subprocess
+
+    adapter = Codex()
+    monkeypatch.setattr(adapter, "installed_version", lambda: base.Probe("ready"))
+    monkeypatch.setattr(adapter, "run_quick", lambda *a: subprocess.CompletedProcess(a, code, "", text))
+    assert adapter.probe().status == "not_signed_in"
+    with pytest.raises(base.NexusError):
+        adapter.launch(job(tmp_path))
+
+
+@pytest.mark.parametrize("adapter", [ClaudeCode(), Codex(), Antigravity()])
+def test_probe_timeout_is_not_a_dashboard_failure(monkeypatch, adapter):
+    import subprocess
+
+    def timeout(*args):
+        raise subprocess.TimeoutExpired("fixture", 1)
+
+    monkeypatch.setattr(adapter, "installed_version", lambda: base.Probe("ready"))
+    monkeypatch.setattr(adapter, "run_quick", timeout)
+    assert adapter.probe().status == "error"
+
+
+@pytest.mark.parametrize(
+    "method,source,code", [("api_key", "apiKeyHelper", 0), ("claude.ai", "apiKeyHelper", 0), ("claude.ai", "none", 1)]
+)
+def test_claude_subscription_needs_unambiguous_auth(monkeypatch, method, source, code):
+    import subprocess
+
+    adapter = ClaudeCode()
+    monkeypatch.setattr(adapter, "installed_version", lambda: base.Probe("ready"))
+    status = json.dumps(dict(authMethod=method, loggedIn=True, apiKeySource=source))
+    monkeypatch.setattr(adapter, "run_quick", lambda *a: subprocess.CompletedProcess(a, code, status))
+    assert adapter.probe().status == "not_signed_in"
+
+
+def test_codex_quota_evidence_can_be_compared_to_the_clock(monkeypatch):
+    from nexus.util import from_epoch, now
+
+    adapter = Codex()
+    window = {"usedPercent": 42, "windowDurationMins": 300, "resetsAt": 2000000000}
+    monkeypatch.setattr(adapter, "_app_server", lambda *a: {"rateLimits": {"primary": window}})
+    report = adapter.read_quota()
+    assert report == [{"name": "five_hour", "used": 0.42, "resets_at": from_epoch(2000000000)}]
+    assert isinstance(report[0]["resets_at"] > now(), bool)
+    for bad in [False, "0", float("nan"), float("inf"), -1]:
+        window["usedPercent"] = bad
+        assert adapter.read_quota() is None
+
+
+def test_unknown_usage_is_not_zero():
+    events = Codex().parse("stdout", json.dumps({"type": "turn.completed"}))
+    assert [event.kind for event in events] == ["final"]
+    events = ClaudeCode().parse("stdout", json.dumps({"type": "result", "subtype": "success", "is_error": False}))
+    assert [event.kind for event in events] == ["final"]
+
+
+def test_claude_bad_window_does_not_hide_rejection():
+    event = {
+        "type": "rate_limit_event",
+        "rate_limit_info": {"status": "rejected", "unifiedWindows": {"five_hour": None}},
+    }
+    signals = digest(ClaudeCode(), event)
+    assert "limit" in signals
+
+
+def test_quoted_version_diagnostics_are_not_login_status(monkeypatch):
+    import subprocess
+
+    adapter = Codex()
+    monkeypatch.setattr(adapter, "installed_version", lambda: base.Probe("ready"))
+    monkeypatch.setattr(
+        adapter, "run_quick", lambda *a: subprocess.CompletedProcess(a, 0, "Logged in with private-diagnostic", "")
+    )
+    assert "private-diagnostic" not in adapter.probe().detail
+
+
+def test_antigravity_bad_quota_output_is_not_free_quota(monkeypatch):
+    import subprocess
+
+    adapter = Antigravity()
+
+    def invoke(*args):
+        report = [{"remaining_fraction": False}, {"remaining_fraction": "missing"}, {"remaining_fraction": 0.75}]
+        return subprocess.CompletedProcess(args, 0, json.dumps(report))
+
+    monkeypatch.setattr(adapter, "run_quick", invoke)
+    assert adapter.read_quota() == [{"name": "limit", "used": 0.25, "resets_at": None}]
+
+
+def test_codex_unreported_counters_are_unknown():
+    record = {"type": "turn.completed", "usage": {"output_tokens": 2}}
+    assert digest(Codex(), record)["usage"] == {"output_tokens": 2, "source": "reported"}
+
+
+def test_claude_cost_only_report_has_no_invented_tokens():
+    record = {"type": "result", "total_cost_usd": 0.01, "is_error": False, "subtype": "success"}
+    assert digest(ClaudeCode(), record)["usage"] == {"source": "reported", "cost_usd": 0.01}

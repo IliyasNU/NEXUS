@@ -82,14 +82,14 @@ newer for the dashboard.
 | Large repositories: 60,000 files, 440 MB of history | Verified, with simulated agents | [measurements](PROJECT_STATE.md#measured), [ADR 0004](docs/adr/0004-git-hub-and-disposable-workspaces.md) |
 | Hours of work with agents that fail and a daemon that is killed; a full disk | Verified, with simulated agents | [soak.py](tests/soak.py), [measurements](PROJECT_STATE.md#measured) |
 | Installation, update and background operation on Ubuntu 24.04 | Verified in CI, also with systemd | [ci.yml](.github/workflows/ci.yml) |
-| The same in WSL2: it outlives the last window, opens in the browser of Windows, starts with Windows, works on projects of drive C | Verified in CI on Windows Server 2025, build 26100 like Windows 11 24H2. Windows 11 itself has not been tried | [wsl.ps1](tests/wsl.ps1), [test_windows.py](tests/test_windows.py) |
+| The same in WSL2: it outlives the last window, opens in the browser of Windows, starts with Windows, works on projects of drive C | Windows Server 2025 in CI. [Windows 11](docs/evidence/2026-12-25-wsl.md) browser and drive C verified. Last-window and startup checks pending | [wsl.ps1](tests/wsl.ps1), [test_windows.py](tests/test_windows.py) |
 | SQLite, and PostgreSQL as an option | Verified: the whole suite runs on both | [ci.yml](.github/workflows/ci.yml) |
 | HTTP API | Verified | [test_api.py](tests/test_api.py) |
 | MCP server for agents that fetch their work | Verified; Claude Code as the client is contract-tested | [test_mcp.py](tests/test_mcp.py), [test_contracts.py](tests/test_contracts.py) |
 | Bundles for ChatGPT dots, Claude Duet or a person | The exchange of files is verified. No run with dots or Duet is recorded | [test_bundle.py](tests/test_bundle.py), [test_api.py](tests/test_api.py) |
 | Agent: Claude Code | Verified by hand on a subscription. The test needs `NEXUS_LIVE=1`, so CI skips it | [providers.md](docs/providers.md), [test_live.py](tests/test_live.py) |
-| Agent: OpenAI Codex | Contract-tested | [test_contracts.py](tests/test_contracts.py) |
-| Codex hits its limit and Claude Code finishes, and the other way round | Contract-tested | [test_contracts.py](tests/test_contracts.py) |
+| Agent: OpenAI Codex | [Verified with ChatGPT](docs/evidence/2026-12-25-wsl.md) | [test_contracts.py](tests/test_contracts.py) |
+| Codex and Claude Code hand work to each other | [Both directions verified with real subscriptions and simulated interruptions](docs/evidence/2026-12-25-wsl.md). Provider refusals contract-tested | [test_contracts.py](tests/test_contracts.py) |
 | Agent: Google Antigravity CLI | Experimental | [providers.md](docs/providers.md) |
 | Agent: Gemini CLI | Experimental, no longer works with personal Google plans | [providers.md](docs/providers.md) |
 | Agents `alpha` and `beta` in the demo | Simulated | [mock_cli.py](src/nexus/agents/mock_cli.py) |
