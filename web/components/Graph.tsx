@@ -21,7 +21,10 @@ const MARGIN = 20;
 const URGENT = ["blocked", "running", "verifying", "reviewing", "integrating", "ready", "pending", "draft"];
 
 type Direction = "LR" | "TB";
-type TaskNode = Node<{ task: Task; agent: string | null; direction: Direction; onSelect: (id: string) => void }, "task">;
+type TaskNode = Node<
+  { task: Task; agent: string | null; direction: Direction; onSelect: (id: string) => void; onFocus: (id: string) => void },
+  "task"
+>;
 
 /** Who works on a task now, or worked on it last. */
 function agentOf(objective: Objective, task: Task): string | null {
@@ -39,6 +42,12 @@ function arrange(tasks: Task[], direction: Direction) {
   return { graph, direction, width, height };
 }
 
+function clampAxis(room: number, size: number, focus: number, zoom: number) {
+  return size * zoom <= room - 2 * MARGIN + 1
+    ? (room - size * zoom) / 2
+    : Math.min(MARGIN, Math.max(room - MARGIN - size * zoom, room / 2 - focus * zoom));
+}
+
 /** From left to right, or from top to bottom if that leaves the text larger. What is too large for that stays
  * readable and can be moved with the mouse. */
 function layout(objective: Objective, available: number) {
@@ -54,11 +63,11 @@ function layout(objective: Objective, available: number) {
   const height = Math.min(TALLEST, Math.ceil(best.height * zoom) + 2 * MARGIN);
   const rank = (task: Task) => URGENT.indexOf(task.state) >>> 0; // what is finished comes last
   const first = graph.node(tasks.toSorted((a, b) => rank(a) - rank(b))[0]?.id ?? "") ?? { x: 0, y: 0 };
-  const start = (room: number, size: number, focus: number) =>
-    size * zoom <= room - 2 * MARGIN + 1
-      ? (room - size * zoom) / 2
-      : Math.min(MARGIN, Math.max(room - MARGIN - size * zoom, room / 2 - focus * zoom));
-  const view = { x: start(available, best.width, first.x), y: start(height, best.height, first.y), zoom };
+  const view = {
+    x: clampAxis(available, best.width, first.x, zoom),
+    y: clampAxis(height, best.height, first.y, zoom),
+    zoom,
+  };
   const done = new Set(tasks.filter((x) => x.state === "done").map((x) => x.id));
   const nodes: TaskNode[] = tasks.map((task) => {
     const { x, y } = graph.node(task.id);
@@ -66,7 +75,13 @@ function layout(objective: Objective, available: number) {
       id: task.id,
       type: "task",
       position: { x: x - WIDTH / 2, y: y - HEIGHT / 2 },
-      data: { task, agent: agentOf(objective, task), direction, onSelect: () => undefined },
+      data: {
+        task,
+        agent: agentOf(objective, task),
+        direction,
+        onSelect: () => undefined,
+        onFocus: () => undefined,
+      },
     };
   });
   const edges: Edge[] = tasks.flatMap((task) =>
@@ -82,10 +97,10 @@ function layout(objective: Objective, available: number) {
       };
     }),
   );
-  return { nodes, edges, height, view, whole };
+  return { nodes, edges, height, view, whole, boardWidth: best.width, boardHeight: best.height };
 }
 
-function TaskBox({ data: { task, agent, direction, onSelect }, selected }: NodeProps<TaskNode>) {
+function TaskBox({ data: { task, agent, direction, onSelect, onFocus }, selected }: NodeProps<TaskNode>) {
   const [start, end] = direction === "LR" ? [Position.Left, Position.Right] : [Position.Top, Position.Bottom];
   return (
     <button
@@ -93,6 +108,7 @@ function TaskBox({ data: { task, agent, direction, onSelect }, selected }: NodeP
       className={`${css.node} ${css[tone(task.state)] ?? ""} ${selected ? css.selected : ""}`}
       aria-pressed={selected}
       onClick={() => onSelect(task.id)}
+      onFocus={() => onFocus(task.id)}
     >
       <Handle type="target" position={start} isConnectable={false} />
       <span className={css.top}>
@@ -135,7 +151,11 @@ export function TaskGraph({ objective, selected, onSelect }: Props) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const { nodes, edges, height, view, whole } = useMemo(() => layout(objective, width || 800), [objective, width]);
+  const room = width || 800;
+  const { nodes, edges, height, view, whole, boardWidth, boardHeight } = useMemo(
+    () => layout(objective, room),
+    [objective, room],
+  );
   // Everything comes into view again when the plan or the size of the area changes, but not with every new state.
   const shape = [width, height, ...nodes.map((n) => [n.id, n.position.x, n.position.y])].join();
   const [seen, setSeen] = useState(shape);
@@ -144,11 +164,28 @@ export function TaskGraph({ objective, selected, onSelect }: Props) {
     setSeen(shape);
     setViewport(view);
   }
+  const onFocus = (id: string) => {
+    const node = nodes.find((n) => n.id === id);
+    if (!node) return;
+    setViewport((vp) => {
+      const { x, y, zoom } = vp;
+      const left = node.position.x * zoom + x;
+      const top = node.position.y * zoom + y;
+      const right = left + WIDTH * zoom;
+      const bottom = top + HEIGHT * zoom;
+      if (left >= MARGIN && right <= room - MARGIN && top >= MARGIN && bottom <= height - MARGIN) return vp;
+      return {
+        x: clampAxis(room, boardWidth, node.position.x + WIDTH / 2, zoom),
+        y: clampAxis(height, boardHeight, node.position.y + HEIGHT / 2, zoom),
+        zoom,
+      };
+    });
+  };
   return (
     <div className={css.graph} style={{ height }} ref={area}>
       {!whole && <p className={`hint ${css.partial}`}>{t.graph.partial}</p>}
       <ReactFlow
-        nodes={nodes.map((n) => ({ ...n, selected: n.id === selected, data: { ...n.data, onSelect } }))}
+        nodes={nodes.map((n) => ({ ...n, selected: n.id === selected, data: { ...n.data, onSelect, onFocus } }))}
         edges={edges}
         nodeTypes={nodeTypes}
         viewport={viewport}

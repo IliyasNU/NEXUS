@@ -13,11 +13,13 @@
 .approval {
   display: grid;
   gap: 8px;
+  min-width: 0;
   padding: 14px 16px;
   border: 1px solid var(--line-strong);
   border-left: 3px solid var(--warn);
   border-radius: 6px;
   background: var(--panel);
+  overflow-wrap: anywhere;
 }
 
 .approval header {
@@ -25,6 +27,7 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 2px 10px;
+  min-width: 0;
 }
 
 .approval h3 {
@@ -51,6 +54,7 @@
 .approvals {
   display: grid;
   gap: 10px;
+  min-width: 0;
 }
 
 /* -- an objective in a list -- */

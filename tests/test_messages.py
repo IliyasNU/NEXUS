@@ -119,3 +119,30 @@ def test_plan_problems_are_explained():
     with pytest.raises(NexusError) as caught:
         plan.validate({"title": "x", "tasks": [{"key": "a", "title": "A", "depends_on": ["b"]}]})
     assert "зависит от неизвестных задач: b" in messages.error(caught.value)
+
+
+def test_api_field_names_are_in_russian():
+    for field in (
+        "pool_id",
+        "adapter",
+        "billing",
+        "provider",
+        "summary",
+        "approve",
+        "comment",
+        "kind",
+        "agent_id",
+        "id",
+        "capabilities",
+        "config",
+        "enabled",
+        "complete",
+        "patch",
+        "archive_base64",
+        "plan_yaml",
+        "spec",
+        "instruction",
+        "status",
+        "create",
+    ):
+        assert messages.place(f"body.{field}") != field, field

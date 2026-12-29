@@ -335,6 +335,8 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
         """The brief and the files of a task that somebody outside of NEXUS works on."""
         with store.read() as tx:
             row = tx.get(db.runs, run_id)
+        if row["executor"] == "external" and row["state"] == "created":
+            raise Conflict("The task is still being prepared. Try again in a moment")
         if row["executor"] != "external" or row["state"] != "running":
             raise Conflict("Nobody outside of NEXUS works on this task now")
         headers = {"Content-Disposition": f'attachment; filename="nexus-{run_id}.zip"'}

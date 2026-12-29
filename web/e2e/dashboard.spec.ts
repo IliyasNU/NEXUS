@@ -521,11 +521,13 @@ test("the browser says when something waits and nobody looks", async ({ page, re
     page.evaluate(() => (globalThis as unknown as { shown: { title: string; options: { body: string } }[] }).shown.map((n) => [n.title, n.options.body]));
   await page.getByRole("button", { name: "Уведомления" }).click();
   await expect(page.getByRole("button", { name: "Уведомления" })).toHaveAttribute("aria-pressed", "true");
-  const { id } = (await call(request, "GET", "/state")).projects.find((p: { name: string }) => p.name === "shop-api");
+  const state = await call(request, "GET", "/state");
+  const { id } = state.projects.find((p: { name: string }) => p.name === "shop-api");
   const propose = (title: string) =>
     call(request, "POST", `/projects/${id}/objectives`, { spec: { title, autonomy: "manual", tasks: [{ key: "a", title }] } });
   await propose("Пока смотрят");
-  await expect(page.getByText("Пока смотрят").first()).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Цели в работе" }).getByRole("link", { name: "Пока смотрят" })).toBeVisible();
+  await expect(page).toHaveTitle(`(${state.approvals.length + 1}) Обзор · NEXUS`);
   await page.evaluate(() => (document.hasFocus = () => false));
   await propose("Пока не смотрят");
   await expect.poll(shown).toEqual([["Согласовать план", "Пока не смотрят"]]); // and nothing about what is on the screen
@@ -595,3 +597,110 @@ test("every page fits a narrow window", async ({ page }) => {
     expect(overflow, address).toBeLessThanOrEqual(0);
   }
 });
+
+test("tabbing through a large graph brings every focused task into view", async ({ page, request }) => {
+  const project = (await call(request, "GET", "/state")).projects.find((p: { name: string }) => p.name === "shop-api");
+  const tasks = Array.from({ length: 20 }, (_, i) => {
+    const n = i + 1;
+    const deps = n === 1 ? [] : n <= 6 ? ["t1"] : n <= 12 ? [`t${((n - 7) % 5) + 2}`] : n <= 17 ? [`t${((n - 13) % 6) + 7}`] : n === 18 ? ["t13", "t14"] : n === 19 ? ["t15", "t16", "t17"] : ["t18", "t19"];
+    return { key: `t${n}`, title: `Задача номер ${n}: компонент обработки данных`, depends_on: deps };
+  });
+  const created = await call(request, "POST", `/projects/${project.id}/objectives`, {
+    spec: { title: "План из 20 задач (фокус)", autonomy: "manual", tasks },
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${base()}/objective/?id=${created.id}`);
+    await expect(page.getByRole("heading", { level: 1, name: "План из 20 задач (фокус)" })).toBeVisible();
+    await expect(page.getByText("Здесь только часть плана")).toBeVisible();
+    const nodes = page.locator(".react-flow__node button");
+    await expect(nodes).toHaveCount(20);
+    await expect
+      .poll(() =>
+        nodes.evaluateAll(
+          (els) => els.length === 20 && els.every((el) => getComputedStyle(el).visibility === "visible"),
+        ),
+      )
+      .toBe(true);
+    await nodes.first().focus();
+    let visited = 0;
+    for (let i = 0; i < 20; i++) {
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const el = document.activeElement;
+            const rfEl = document.querySelector(".react-flow");
+            const rf = rfEl?.getBoundingClientRect();
+            if (!el || !rf || !rfEl || !el.closest(".react-flow__node")) return { ok: false, why: "not on node" };
+            const r = el.getBoundingClientRect();
+            const inside =
+              r.left >= rf.left - 1 && r.right <= rf.right + 1 && r.top >= rf.top - 1 && r.bottom <= rf.bottom + 1;
+            const scrolled = rfEl.scrollLeft !== 0 || rfEl.scrollTop !== 0;
+            return {
+              ok: inside && !scrolled,
+              why: `${(el.textContent ?? "").trim().slice(0, 24)} inside=${inside} scroll=${rfEl.scrollLeft},${rfEl.scrollTop}`,
+            };
+          }),
+        )
+        .toMatchObject({ ok: true });
+      visited++;
+      if (i < 19) await page.keyboard.press("Tab");
+    }
+    expect(visited).toBe(20);
+  } finally {
+    await call(request, "POST", `/objectives/${created.id}/cancel`, {});
+  }
+});
+
+test("long unbroken titles do not overflow approvals or objective pages", async ({ page, request }) => {
+  const state = await call(request, "GET", "/state");
+  const project = state.projects.find((p: { name: string }) => p.name === "shop-api");
+  const title = "Очень длинное название с длинным_непрерывным_идентификатором_который_не_должен_ломать_разметку_на_телефоне_и_планшете_и_десктопе_1234567890";
+  const created = await call(request, "POST", `/projects/${project.id}/objectives`, {
+    spec: {
+      title,
+      description: `Описание ${"а".repeat(120)}`,
+      autonomy: "manual",
+      tasks: [{ key: "very-long-key-01", title: "Длинное_название_".repeat(6) }],
+    },
+  });
+  try {
+    for (const [width, height] of [[390, 844], [1024, 768], [1440, 900]] as const) {
+      await page.setViewportSize({ width, height });
+      for (const route of [`/objective/?id=${created.id}`, "/approvals/"]) {
+        await page.goto(`${base()}${route}`);
+        await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        expect(overflow, `${width} ${route}`).toBeLessThanOrEqual(0);
+      }
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const createdObj = await call(request, "GET", `/objectives/${created.id}`);
+    const panels = [`/objective/?id=${created.id}&task=${createdObj.tasks[0].id}`];
+    const staged = state.objectives.find((o: { title: string }) => o.title.includes("Каталог товаров"));
+    if (staged) {
+      const stagedObj = await call(request, "GET", `/objectives/${staged.id}`);
+      const searchTask = stagedObj.tasks.find((t: { key: string }) => t.key === "search");
+      if (searchTask) panels.push(`/objective/?id=${staged.id}&task=${searchTask.id}`);
+    }
+    for (const route of panels) {
+      await page.goto(`${base()}${route}`);
+      await expect(page.locator("aside[data-task]")).toBeVisible();
+      const metrics = await page.evaluate(() => {
+        const aside = document.querySelector("aside[data-task]") as HTMLElement;
+        return {
+          pageOverflow: document.documentElement.scrollWidth - innerWidth,
+          asideOverflow: aside.scrollWidth - aside.clientWidth,
+          asideRightOverflow: aside.getBoundingClientRect().right - innerWidth,
+        };
+      });
+      expect(metrics.pageOverflow, `page ${route}`).toBeLessThanOrEqual(0);
+      expect(metrics.asideOverflow, `aside scroll ${route}`).toBeLessThanOrEqual(1);
+      expect(metrics.asideRightOverflow, `aside right ${route}`).toBeLessThanOrEqual(1);
+    }
+  } finally {
+    await call(request, "POST", `/objectives/${created.id}/cancel`, {});
+  }
+});
+

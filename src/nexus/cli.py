@@ -29,6 +29,7 @@ from .agents.registry import adapter_for
 from .db import Row, Tx
 from .engine.engine import daemon_running
 from .engine.states import OBJECTIVE_FINAL, TASK_FINAL
+from .git import linux_path
 from .messages import label
 from .plan import load_file, validate
 from .service import HUMAN, SUBSCRIPTIONS, Nexus, present
@@ -47,7 +48,7 @@ class Commands(typer.core.TyperGroup):
             if text and (context := getattr(error, "ctx", None)):
                 errors.print(f"[dim]Справка: {context.command_path} --help[/dim]")
             sys.exit(2)
-        except typer.Abort:  # Ctrl+C
+        except (typer.Abort, KeyboardInterrupt):  # Ctrl+C
             sys.exit(130)
         sys.exit(code if isinstance(code, int) else 0)
 
@@ -58,7 +59,7 @@ class Commands(typer.core.TyperGroup):
             raise
         except NexusError as error:
             text = messages.error(error)
-        except (OSError, UnicodeDecodeError, SQLAlchemyError) as error:
+        except (OSError, UnicodeError, SQLAlchemyError) as error:
             text = messages.system_error(error)
         errors.print(f"[red]Ошибка:[/red] {escape(text)}", soft_wrap=True)
         raise typer.Exit(1)
@@ -132,8 +133,14 @@ def resolve(tx: Tx, given: str) -> tuple[str, Row]:
 
 def project_by_name(tx: Tx, given: str) -> Row:
     p = db.projects.c
-    path = str(Path(given).expanduser().resolve())
-    found = tx.find(db.projects, (p.id == given) | (p.name == given) | (p.repo_path == path))
+    try:
+        path = str(linux_path(given).expanduser().resolve())
+    except (OSError, RuntimeError):
+        path = ""
+    match = (p.id == given) | (p.name == given)
+    if path:
+        match = match | (p.repo_path == path)
+    found = tx.find(db.projects, match)
     if not found:
         raise NotFound("There is no {what} with id {id}", what="project", id=given)
     return found[0]
@@ -464,7 +471,7 @@ def show_objective(o: dict[str, Any]) -> None:
 @app.command(rich_help_panel=WORK)
 def events(
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Показывать новые события по мере появления")] = False,
-    limit: Annotated[int, typer.Option(help="Сколько последних событий показать")] = 40,
+    limit: Annotated[int, typer.Option(help="Сколько последних событий показать", min=1, max=1000)] = 40,
 ) -> None:
     """История: что и когда произошло."""
     found = nexus()
@@ -685,7 +692,8 @@ def project_add(
     show_project(row)
     remind_uncommitted(found, row["id"])
     if row["settings"]["setup"] and not setup:
-        console.print(f"[dim]Подготовку NEXUS определил сам. Изменить: nexus project set {row['name']} --setup …[/dim]")
+        cmd = f"nexus project set {shlex.quote(row['name'])} --setup …"
+        console.print(f"[dim]Подготовку NEXUS определил сам. Изменить: {escape(cmd)}[/dim]")
 
 
 def show_project(row: Row) -> None:
@@ -816,8 +824,8 @@ def agent_add(
     model: Annotated[str | None, typer.Option(help="Модель")] = None,
     effort: Annotated[str | None, typer.Option(help="Глубина рассуждений, если агент её поддерживает")] = None,
     role: Annotated[list[str] | None, typer.Option(help="work, review, plan или навык. Можно несколько раз")] = None,
-    priority: Annotated[int, typer.Option(help="Больше значит раньше")] = 0,
-    parallel: Annotated[int, typer.Option(help="Сколько задач одновременно")] = 1,
+    priority: Annotated[int, typer.Option(help="Больше значит раньше", min=-1000, max=1000)] = 0,
+    parallel: Annotated[int, typer.Option(help="Сколько задач одновременно", min=1, max=32)] = 1,
 ) -> None:
     """Добавить агента."""
     found = nexus()
@@ -835,7 +843,7 @@ def agent_set(
     model: Annotated[str | None, typer.Option(help="Модель. Пусто: решает сама программа")] = None,
     effort: Annotated[str | None, typer.Option(help="Глубина рассуждений. Пусто: решает сама программа")] = None,
     role: Annotated[list[str] | None, typer.Option(help="work, review, plan или навык. Заменяет прежние")] = None,
-    priority: Annotated[int | None, typer.Option(help="Больше значит раньше")] = None,
+    priority: Annotated[int | None, typer.Option(help="Больше значит раньше", min=-1000, max=1000)] = None,
     parallel: Annotated[int | None, typer.Option(help="Сколько задач одновременно", min=1, max=32)] = None,
 ) -> None:
     """Изменить настройки агента. Без параметров показывает его."""
@@ -949,11 +957,13 @@ def handed_out(tx: Tx, given: str) -> Row:
     kind, row = resolve(tx, given)
     r = db.runs.c
     same = r.task_id == (row["id"] if kind == "tsk" else row.get("task_id"))
-    found = tx.find(db.runs, same, r.executor == "external", r.state == "running")
+    found = tx.find(db.runs, same, r.executor == "external", r.state != "finished")
     if not found:
         raise NexusError("Nobody outside of NEXUS works on this task now")
     if kind == "run" and row["id"] != found[0]["id"]:
         raise NexusError("{run} is over. The task goes on as {newer}", run=row["id"], newer=found[0]["id"])
+    if found[0]["state"] == "created":
+        raise NexusError("The task is still being prepared. Try again in a moment")
     return found[0]
 
 
