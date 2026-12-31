@@ -201,6 +201,10 @@ class Nexus:
                 raise Conflict("This project still has objectives that are not finished. Cancel them first")
             if tx.find(db.runs, r.project_id == project_id, r.state != "finished", limit=1):
                 raise Conflict("Agents of this project are still stopping. Try again in a moment")
+            m = db.chat_messages.c
+            if tx.find(db.chat_messages, m.project_id == project_id, m.state != "finished", limit=1):
+                raise Conflict("The agent is still answering. Wait for it or stop it")
+            talks = select(db.chats.c.id).where(db.chats.c.project_id == project_id)
             objectives = select(o.id).where(o.project_id == project_id)
             tasks, runs = (
                 select(t.id).where(t.objective_id.in_(objectives)),
@@ -209,7 +213,10 @@ class Nexus:
             files = [self.hub(project_id).path]
             files += [self.config.assets / x["id"] for x in tx.all(objectives)]
             files += [place / x["id"] for x in tx.all(runs) for place in (self.config.runs, self.config.workspaces)]
+            files += [self.config.runs / x["id"] for x in tx.find(db.chat_messages, m.project_id == project_id)]
             for table, condition in (
+                (db.chat_messages, m.chat_id.in_(talks)),
+                (db.chats, db.chats.c.project_id == project_id),
                 (db.run_events, db.run_events.c.run_id.in_(runs)),
                 (db.handoffs, db.handoffs.c.to_run_id.in_(runs)),
                 (db.checkpoints, db.checkpoints.c.run_id.in_(runs)),
@@ -340,9 +347,13 @@ class Nexus:
         require_human(principal)
         with self.store.write() as tx:
             present(tx, db.agents, agent_id)
-            r, t = db.runs.c, db.tasks.c
+            r, t, m = db.runs.c, db.tasks.c, db.chat_messages.c
             if tx.find(db.runs, r.agent_id == agent_id, r.state != "finished", limit=1):
                 raise Conflict("Agent {id} is working. Give its task to another agent or pause it first", id=agent_id)
+            if tx.find(db.chat_messages, m.agent_id == agent_id, m.state != "finished", limit=1):
+                raise Conflict("The agent is still answering. Wait for it or stop it")
+            for chat in tx.find(db.chats, db.chats.c.agent_id == agent_id):
+                tx.update(db.chats, chat["id"], agent_id=None)
             for task in tx.find(db.tasks, t.pinned_agent == agent_id, t.state.not_in(TASK_FINAL)):
                 tx.update(db.tasks, task["id"], pinned_agent=None)
                 tx.event("task.reassigned", actor=principal, **refs(tx, task=task), agent_id=None)

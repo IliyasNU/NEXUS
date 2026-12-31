@@ -1,0 +1,82 @@
+.text {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.text p {
+  white-space: pre-line;
+}
+
+.text h3 {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.text ul,
+.text ol {
+  display: grid;
+  gap: 4px;
+  padding-left: 22px;
+}
+
+.text ul {
+  list-style: disc;
+}
+
+.text ol {
+  list-style: decimal;
+}
+
+.text li > * + *,
+.text li > ul,
+.text li > ol {
+  margin-top: 4px;
+}
+
+.text :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+}
+
+.text blockquote {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--ink-2);
+}
+
+.text hr {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.code {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.code pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+  line-height: 18px;
+}
+
+.code button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: var(--panel);
+}
+
+.text table {
+  min-width: 0;
+}

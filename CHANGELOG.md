@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+**Conversations.** The dashboard has a new section, "Чат". Ask an agent about a project, or say what you want done. It
+reads the last commit and the state of the work, and changes nothing. For work it proposes an objective with tasks and
+checks, which starts with one click and is followed to its end on the same card. You choose who answers, also in the
+middle of a conversation. When the limit of one agent is reached, another one answers the same question and knows
+everything that was said. Objectives, approvals and everything else work as before.
+
+The database is upgraded at the first start. After that, NEXUS 1.0 refuses to open it.
+
 ## 1.0.0
 
 The first release. What each part has been checked with is listed in the

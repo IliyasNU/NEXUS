@@ -93,6 +93,7 @@ newer for the dashboard.
 | Agent: Google Antigravity CLI | Experimental | [providers.md](docs/providers.md) |
 | Agent: Gemini CLI | Experimental, no longer works with personal Google plans | [providers.md](docs/providers.md) |
 | Agents `alpha` and `beta` in the demo | Simulated | [mock_cli.py](src/nexus/agents/mock_cli.py) |
+| Conversations about a project, handed on at a limit, with proposals that become objectives | Verified with simulated agents. Claude Code and Codex contract-tested | [test_chat.py](tests/test_chat.py), [test_contracts.py](tests/test_contracts.py) |
 | Dashboard | Verified in Chromium, with simulated agents | [dashboard.spec.ts](web/e2e/dashboard.spec.ts) |
 | Checks in containers, remote collaborators | Planned | [ROADMAP.md](ROADMAP.md) |
 

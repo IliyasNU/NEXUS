@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import func, select
@@ -26,7 +27,7 @@ EACH, TOGETHER, ALONE = 50_000, 1_000_000, 5_000_000
 WORKING = ("running", "verifying", "reviewing", "integrating")
 SMALL_STEPS = (
     "task.state", "task.waiting", "run.created", "run.started", "run.stopping", "checkpoint.created",
-    "verification.finished",
+    "verification.finished", "chat.asked", "chat.stopping", "chat.answered",
 )  # fmt: skip
 STANDSTILL = ("busy", "quota", "needs_authorization", "unavailable", "author", "no_agent", "capacity", "engine_error")
 """Reasons of a task that waits for something outside of its objective."""
@@ -261,11 +262,11 @@ def objective(tx: Tx, objective_id: str) -> dict[str, Any]:
     }
 
 
-def usage(tx: Tx, *conditions: Any) -> list[dict[str, Any]]:
-    """What each agent used, as far as its CLI reported it."""
+def usage(tx: Tx, *conditions: Any, answers: Iterable[Row] = ()) -> list[dict[str, Any]]:
+    """What each agent used, as far as its CLI reported it. `answers` are those in conversations."""
     r = db.runs.c
     totals: dict[str, dict[str, Any]] = {}
-    for run in tx.find(db.runs, r.agent_id.is_not(None), *conditions, order=r.created_at):
+    for run in [*tx.find(db.runs, r.agent_id.is_not(None), *conditions, order=r.created_at), *answers]:
         entry = totals.setdefault(
             run["agent_id"],
             {"agent_id": run["agent_id"], "runs": 0, "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0,

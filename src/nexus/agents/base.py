@@ -68,7 +68,7 @@ class Capabilities:
 class Job:
     """What the engine asks an adapter to run."""
 
-    kind: str  # work | review | plan
+    kind: str  # work | review | plan | chat
     workspace: Path
     run_dir: Path
     prompt: str

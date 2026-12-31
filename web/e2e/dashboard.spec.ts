@@ -589,7 +589,7 @@ test("every page fits a narrow window", async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 800 });
   await page.getByRole("main").getByRole("link", { name: new RegExp(SHOP) }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: SHOP })).toBeVisible();
-  const pages = [page.url(), ...["/", "/approvals/", "/projects/", "/agents/", "/history/", "/new/"].map((p) => base() + p)];
+  const pages = [page.url(), ...["/", "/approvals/", "/projects/", "/agents/", "/history/", "/new/", "/chat/"].map((p) => base() + p)];
   for (const address of pages) {
     await page.goto(address);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
@@ -738,4 +738,73 @@ test("long unbroken titles do not overflow approvals or objective pages", async 
   } finally {
     await call(request, "POST", `/objectives/${created.id}/cancel`, {});
   }
+});
+
+test("a conversation, a proposal, and the work that comes out of it", async ({ page }) => {
+  const own = page.locator("[data-role=user]");
+  const answers = page.locator("[data-role=agent]");
+  const composer = page.getByRole("textbox", { name: "Сообщение" });
+  await nav(page, "Чат").click();
+  await page.getByRole("link", { name: /Где хранятся цены/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Где хранятся цены?" })).toBeVisible();
+  // The answer is formatted, but what looks like HTML stays text.
+  await expect(answers.getByRole("cell", { name: "cart.py" })).toBeVisible();
+  await expect(answers.locator("strong", { hasText: "копейках" })).toBeVisible();
+  await expect(answers.locator("ol > li > ul > li").first()).toHaveText("без скидок");
+  await expect(answers.locator("pre")).toContainText("    return sum(prices)");
+  await expect(answers).toContainText("<b>это</b>");
+  await expect(answers.getByRole("link", { name: "документация" })).toHaveAttribute("rel", "noopener noreferrer");
+
+  await expect(page.getByRole("button", { name: "Отправить" })).toBeDisabled();
+  await composer.fill("Нужна справка");
+  await composer.press("Shift+Enter");
+  await composer.pressSequentially("на одной странице");
+  await composer.press("Enter");
+  await expect(own.last()).toHaveText(/Нужна справка\nна одной странице/);
+  await expect(composer).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Остановить" })).toBeVisible();
+  const card = page.locator("[data-proposal]");
+  await expect(card.getByRole("heading", { name: "Страница помощи" })).toBeVisible();
+  await expect(answers.last()).not.toContainText("nexus-objective");
+  await card.getByText("Подробно").click();
+  await expect(card.getByText("test -s help.py")).toBeVisible();
+  await card.getByRole("button", { name: "Начать работу" }).click();
+  await expect(card).toHaveAttribute("data-proposal", "started");
+  await card.getByRole("link", { name: "Открыть цель" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Страница помощи" })).toBeVisible();
+  await page.getByRole("button", { name: "Отменить цель" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Отменить цель" }).click();
+  await expect(page.getByText("отменена", { exact: true }).first()).toBeVisible();
+});
+
+test("a new conversation: the limit ends, another agent goes on, and the user stops, renames and removes", async ({ page }) => {
+  const answers = page.locator("[data-role=agent]");
+  const composer = page.getByRole("textbox", { name: "Сообщение" });
+  await nav(page, "Чат").click();
+  await page.getByLabel("Проект").selectOption("todo-app");
+  await page.getByLabel("Кто отвечает").selectOption("tired");
+  await page.getByRole("button", { name: "Как устроен этот проект?" }).click();
+  await composer.press("Enter");
+  await expect(answers.first()).toContainText("Исчерпан лимит");
+  await expect(answers.first()).toContainText("Дальше отвечает");
+  await expect(answers).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Отправить" })).toBeVisible();
+  await expect(page.getByLabel("Кто отвечает").locator("option", { hasText: "tired" })).toContainText("лимит");
+
+  await page.getByLabel("Кто отвечает").selectOption("scribe");
+  await composer.fill("Ещё вопрос");
+  await composer.press("Enter");
+  await page.getByRole("button", { name: "Остановить" }).click();
+  await expect(answers.last()).toContainText("Отменено");
+  await page.getByRole("button", { name: "Спросить ещё раз" }).click();
+  await expect(answers.last()).toContainText("Добавим страницу помощи");
+
+  await page.getByRole("button", { name: "Переименовать" }).click();
+  await page.getByLabel("Название разговора").fill("Знакомство");
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Знакомство" })).toBeVisible();
+  await page.getByRole("button", { name: "Удалить" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Удалить" }).click();
+  await expect(page.getByRole("link", { name: "Новый разговор" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("link", { name: /Знакомство/ })).toHaveCount(0);
 });

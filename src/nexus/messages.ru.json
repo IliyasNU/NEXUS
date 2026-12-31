@@ -283,7 +283,12 @@
     "pool.removed": "Убран ресурс {pool_id}",
     "agent.removed": "Убран агент {agent_id}",
     "task.released": "Исполнителя выбирает NEXUS",
-    "handoff.again": "Ещё одна попытка: {to_agent}"
+    "handoff.again": "Ещё одна попытка: {to_agent}",
+    "chat.asked": "Чат: отвечает {agent_id}",
+    "chat.stopping": "Чат: останавливаем ответ",
+    "chat.answered": "Чат, {agent_id}: {outcome:outcome}",
+    "chat.accepted": "Предложение из чата стало целью",
+    "chat.removed": "Удалён разговор «{title}»"
   },
   "verified": {
     "true": "пройдена",
@@ -306,7 +311,9 @@
     "handoff": "передачи",
     "approval": "запроса",
     "memory": "записи",
-    "verification": "проверки"
+    "verification": "проверки",
+    "chat": "разговора",
+    "chat_message": "сообщения"
   },
   "error": {
     "There is no {what} with id {id}": "Нет {what:what} с номером {id}",
@@ -410,7 +417,14 @@
     "The task is still being prepared. Try again in a moment": "Задание ещё готовится. Попробуйте через пару секунд",
     "Port {port} is in use by something else or by another NEXUS. Write another one into {file}": "Порт {port} занят: там другая программа или другой NEXUS, например из nexus demo. Остановите её или запишите другой порт в {file}, например port = 8790",
     "{path} is not empty, so there can be no new repository": "{path}: каталог не пуст, а новый репозиторий NEXUS создаёт только на пустом месте. Если там ваш код, создайте репозиторий сами: git init, git add -A, git commit -m \"Начало\". Потом добавьте его как готовый",
-    "protected_dir needs the files next to the plan. Hand it in with nexus submit": "protected_dir: файлы проверок лежат рядом с планом, и браузер их не видит. Отправьте такой план командой nexus submit"
+    "protected_dir needs the files next to the plan. Hand it in with nexus submit": "protected_dir: файлы проверок лежат рядом с планом, и браузер их не видит. Отправьте такой план командой nexus submit",
+    "The last question has been answered": "На последний вопрос уже есть ответ",
+    "No agent can answer now. The page of the agents says why": "Сейчас некому ответить: агенты выключены, не вошли в аккаунт или исчерпали лимит. Подробности на странице «Агенты и ресурсы»",
+    "There is no proposal in this message": "В этом сообщении нет предложения",
+    "This proposal is an objective already": "Это предложение уже стало целью",
+    "An empty message cannot be sent": "Пустое сообщение отправить нельзя",
+    "The message is longer than {limit} characters": "Сообщение длиннее {limit} знаков. Большой текст лучше положить в файл проекта",
+    "The agent is still answering. Wait for it or stop it": "Агент ещё отвечает в чате. Дождитесь ответа или остановите его"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",

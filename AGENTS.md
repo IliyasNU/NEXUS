@@ -17,6 +17,7 @@ evidence (files, diff, check results, decisions), never from the lost conversati
 | `src/nexus/engine/runs.py` | Life of a single run: start, follow, checkpoint, stop, close |
 | `src/nexus/engine/handoff.py` | Builds and renders the handoff packet, places check files |
 | `src/nexus/engine/{states,selection,prompts,verify_worker}.py` | State machines, choice of agent, review and plan prompts, the independent check |
+| `src/nexus/chats.py`, `src/nexus/engine/chat.py` | Conversations: commands and brief, and the life of an answer. Apart from objectives (ADR 0010) |
 | `src/nexus/runner/` | Detached supervisor per process. It outlives the daemon |
 | `src/nexus/agents/` | One adapter per CLI. `base.py` is the contract, `mock_cli.py` a scripted agent |
 | `src/nexus/background.py`, `scripts/`, `hatch_build.py` | Start and stop without a terminal, installer, package with the dashboard |

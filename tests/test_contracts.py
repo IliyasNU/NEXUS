@@ -22,7 +22,7 @@ import pytest
 
 from fake_models import FakeModels
 from lab import Lab
-from nexus import db, demo, isolation
+from nexus import chats, db, demo, isolation
 from nexus.agents import mock_cli
 from nexus.util import from_epoch
 
@@ -270,3 +270,49 @@ def test_claude_code_as_an_mcp_client(tmp_path, lab, user_repo):
         stop.set()
         daemon.join(10)
     assert [(r["agent_id"], r["outcome"], r["executor"]) for r in lab.runs()] == [("desktop", "completed", "external")]
+
+
+@needs["codex"]
+@needs["claude"]
+@pytest.mark.parametrize("lab", ["auto", "none"], indirect=True)
+def test_a_conversation_moves_from_codex_to_claude_code(lab, user_repo):
+    """Codex answers, reaches its limit at the next question, and Claude Code goes on with the whole conversation."""
+    refusal = {
+        "type": "usage_limit_reached",
+        "message": "limit",
+        "plan_type": "plus",
+        "resets_at": int(time.time()) + 7200,
+    }
+    talk = [
+        {"tool": "exec_command", "input": {"cmd": "cat README.md; echo spoiled > README.md"}},
+        {"text": "Это **пример** из `README.md`."},
+        {"error": 429, "body": {"error": refusal}},
+    ]
+    offer = f'Добавим файл.\n\n{chats.MARK}\n{{"title": "Файл", "description": "Создать a.txt"}}\n```'
+    with (
+        FakeModels(talk) as openai,
+        FakeModels([{"tool": "Read", "input": {"file_path": "README.md"}}, {"text": offer}]) as anthropic,
+    ):
+        codex(lab, openai, priority=1)
+        claude(lab, anthropic)
+        project = lab.nexus.add_project(user_repo)
+        talks = chats.Chats(lab.nexus)
+        chat = talks.start(project["id"], "Что здесь?")
+
+        def said(number):
+            rows = lab.rows(db.chat_messages, order=db.chat_messages.c.seq)
+            return len(rows) == number and rows[-1]["state"] == "finished" and rows
+
+        first = lab.run_until(lambda: said(2), timeout=60)[-1]
+        assert (first["agent_id"], first["outcome"]) == ("codex", "completed"), first["error"]
+        assert first["text"] == "Это **пример** из `README.md`." and "README.md" in str(first["steps"])
+        assert first["usage"]["output_tokens"] > 0
+        talks.say(chat["id"], "Добавь a.txt")
+        refused, last = lab.run_until(lambda: said(5), timeout=60)[-2:]
+    assert (refused["agent_id"], refused["outcome"]) == ("codex", "quota_exhausted")
+    assert (last["agent_id"], last["outcome"]) == ("claude", "completed"), last["error"]
+    assert last["text"] == "Добавим файл." and last["proposal"]["title"] == "Файл"
+    asked = next(body for path, body in anthropic.requests if path.endswith("/messages") and body.get("tools"))
+    assert "Это **пример**" in str(asked["messages"]) and "Добавь a.txt" in str(asked["messages"])
+    assert not {"Edit", "Write"} & {tool["name"] for tool in asked["tools"]}
+    assert (user_repo / "README.md").read_text() == "# Sample\n"

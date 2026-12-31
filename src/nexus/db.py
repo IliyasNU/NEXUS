@@ -36,10 +36,11 @@ from sqlalchemy import (
 
 from .util import NexusError, NotFound, now
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 UPGRADES = {
     2: ["ALTER TABLE objectives ADD COLUMN note JSON"],
     3: [f"ALTER TABLE {table} ADD COLUMN removed BOOLEAN NOT NULL DEFAULT FALSE" for table in ("agents", "pools")],
+    4: [],  # conversations
 }
 """What turns a database of the version before into this one. New tables are created by themselves."""
 Row = dict[str, Any]
@@ -298,6 +299,50 @@ Index(
     unique=True,
     sqlite_where=approvals.c.state == "pending",
     postgresql_where=approvals.c.state == "pending",
+)
+
+chats = _table(
+    "chats",
+    _ref("project_id", "projects"),
+    Column("title", String, nullable=False),
+    Column("agent_id", String),  # whom the user has chosen. Without one, NEXUS chooses
+    Column("created_at", String, nullable=False),
+    Column("updated_at", String, nullable=False),
+)
+
+chat_messages = _table(
+    "chat_messages",
+    _ref("chat_id", "chats"),
+    Column("seq", Integer, nullable=False),
+    Column("role", String, nullable=False),  # user | agent
+    Column("text", Text, nullable=False),
+    Column("created_at", String, nullable=False),
+    # An answer is a process as well. These columns mean the same as in `runs`.
+    _ref("project_id", "projects", null=True),
+    _ref("agent_id", "agents", null=True),
+    _ref("pool_id", "pools", null=True),
+    Column("state", String, nullable=False),  # created | running | finished
+    Column("outcome", String),
+    Column("stop_intent", String),
+    Column("signals", JSON, nullable=False, default=dict),
+    Column("steps", JSON, nullable=False, default=list),  # what the agent did on the way to the answer
+    Column("usage", JSON, nullable=False, default=dict),
+    Column("error", Text),
+    Column("out_offset", Integer, nullable=False, default=0),
+    Column("err_offset", Integer, nullable=False, default=0),
+    Column("event_seq", Integer, nullable=False, default=0),
+    Column("started_at", String),
+    Column("finished_at", String),
+    Column("proposal", JSON),  # an objective the agent suggests
+    _ref("objective_id", "objectives", null=True),  # what became of it
+)
+Index("uq_chat_seq", chat_messages.c.chat_id, chat_messages.c.seq, unique=True)
+Index(
+    "uq_active_answer",
+    chat_messages.c.chat_id,
+    unique=True,
+    sqlite_where=chat_messages.c.state != "finished",
+    postgresql_where=chat_messages.c.state != "finished",
 )
 
 events = Table(

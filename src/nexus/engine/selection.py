@@ -182,6 +182,23 @@ def choose(tx: Tx, config: Config, task: Row, kind: str, unsuited: Collection[st
     return Decision(agents[ranked[0].agent_id] if ranked else None, candidates)
 
 
+def for_chat(tx: Tx, config: Config, wanted: str | None, tried: Collection[str] = ()) -> Row | None:
+    """Who answers in a conversation: the wanted agent if it can, otherwise the best one that can.
+
+    Never one that is paid by use. A question is typed quickly, and an amount is authorised for work.
+    """
+    pools = {p["id"]: p for p in tx.all(select(db.pools))}
+    able = [
+        a for a in tx.find(db.agents, db.agents.c.removed.is_(False), db.agents.c.enabled.is_(True))
+        if a["id"] not in tried and a["health"] != "unavailable" and adapter_for(a["adapter"]).capabilities.automated
+        and pools[a["pool_id"]]["billing"] != "api" and not pool_block(pools[a["pool_id"]], config.quota_soft_limit)
+    ]  # fmt: skip
+    ranked = sorted(
+        able, key=lambda a: (a["id"] != wanted, -a["priority"], utilisation(pools[a["pool_id"]]) or 0, a["id"])
+    )
+    return ranked[0] if ranked else None
+
+
 def overlaps(a: list[str], b: list[str]) -> bool:
     """Whether two declared path scopes may touch the same files. Undeclared scopes never block."""
 

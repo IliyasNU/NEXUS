@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, FolderGit2, History, LayoutDashboard, Moon, Plus, Stamp, Sun, TriangleAlert } from "lucide-react";
+import { Bot, FolderGit2, History, LayoutDashboard, MessageSquare, Moon, Plus, Stamp, Sun, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { type FormEvent, type ReactNode, Suspense, useEffect, useState } from "react";
@@ -15,6 +15,7 @@ import { ErrorNote, Field, Pending, StateIcon } from "./ui";
 
 const PAGES = [
   { href: "/", name: t.shell.overview, icon: LayoutDashboard },
+  { href: "/chat/", name: t.shell.chat, icon: MessageSquare },
   { href: "/approvals/", name: t.shell.approvals, icon: Stamp },
   { href: "/projects/", name: t.shell.projects, icon: FolderGit2 },
   { href: "/agents/", name: t.shell.agents, icon: Bot },

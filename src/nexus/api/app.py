@@ -23,7 +23,8 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .. import __version__, background, bundle, db, isolation, messages, queries
-from ..engine.engine import daemon_running
+from .. import chats as talks
+from ..engine.engine import PROCESSES, daemon_running
 from ..plan import parse_yaml
 from ..report import objective_report
 from ..service import Forbidden, Nexus
@@ -129,6 +130,21 @@ class Note(Body):
 class NoteChange(Body):
     text: str | None = None
     status: str | None = None
+
+
+class NewChat(Body):
+    project_id: str
+    text: str
+    agent_id: str | None = None
+
+
+class ChatChange(Body):
+    title: str | None = None
+    agent_id: str | None = None
+
+
+class Said(Body):
+    text: str
 
 
 class Submission(Body):
@@ -400,8 +416,20 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
 
     @api.get("/usage")
     def usage(days: int = Query(7, ge=1, le=366)) -> list[dict[str, Any]]:
+        since, m = in_seconds(-86400 * days), db.chat_messages.c
         with store.read() as tx:
-            return queries.usage(tx, db.runs.c.created_at > in_seconds(-86400 * days))
+            answers = tx.find(db.chat_messages, m.role == "agent", m.created_at > since, order=m.created_at)
+            return queries.usage(tx, db.runs.c.created_at > since, answers=answers)
+
+    @api.get("/chats")
+    def chats() -> list[dict[str, Any]]:
+        with store.read() as tx:
+            return talks.listed(tx)
+
+    @api.get("/chats/{chat_id}")
+    def chat(chat_id: str) -> dict[str, Any]:
+        with store.read() as tx:
+            return talks.shown(tx, chat_id)
 
     @api.get("/adapters")
     def adapters() -> list[dict[str, Any]]:
@@ -427,7 +455,7 @@ async def _changes(nexus: Nexus, request: Request, cursor: int | None, stopping:
         with nexus.store.read() as tx:
             e = db.events.c
             rows = tx.find(db.events, e.id > since, order=e.id, limit=500)
-            active = tx.find(db.runs, db.runs.c.state != "finished")
+            active = [row for table in PROCESSES for row in tx.find(table, table.c.state != "finished")]
         keys = ("id", "type", "project_id", "objective_id", "task_id", "run_id")
         return [{k: r[k] for k in keys} for r in rows], {r["id"]: r["event_seq"] for r in active}
 
@@ -461,6 +489,34 @@ async def _changes(nexus: Nexus, request: Request, cursor: int | None, stopping:
 def _commands(nexus: Nexus) -> APIRouter:
     api = APIRouter(prefix="/api", dependencies=[Depends(usable)])
     done = {"ok": True}
+    conversations = talks.Chats(nexus)
+
+    @api.post("/chats")
+    def start_chat(body: NewChat) -> dict[str, Any]:
+        return conversations.start(body.project_id, body.text, body.agent_id)
+
+    @api.patch("/chats/{chat_id}")
+    def change_chat(chat_id: str, body: ChatChange) -> dict[str, Any]:
+        return conversations.change(chat_id, body.title, body.agent_id)
+
+    @api.delete("/chats/{chat_id}")
+    def remove_chat(chat_id: str) -> dict[str, Any]:
+        conversations.remove(chat_id)
+        return done
+
+    @api.post("/chats/{chat_id}/messages")
+    def say(chat_id: str, body: Said) -> dict[str, Any]:
+        conversations.say(chat_id, body.text)
+        return done
+
+    @api.post("/chats/{chat_id}/{action}")
+    def act_on_chat(chat_id: str, action: Literal["stop", "again"]) -> dict[str, Any]:
+        (conversations.stop if action == "stop" else conversations.again)(chat_id)
+        return done
+
+    @api.post("/proposals/{message_id}")
+    def accept_proposal(message_id: str) -> dict[str, Any]:
+        return conversations.accept(message_id)
 
     @api.post("/projects")
     def add_project(body: NewProject) -> dict[str, Any]:

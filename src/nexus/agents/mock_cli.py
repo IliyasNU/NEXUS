@@ -13,6 +13,7 @@ Behaviour is a JSON argument:
   verdicts   review verdicts to give, in order of review round
   lie        report success without doing anything
   silent     never update the progress file
+  replies    what to answer in a conversation, by the number of the question
   ledger     file outside the workspace that records every work item done (for tests)
 """
 
@@ -294,6 +295,21 @@ def review(behaviour: dict[str, Any], context: Context) -> None:
     emit("final", json.dumps({"verdict": verdict, "summary": f"Simulated review: {verdict}", "findings": findings}))
 
 
+def chat(behaviour: dict[str, Any], context: Context) -> None:
+    asked = [m["text"] for m in context["messages"] if m["from"] == "user"]
+    replies = behaviour.get("replies") or ["Simulated answer. Messages so far: {count}. The last one: {last}"]
+    emit("message", "Looking at the project.")
+    emit("tool", "ls")
+    time.sleep(behaviour.get("think", 0))
+    if (behaviour.get("stop") or {}).get("after") == 0:
+        stop(behaviour)
+    answer = replies[min(len(asked), len(replies)) - 1]
+    answer = answer.replace("{count}", str(len(context["messages"]))).replace("{last}", asked[-1])
+    emit("message", answer)
+    emit("usage", input_tokens=300, output_tokens=40, source="simulated")
+    emit("final", answer)
+
+
 def main() -> None:
     behaviour = json.loads(sys.argv[1])
     context = json.loads(Path(".nexus/context.json").read_text())
@@ -303,6 +319,8 @@ def main() -> None:
         work(behaviour, context)
     elif behaviour["kind"] == "review":
         review(behaviour, context)
+    elif behaviour["kind"] == "chat":
+        chat(behaviour, context)
     else:
         emit("final", json.dumps(behaviour["plan"]))
 

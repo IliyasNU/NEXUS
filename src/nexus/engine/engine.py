@@ -40,12 +40,15 @@ from ..service import (
 )
 from ..util import NexusError, clip, in_seconds, new_id, now, read_json
 from . import handoff, prompts
+from .chat import Answers
 from .runs import FAILURES, Runs, checks_for
 from .selection import Decision, authors, choose, overlaps
 from .states import TASK_FINAL, move_objective, move_task, planning_answers, refs, request_approval
 
 log = logging.getLogger("nexus.engine")
 
+PROCESSES = (db.runs, db.chat_messages)
+"""What has a directory and a workspace under its own id."""
 MAX_REPAIRS = 2
 MAX_REVIEW_ROUNDS = 3
 MAX_WORKER_CRASHES = 3
@@ -69,6 +72,7 @@ class Engine:
         self.store = nexus.store
         self.config = nexus.config
         self.runs = Runs(nexus, self._finish)
+        self.answers = Answers(self.runs)
         self.wake = threading.Event()
         self._errors: dict[str, str] = {}
         self._started = False
@@ -130,7 +134,10 @@ class Engine:
         reap_children()
         with self.store.read() as tx:
             runs = tx.find(db.runs, db.runs.c.state != "finished", order=db.runs.c.created_at)
-        self._beside({run["id"]: (self.runs.advance, run) for run in runs})
+            answers = self.answers.open(tx)
+        self._beside(
+            {x["id"]: (self.answers.advance, x) for x in answers} | {x["id"]: (self.runs.advance, x) for x in runs}
+        )
         self._guard("pools", self._release_pools)
         with self.store.read() as tx:
             final = ("accepted", "cancelled")
@@ -190,7 +197,7 @@ class Engine:
     def _sweep(self) -> None:
         """Remove what nobody needs any more: remains of a power failure, old output and old workspaces."""
         with self.store.read() as tx:
-            known = {x["id"] for table in (db.projects, db.objectives, db.runs) for x in tx.all(select(table.c.id))}
+            known = {x["id"] for table in (db.projects, db.objectives, *PROCESSES) for x in tx.all(select(table.c.id))}
         for folder in (self.config.hubs, self.config.assets, self.config.runs):
             for path in folder.iterdir():
                 if path.stem not in known and _age(path) > ORPHAN_AGE:
@@ -203,12 +210,12 @@ class Engine:
         for path in self.config.runs.iterdir() if self.config.keep_logs_days else ():
             if _age(path) > self.config.keep_logs_days * 86400:
                 with self.store.read() as tx:
-                    run = tx.maybe(db.runs, path.name)
+                    run = _process(tx, path.name)
                 if run and run["state"] == "finished":
                     shutil.rmtree(path, ignore_errors=True)
         for path in self.config.workspaces.iterdir() if not self.config.keep_workspaces else ():
             with self.store.read() as tx:
-                run = tx.maybe(db.runs, path.name)
+                run = _process(tx, path.name)
                 if run and (run["state"] != "finished" or self._is_latest(tx, run)):
                     continue
             shutil.rmtree(path, ignore_errors=True)
@@ -216,8 +223,8 @@ class Engine:
     def _is_latest(self, tx: Tx, run: Row) -> bool:
         """Whether this is what an unfinished task looks like now. The user may want to see it. Copies of a large
         repository from every attempt before it would only fill the disk."""
-        r, task = db.runs.c, tx.maybe(db.tasks, run["task_id"])
-        if run["kind"] != "work" or not task or task["state"] in TASK_FINAL:
+        r, task = db.runs.c, tx.maybe(db.tasks, run.get("task_id"))
+        if run.get("kind") != "work" or not task or task["state"] in TASK_FINAL:
             return False
         return tx.find(db.runs, r.task_id == task["id"], r.kind == "work", order=r.seq.desc(), limit=1)[0] == run
 
@@ -778,6 +785,10 @@ def _age(path: Path) -> float:
         return time.time() - path.stat().st_mtime
     except FileNotFoundError:
         return 0.0
+
+
+def _process(tx: Tx, process_id: str) -> Row | None:
+    return next((row for table in PROCESSES if (row := tx.maybe(table, process_id))), None)
 
 
 def _failed(attempts: list[Row]) -> set[str]:

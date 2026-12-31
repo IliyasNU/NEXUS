@@ -130,6 +130,40 @@ export interface Approval {
   decided_at: string | null;
 }
 
+export interface Chat {
+  id: string;
+  project_id: string;
+  project_name: string;
+  title: string;
+  /** Whom the user has chosen. Without one, NEXUS chooses. */
+  agent_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "agent";
+  text: string;
+  agent_id: string | null;
+  state: "created" | "running" | "finished";
+  outcome: string | null;
+  error: string;
+  steps: { kind: "tool" | "message"; text: string }[];
+  /** An objective the agent suggests, and what became of it. */
+  proposal: Proposal | null;
+  objective_id: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface Proposal {
+  title: string;
+  description: string;
+  tasks: Pick<Task, "key" | "title" | "description" | "criteria" | "checks" | "depends_on">[] | null;
+}
+
 export interface State {
   projects: Project[];
   agents: Agent[];

@@ -95,7 +95,7 @@ def test_a_sign_in_of_its_own_for_nexus_hides_the_one_of_the_user(machine, monke
         f"cat {machine}/separate/login {machine}/.claude/login {machine}/.claude.json {machine}/.codex/auth.json"
     )
     for name, seen in (("claude-code", "login for nexus"), ("codex", "codex login")):
-        command = lab.engine.runs._sandbox(machine / "nexus" / "workspaces" / "run", adapter_for(name, {}))
+        command = lab.engine.runs.sandbox(machine / "nexus" / "workspaces" / "run", adapter_for(name, {}))
         out = run(machine, f"{everything} 2>/dev/null", command)
         assert out == seen, name
 
@@ -126,12 +126,12 @@ esac
     assert (agent["health"], agent["config"]["home"], agent["config"]["model"]) == ("ready", str(home), "big")
     adapter = adapter_for("claude-code", agent["config"])
     assert adapter.environment("subscription")["CLAUDE_CONFIG_DIR"] == str(home)
-    command = lab.engine.runs._sandbox(machine / "nexus" / "workspaces" / "run", adapter)
+    command = lab.engine.runs.sandbox(machine / "nexus" / "workspaces" / "run", adapter)
     seen = run(machine, f"cat {home}/login {machine}/.claude/login 2>&1; ls {machine}/nexus", command)
     assert "login for nexus" in seen and "claude login" not in seen and "token" not in seen
     run(machine, f"echo renewed > {home}/new && mv {home}/new {home}/login; echo x > {home}/settings.json", command)
     assert (home / "login").read_text() == "renewed\n"
-    others = lab.engine.runs._sandbox(machine / "nexus" / "workspaces" / "run", adapter_for("codex", {}))
+    others = lab.engine.runs.sandbox(machine / "nexus" / "workspaces" / "run", adapter_for("codex", {}))
     assert "No such file" in run(machine, f"cat {home}/login", others)
 
     assert "home" not in lab.nexus.sign_in_agent("claude", own=False)["config"]

@@ -154,7 +154,7 @@ class Runs:
             launch = adapter.launch(job)
         except NexusError as error:
             raise CannotLaunch(str(error)) from error
-        wrap = self._sandbox(workspace, adapter)
+        wrap = self.sandbox(workspace, adapter)
         spec = Spec(
             run_id=run["id"],
             argv=[*wrap, *launch.argv],
@@ -223,7 +223,7 @@ class Runs:
             "checks": checks,
             "env": environment,
             # The checks execute code written by agents, so they get the same sandbox.
-            "wrap": self._sandbox(tree),
+            "wrap": self.sandbox(tree),
             "result": str(directory.path / "result.json"),
         }
         write_json(directory.path / "job.json", job)
@@ -231,7 +231,7 @@ class Runs:
         argv = [sys.executable, "-I", verify_worker.__file__, str(directory.path / "job.json")]
         return Spec(run["id"], argv, str(directory.path), environment, timeout=total)
 
-    def _sandbox(self, workspace: Path, adapter: Adapter | None = None) -> list[str]:
+    def sandbox(self, workspace: Path, adapter: Adapter | None = None) -> list[str]:
         if not isolation.enabled(self.config.isolation):
             return []
         own, extra = (adapter.state_paths(), adapter.config.get("writable", [])) if adapter else ([], [])
@@ -296,7 +296,7 @@ class Runs:
                     for event in events:
                         fold(signals, event, at)
                         if event.kind == "quota":
-                            record_quota(tx, run["pool_id"], [_window(w) for w in event.data.get("windows", [])])
+                            record_quota(tx, run["pool_id"], [window_of(w) for w in event.data.get("windows", [])])
                         if event.kind != "quota" or event.text:
                             seq += 1
                             text, data = clip(event.text, 8000), _small(event.data)
@@ -470,9 +470,13 @@ class Runs:
         tx.event(
             "run.finished", **run_refs(run), kind=run["kind"], agent_id=run["agent_id"], outcome=outcome, error=error
         )
-        if not run["agent_id"]:
-            return True
-        pool = tx.get(db.pools, run["pool_id"])
+        if run["agent_id"]:
+            self.book(tx, run, outcome, error)
+        return True
+
+    def book(self, tx: Tx, run: Row, outcome: str, error: str) -> None:
+        """What the end of a run, or of an answer in a conversation, says about its agent and pool."""
+        usage, pool = run["signals"].get("usage") or {}, tx.get(db.pools, run["pool_id"])
         if pool["billing"] == "api":
             self._book_cost(tx, run, pool, usage.get("cost_usd"))
         if outcome == "quota_exhausted":
@@ -493,7 +497,6 @@ class Runs:
             stop_runs(tx, "billing", db.runs.c.pool_id == pool["id"])
         elif outcome == "completed" and pool["state"] != "available":
             tx.update(db.pools, pool["id"], state="available", reason=None, resets_at=None, reset_source=None)
-        return True
 
     def _book_cost(self, tx: Tx, run: Row, pool: Row, cost: float | None) -> None:
         if cost is not None:
@@ -537,7 +540,7 @@ def checks_for(tx: Tx, objective: Row, task: Row | None, purpose: str) -> list[d
     return list(combined.values())
 
 
-def _window(raw: dict[str, Any]) -> dict[str, Any]:
+def window_of(raw: dict[str, Any]) -> dict[str, Any]:
     resets = raw.get("resets_at")
     return {**raw, "resets_at": from_epoch(resets) if isinstance(resets, int | float) else resets}
 

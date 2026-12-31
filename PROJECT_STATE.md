@@ -1,6 +1,6 @@
 # Project state
 
-As of 2026-12-29. The state of every single feature is in the
+As of 2026-12-31. The state of every single feature is in the
 [README](README.md#what-works-and-how-we-know), together with what *verified*, *contract-tested*,
 *experimental*, *simulated* and *planned* mean. This page says how far the milestones of the
 [ROADMAP](ROADMAP.md) are and, above all, what nobody has checked yet.
@@ -42,6 +42,7 @@ done. Now only the last one does.
 - **Larger work with real agents.** Two real agents have finished the sample project, not a week of somebody's work.
 - **Windows 11 without a window.** The dashboard and a project on drive C [were seen](docs/evidence/2026-12-25-wsl.md) on
   Windows 11. That NEXUS stays when every window is closed, and starts with Windows, is shown on Windows Server 2025 only.
+- **Conversations with real subscriptions.** The real programs have been driven with a scripted server only.
 - **Antigravity.** The adapter follows the vendor's documentation and has never met the program.
 - **ChatGPT dots and Claude Duet.** The exchange of files is tested, a real round trip is not.
 - **Hours with real agents.** The longest real run took minutes. That the time of day jumps when a laptop

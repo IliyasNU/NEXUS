@@ -16,7 +16,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).parents[2] / "tests"))
 
 from lab import Lab
-from nexus import db
+from nexus import chats, db
 from nexus.daemon import serve
 from nexus.demo import scenario
 from nexus.util import in_seconds, now
@@ -62,6 +62,31 @@ PLAN = {
     ]
 }
 
+ANSWER = """Цены хранит `schema.py`, в **копейках**, целым числом.
+
+1. Каталог читает их как есть.
+2. Корзина складывает:
+   - без скидок
+   - со скидкой
+
+| Модуль | Что делает |
+|---|---|
+| `catalog.py` | список |
+| `cart.py` | сумма |
+
+```python
+def total(prices):
+    return sum(prices)
+```
+
+Подробнее: [документация](https://example.com/prices), а <b>это</b> просто текст."""
+HELP = {"title": "Страница помощи", "description": "Коротко о командах.", "tasks": [task("help", "Модуль справки")]}
+OFFER = f"""Добавим страницу помощи одним файлом.
+
+{chats.MARK}
+{json.dumps(HELP)}
+```"""
+
 
 def main(root: Path, port: int) -> None:
     lab = Lab(root / "home", f"sqlite:///{root / 'stage.db'}")
@@ -97,6 +122,12 @@ def main(root: Path, port: int) -> None:
     lab.run_until(lambda: any(r["state"] == "running" for r in lab.runs() if r["agent_id"] == "delta"))
     nexus.remember(shop["id"], "decision", "Цены храним в копейках, целым числом.")
     nexus.remember(shop["id"], "constraint", "Без внешних библиотек: сервис ставят на машину без интернета.")
+
+    lab.agent("scribe", capabilities=["docs"], think=1.5, replies=[ANSWER, OFFER])
+    lab.agent("tired", capabilities=["docs"], stop={"after": 0, "how": "quota"}, resets_in=5400)
+    talks = chats.Chats(nexus)
+    talks.start(shop["id"], "Где хранятся цены?", "scribe")
+    lab.run_until(lambda: all(m["state"] == "finished" for m in lab.rows(db.chat_messages)))
 
     # Limits as a provider would report them. The numbers and the names are made up for this stage.
     windows = [

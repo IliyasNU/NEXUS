@@ -13,3 +13,4 @@ Each record states the decision, why, what it costs, and what would make us revi
 | [0007](0007-spending-is-off-by-default.md) | Paid usage is off by default and enforced in three places |
 | [0008](0008-static-dashboard-no-containerised-orchestrator.md) | Static dashboard served by the API; the orchestrator is not containerised |
 | [0009](0009-one-package-one-installer.md) | One package with everything in it, one installer, and a way to outlive a WSL window |
+| [0010](0010-conversations-beside-objectives.md) | Conversations stand beside objectives, and the whole text goes along |
