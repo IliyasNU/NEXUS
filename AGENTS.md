@@ -25,6 +25,7 @@ evidence (files, diff, check results, decisions), never from the lost conversati
 | `src/nexus/queries.py`, `api/`, `mcp_server.py`, `cli.py`, `daemon.py` | Read models and everything that faces a user or a client |
 | `src/nexus/messages.ru.json` | Every state, event, reason and error in Russian. The dashboard reads the same file |
 | `web/` | Dashboard, a static Next.js export. Its own texts are in `strings/ru.ts`, everything else comes from the API |
+| `docs/nexus-2/` | The next version, a chat for Windows: requirements, rules for the agents that build it, contract between its parts |
 | `tests/lab.py`, `tests/fake_models.py` | A whole NEXUS in a temporary directory; a scripted model server for real CLIs |
 
 ## Commands
