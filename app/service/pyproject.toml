@@ -1,0 +1,44 @@
+[project]
+name = "nexus2"
+description = "The service of NEXUS 2: one chat with Claude Code and Codex on Windows"
+dynamic = ["version"]
+requires-python = "==3.12.*"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.34",
+  "pywin32>=308; sys_platform == 'win32'",
+]
+
+[project.scripts]
+nexus2-service = "nexus2.core.main:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-timeout>=2.3", "httpx>=0.28", "ruff>=0.9", "mypy>=1.14", "types-pywin32"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "nexus2/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nexus2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests/core"]
+timeout = 90
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # Russian texts for the user
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["nexus2.core"]
