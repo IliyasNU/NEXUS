@@ -1,6 +1,6 @@
 # NEXUS 2: contract between the parts
 
-Version 1. Three agents build against this text at the same time. Only the owner of the core changes it, after the user
+Version 2. Three agents build against this text at the same time. Only the owner of the core changes it, after the user
 has agreed. Unknown fields and unknown event types are ignored, never an error.
 
 ```
@@ -67,12 +67,17 @@ The journal is append-only, and the window is built from it alone. Every event i
 | `file.changed` | `path, added, deleted` |
 | `permission.asked` | `permission_id, agent, action, target, reason, risk` (`delete`, `outside`, `network`, `install`, `money`, `unknown`) |
 | `permission.answered` | `permission_id, answer, by` (`user` or `rule`) |
-| `limits.changed` | `agent, windows: [{name, used, resets_at}]`. What is unknown is `null`, never 0 |
+| `limits.changed` | `agent, windows: [{group_id, group, window, used, resets_at}]`, see below |
 | `limit.reached` | `agent, resets_at?` |
 | `turn.finished` | `outcome` (`completed`, `stopped`, `failed`, `limit`, `interrupted`), `summary, files, checks: [{command, ok}], unverified: [], tokens?: {agent, nexus}` |
 | `agent.switched` | `from, to, card, not_transferred: []` |
 | `undo.done` | `turn_id, files, skipped` |
 | `notice` | `level` (`info`, `warning`, `error`), `text` |
+
+**Limits.** A window is identified by `group_id` and `window` together, so that equal names of different groups of models
+never merge. `group_id` comes from the program, or is `default` if it knows only one group. `group` is a name for people.
+`window` is `five_hour`, `seven_day` or the name the program uses. `used` is the spent share from 0 to 1, whatever the
+program reports (remaining shares and percentages are converted by the adapter). What is unknown is `null`, never 0.
 
 ## Handoff card
 
@@ -89,7 +94,7 @@ class Session(Protocol):
     async def send(self, text: str, mode: Literal["now", "queue"]) -> Literal["steered", "next_turn", "after_stop"]: ...
     async def stop(self) -> None: ...            # returns when no process of the turn is left
     async def answer(self, permission_id: str, allow: bool, note: str = "") -> None: ...
-    def events(self, after: int = 0) -> AsyncIterator[AdapterEvent]: ...   # the types above, without seq and chat_id
+    def events(self, after: int = 0) -> AsyncIterator[AdapterEvent]: ...   # `{n, at, type, data}`, only those with n > after
     async def close(self) -> None: ...
 
 async def open(agent: str, cwd: Path, run_dir: Path, *, resume: str | None = None, model: str | None = None) -> Session: ...
@@ -98,8 +103,19 @@ async def probe(agent: str) -> Probe: ...                   # installed, version
 async def limits(agent: str) -> list[Window] | None: ...    # from the official program only
 ```
 
-- `events` can be read again from any position: the host keeps them in `run_dir`.
-- An adapter reports a request for permission and waits. It never decides. The core applies the rules and asks the user.
+- `n` is the counter of the host: it starts at 1 in every `run_dir`, grows by one and is stored with the event before
+  anybody sees it. It is not the `seq` of the journal. The core stores the last `n` of a run in the same transaction as
+  the journal entries made from it, and after a restart goes on with `events(after=n)`. So nothing is lost or doubled.
+- An adapter reports a request for permission and waits. It never decides. It fills in `risk` and `target`, using
+  `nexus2.host.paths`, which compares final paths. The core applies the rules and asks the user.
+- **What is asked.** Deleting, leaving the project, sending something out, installing, money, and every command whose
+  effect is not clear: these wait until the user has answered. Reading, editing inside the project by the tools for files,
+  and commands on a short list that only read or that the user has allowed for this project: these do not ask. On an
+  ordinary task that makes two questions at most. This is no complete protection, and no text says that it is.
+- **A message in the middle of the work.** `Probe.steer` says what the program can do: `native` (takes it at the next
+  step), `after_turn` (only when it has finished) or `none`. `send(mode="now")` never falls back in silence. Without
+  `native` it raises `CannotSteer`, the message stays with the user, and the window offers two buttons: put it in the
+  queue, or stop and go on with it. What is the default is decided after the probe.
 - Queued messages belong to the core. It sends the next one when a turn has finished.
 
 `app/fake/` has programs that behave like `claude` and `codex` from a script: answer, take a message in between, ask for
