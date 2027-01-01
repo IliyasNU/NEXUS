@@ -54,3 +54,28 @@ No contract changes requested at this checkpoint. Wait for explicit approval bef
 CLI. Proposed budget per agent is three short turns plus one correction, no retries. Allow for an extra
 turn if the correction is deferred. See app/fake/README.md for the procedure. Record sanitized live results,
 recommend steering behavior and push only agent/n2-agents after the probe. Wait before step 2.
+
+## 2027-01-01 | Step 1, script for independent review
+
+Pushed the accepted offline checkpoint 6363d0c unchanged before updating the plan.
+The user requires an independent script review and then explicit approval. Neither official CLI was run.
+Review live_probe.py and probe_guard.py under app/service/tests/agents. See app/fake/README.md for the procedure.
+The supervisor here protects one experiment only. The persistent service host is still pending.
+
+| Check | Offline result | Live evidence |
+| --- | --- | --- |
+| Closed HTTP, HTTPS and all-protocol proxy | Both fixtures saw the reserved loopback address. Connection refused | Not applicable |
+| Four messages including steering and restart, 300 seconds per agent | Fifth message rejected. Clock boundary tested. Short watchdog killed a hanging worker and child | Pending |
+| Subscription and model selection | Simulated login, low effort and overage checks passed. Billing variables excluded | Pending |
+| Sandbox | Explicit MXC only. Stop for user review on failure, no installation or system changes | Pending |
+| Timing | Separate send, acknowledgement, command end, answer and turn boundary. Missing acknowledgement remains unknown | Pending |
+| Refusal and resume | Only the exact timer is eligible for approval. Unexpected file creation detected in a temporary test | Pending |
+| Stop | Job membership verified before worker release. No survivors in the watchdog test | Pending |
+| Reporting | Sanitized numeric usage and separate model-group windows. Interrupted usage may be incomplete | Pending |
+
+All 19 offline tests passed on Python 3.12.3 with warnings treated as errors. Repeated the standalone fixture probe.
+An early watchdog test counted an extra console host. Detached the supervisor worker from the console and verified
+the original process count assertion. No real accounts or quota used for these tests.
+
+Next: wait for review and explicit approval. Stop on the first unexpected outcome, do not retry. Record actual
+models, usage, timing and process counts only after the live experiment, in a sanitized table.

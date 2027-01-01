@@ -117,6 +117,11 @@ class Script:
 
         step = next(self.steps, "echo")
         match step:
+            case "proxy":
+                url = os.environ["HTTPS_PROXY"]
+                if url != os.environ["HTTP_PROXY"] or url != os.environ["ALL_PROXY"] or os.getenv("NO_PROXY"):
+                    raise SystemExit(7)
+                self.finish(url)
             case "echo":
                 self.finish(text)
             case "remember":

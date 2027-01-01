@@ -1,11 +1,13 @@
 """Windows subprocess tests for the offline probe. No installed agent is used."""
 
 import os
+import socket
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 APP = Path(__file__).resolve().parents[3]
@@ -19,9 +21,22 @@ finally:
 
 class ProbeTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(probe.offline())
         folder = TemporaryDirectory(prefix="NEXUS2 тест ")
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+
+    def test_closed_proxy_reaches_child_and_rejects_connections(self):
+        for agent in probe.PROGRAMS:
+            with probe.launch(self.root, agent, ["proxy"]) as cli:
+                cli.user("check")
+                status, url = cli.finish()
+                self.assertEqual(status, "completed")
+                self.assertEqual(url, os.environ["HTTPS_PROXY"])
+                endpoint = urlsplit(url)
+                self.assertEqual(endpoint.hostname, "127.0.0.1")
+                with self.assertRaises(ConnectionRefusedError):
+                    socket.create_connection((endpoint.hostname, endpoint.port), timeout=4)
 
     def test_full_experiments(self):
         for agent, scenario, method in [

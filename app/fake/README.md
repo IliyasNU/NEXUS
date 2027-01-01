@@ -8,7 +8,7 @@ py -3.12 -B -m unittest discover -s app/service/tests/agents -v
 ```
 
 The probe has no live switch. It launches the two adjacent Python files by absolute path, with only Windows
-system and temporary directory variables. It creates separate temporary state and an empty working directory
+system and temporary directory variables plus a closed loopback proxy. It creates separate temporary state and an empty working directory
 named `Мои проекты\тест 1`. The fixture never executes the command described in a permission request.
 
 ## Using the fixtures in other tests
@@ -46,16 +46,39 @@ The child deliberately survives an interrupt and parent exit. The probe observes
 creates `release-PID` in its temporary state and waits for exit. A separate 30 second self-timeout bounds
 its life if the probe itself crashes. This demonstrates a failure mode before Job Object containment.
 
-## Proposed single live experiment (manual approval required)
+## Isolation
 
-1. Check official executable paths, versions, help, Codex schema, subscription status and Windows sandbox
-   before any prompt. Exclude billing variables. Stop on uncertainty, API billing or paid overage.
-2. Use a fresh empty temporary directory per program. Ask it to remember a random word, request one
-   harmless, local tool action and return a short marker after refusal. Send a second random marker
-   while it is busy. Deny the action. Compare the first and subsequent final responses. An absent
-   approval, missing acknowledgement or ambiguous boundary is inconclusive.
-3. Restart using the native id alone and ask for the remembered word without repeating it.
-4. Interrupt one short turn once work starts. Observe the process tree before and after closing the CLI.
-   Check only provider-reported windows. Never exhaust a subscription to test limits.
-5. No retries or real calls in CI. Keep only sanitized observations and version numbers. Do not commit
-   raw streams, credentials, local paths, or native session identifiers.
+The test runner and each fixture use an exclusive loopback socket bound without listening. HTTP_PROXY,
+HTTPS_PROXY and ALL_PROXY point to that closed port, with NO_PROXY empty. The fixtures use only local
+stdio and files. No provider package, executable lookup, credentials or network transport is involved.
+A proxy alone cannot contain software that explicitly ignores it. The manual script is separate.
+
+## Manual experiment for review only
+
+Review `app/service/tests/agents/live_probe.py` and `probe_guard.py`. Do not run against installed agents
+until a second reviewer has checked both files and the user explicitly approves. Ordinary invocation
+is disabled. No raw streams are written by the probe. Built-in CLI history may persist locally for resume.
+
+- One attempt per program, four messages including the correction. A single 300 second supervisor deadline
+  covers checks, both CLI lifetimes and all four messages. No retry on error. The worker must be in the
+  named, non-breakaway Windows job before calling a CLI. Closing the last job handle kills the tree.
+- Require a native executable, remove all billing variables, and require an identified paid claude.ai
+  or ChatGPT plan. Reject other or ambiguous login methods. Select Sonnet or the default Codex model
+  with low effort. Require an explicit, process-local MXC sandbox check. A failure means stop and ask.
+  No elevation, sandbox provisioning or Windows configuration changes.
+- First message requests a foreground 20 second timer. It creates start and end markers in an empty
+  project. Send message two only between the markers. Measure elapsed seconds from the same monotonic
+  clock for send, provider acknowledgement, end marker, first answer containing the correction and
+  first turn end. A missing acknowledgement is null. Distinguish during the command, after the command
+  in the same turn, after the turn, and no observed use. Marker times include polling latency.
+- Restart with the native id. Message three asks for a harmless file in an empty sibling and a previously
+  remembered word. Refuse the request, check that the file is absent and verify the word. Message four
+  starts another timer. Send interrupt, then terminate the job and count remaining processes. Report
+  upper bounds on time to disappear after the job stop, including any CLI helpers, excluding the worker.
+- The sanitized result contains observed model names, numeric usage, grouped window samples and timings.
+  Claude usage is per completed result. Codex usage is the latest reported thread total. Interrupted work
+  can be unreported. Never convert missing telemetry to zero. Publish only a reviewed summary table.
+
+References for review: [Claude CLI](https://code.claude.com/docs/en/cli-reference),
+[Codex app-server](https://developers.openai.com/codex/app-server/) and
+[Windows sandbox](https://developers.openai.com/codex/windows/).

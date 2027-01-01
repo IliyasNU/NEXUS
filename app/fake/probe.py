@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -27,6 +28,27 @@ SAMPLES = {
         "beta": {"limitName": "Beta", "primary": {"usedPercent": 87, "windowDurationMins": 300}},
     }},
 }
+
+
+@contextmanager
+def offline():
+    # Keep the loopback port reserved, but never listen or accept a connection.
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        blocked = dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"), url)
+        blocked["NO_PROXY"] = ""
+        old = {key: os.getenv(key) for key in blocked}
+        try:
+            os.environ.update(blocked)
+            yield blocked
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 def environment():
@@ -169,8 +191,10 @@ def launch(root, agent, steps, *, steer="none", resume=None, limits=None):
         cmd += ["--resume", resume] if resume else ["--session-id", str(uuid4())]
     else:
         cmd.append("app-server")
-    with subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          env=environment(), creationflags=subprocess.CREATE_NO_WINDOW) as process:
+    with offline() as proxy, subprocess.Popen(
+        cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env=environment() | proxy, creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as process:
         client = Client(agent, process)
         try:
             client.connect(resume)
