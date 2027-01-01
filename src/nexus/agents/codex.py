@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ..util import NexusError, clip, from_epoch, write_json
-from .base import Adapter, Capabilities, Event, Job, Launch, Probe, classify, json_line
+from .base import Adapter, Capabilities, Event, Job, Launch, Probe, classify, extract_reset_at, json_line
 
 SUBSCRIPTION = "Logged in using ChatGPT"
 
@@ -89,10 +89,12 @@ class Codex(Adapter):
                 events = [Event("usage", data={**usage, "source": "reported"})] if usage else []
                 return [*events, Event("final")]  # the text is the last message
             case "turn.failed":
-                message = str((raw.get("error") or {}).get("message") or "the turn failed")
+                raw_err = raw.get("error")
+                err: dict[str, Any] = raw_err if isinstance(raw_err, dict) else {}
+                message = str(err.get("message") or "the turn failed")
                 problem = classify(message)
                 if problem.kind == "limit":
-                    problem.data["resets_at"] = _reset_time(message)
+                    problem.data["resets_at"] = _reset_time(message) or extract_reset_at(err, message)
                 return [problem, Event("final", message, {"ok": False})]
             case "error":
                 # Also used for "Reconnecting...", which is not the end: `turn.failed` is.

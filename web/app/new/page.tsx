@@ -3,7 +3,7 @@
 import { Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { objectiveUrl } from "@/components/blocks";
 import { useOverview } from "@/components/Shell";
 import { TaskEditor } from "@/components/TaskEditor";
@@ -14,6 +14,7 @@ import { upper } from "@/lib/format";
 import { codes, label } from "@/lib/text";
 import { PLAN_EXAMPLE, t } from "@/strings/ru";
 import css from "../pages.module.css";
+import Drafts, { dropDraft, example } from "./Drafts";
 
 type Mode = "agent" | "tasks" | "yaml";
 
@@ -23,12 +24,35 @@ export default function NewObjective() {
   const router = useRouter();
   const { run, busy, error } = useAction();
   const [project, setProject] = useState(asked ?? state?.projects[0]?.id ?? "");
-  const [mode, setMode] = useState<Mode>("agent");
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
+  const [draftId, setDraftId] = useState("");
+  const preset = useSearchParams().get("example") === "hello" ? example(project) : null;
+  const [mode, setMode] = useState<Mode>(preset?.mode ?? "agent");
+  const [title, setTitle] = useState(preset?.title ?? "");
+  const [description, setDescription] = useState(preset?.description ?? "");
+  const fromOrbit = useSearchParams().get("from") === "orbit";
+  const [received, setReceived] = useState(false);
+  useEffect(() => {
+    if (!fromOrbit || !window.opener) return;
+    const source = window.opener;
+    const origin = "http://localhost:8000";
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== origin || event.source !== source || event.data?.type !== "orbit:draft") return;
+      const text = event.data.text;
+      if (typeof text !== "string" || !text.trim() || text.length > 4000) return;
+      const first = text.trim().split("\n")[0]!.slice(0, 200);
+      setTitle((value) => value || first);
+      setDescription((value) => value || (first === text ? "" : text));
+      setReceived(true);
+      source.postMessage({ type: "nexus:received" }, origin);
+      window.removeEventListener("message", receive);
+    };
+    window.addEventListener("message", receive);
+    source.postMessage({ type: "nexus:ready" }, origin);
+    return () => window.removeEventListener("message", receive);
+  }, [fromOrbit]);
   const [autonomy, setAutonomy] = useState("supervised");
-  const [checks, setChecks] = useState("");
-  const [tasks, setTasks] = useState<TaskDraft[]>([newTask(1)]);
+  const [checks, setChecks] = useState(preset?.checks ?? "");
+  const [tasks, setTasks] = useState<TaskDraft[]>(preset?.tasks ?? [newTask(1)]);
   const [yaml, setYaml] = useState("");
   const { data: hidden } = useApi<{ files: number }>(project && `/api/projects/${project}/uncommitted`);
 
@@ -44,6 +68,7 @@ export default function NewObjective() {
       };
       const body = mode === "yaml" ? { plan_yaml: yaml } : { spec };
       const created = await send<{ id: string }>(`/api/projects/${project}/objectives`, body);
+      if (draftId) dropDraft(draftId);
       router.push(objectiveUrl(created.id));
     });
   };
@@ -64,8 +89,9 @@ export default function NewObjective() {
         <h1>{t.create.title}</h1>
       </header>
       <form className={css.form} onSubmit={submit}>
+        {received && <p role="status">{t.orbit.draft}</p>}
         <Field name={t.create.project} hint={hidden?.files ? t.create.uncommitted(hidden.files) : undefined}>
-          <select className="input" value={project} onChange={(e) => setProject(e.target.value)}>
+          <select className="input" value={project} onChange={(e) => { setProject(e.target.value); setDraftId(""); }}>
             {state.projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -73,6 +99,20 @@ export default function NewObjective() {
             ))}
           </select>
         </Field>
+        <Drafts key={project} id={draftId} busy={busy} saved={setDraftId}
+          value={{ project, mode, title, description, tasks, checks, autonomy, yaml }}
+          restore={(draft, id) => {
+            setDraftId(id);
+            setReceived(false);
+            setTitle(draft.title);
+            setDescription(draft.description);
+            setMode(draft.mode);
+            setTasks(draft.tasks);
+            setChecks(draft.checks);
+            setAutonomy(draft.autonomy);
+            setYaml(draft.yaml);
+          }}
+        />
         <div className="field">
           <span className="name">{t.create.mode}</span>
           <div>
@@ -177,6 +217,7 @@ export default function NewObjective() {
             </fieldset>
           </>
         )}
+        <p className="hint">{t.create.drafts.usage}</p>
         <ErrorNote>{error}</ErrorNote>
         <div>
           <button type="submit" className="btn primary" disabled={busy}>

@@ -193,6 +193,7 @@ class Supervisor:
         return code
 
     def _wait(self, child: subprocess.Popen[bytes], logs: list[Path]) -> tuple[str, str]:
+        logs = list(dict.fromkeys(logs))
         limit = self.spec.get("timeout") or float("inf")
         idle_limit = self.spec.get("idle_timeout") or float("inf")
         size_limit = self.spec.get("max_output_bytes") or float("inf")
@@ -204,7 +205,11 @@ class Supervisor:
             except subprocess.TimeoutExpired:
                 pass
             now = time.monotonic()
-            if (written := sum(log.stat().st_size for log in logs)) != size:
+            written = 0
+            for log in logs:
+                with contextlib.suppress(OSError):
+                    written += log.stat().st_size
+            if written != size:
                 size, last_output = written, now
             cancel = self.dir / "cancel.json"
             if cancel.exists():

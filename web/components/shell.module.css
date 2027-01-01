@@ -57,6 +57,11 @@
 .nav a[aria-current="page"] {
   background: var(--accent-wash);
   color: var(--ink);
+  font-weight: 500;
+}
+
+.nav a[aria-current="page"] > svg {
+  color: var(--accent-ink);
 }
 
 .badge {
@@ -83,13 +88,47 @@
 }
 
 .foot {
+  display: grid;
+  gap: 8px;
+  margin-top: auto;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.engine,
+.tools {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: auto;
-  padding: 8px 0 0 8px;
-  color: var(--ink-2);
-  font-size: 12.5px;
+}
+
+.engine {
+  padding-left: 8px;
+}
+
+.tools {
+  gap: 2px;
+}
+
+.pause {
+  margin-left: auto;
+}
+
+.diagnostics b {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+  font-size: 11.5px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.diagnostics.alarm {
+  color: var(--critical-ink);
 }
 
 .dot {
@@ -104,6 +143,10 @@
   background: var(--critical);
 }
 
+.dot.held {
+  background: var(--warn);
+}
+
 .main {
   min-width: 0;
 }
@@ -115,6 +158,10 @@
   padding: 8px 24px;
   border-bottom: 1px solid var(--line);
   background: var(--warn-wash);
+}
+
+.notice svg {
+  flex: none;
 }
 
 .skip {
@@ -183,12 +230,25 @@
   }
 
   .foot {
+    display: flex;
+    gap: 4px;
     margin: 0;
     padding: 0;
+    border: 0;
+  }
+
+  .engine {
+    padding: 0;
+  }
+
+  .foot .pause,
+  .foot .diagnostics {
+    min-width: 32px;
+    min-height: 32px;
   }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 800px) {
   /* Only the icons have room. Screen readers still get the names. */
   .nav a > span:first-of-type {
     position: absolute;

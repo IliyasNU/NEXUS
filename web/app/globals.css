@@ -14,7 +14,7 @@
   --line-strong: #3a454d;
   --ink: #e6eaed;
   --ink-2: #a5b0b9;
-  --ink-3: #84909a;
+  --ink-3: #8d99a3;
 
   --accent: #338ced;
   --accent-ink: #7db5f5;
@@ -43,8 +43,8 @@
   --line: #e0e5e8;
   --line-strong: #bfc9d0;
   --ink: #171b1e;
-  --ink-2: #55616b;
-  --ink-3: #66727c;
+  --ink-2: #4d5963;
+  --ink-3: #5f6b75;
 
   --accent: #257de0;
   --accent-ink: #1b64be;
@@ -107,12 +107,13 @@ h3 {
 }
 
 h1 {
-  font-size: 20px;
-  line-height: 26px;
+  font-size: 22px;
+  line-height: 28px;
+  letter-spacing: -0.01em;
 }
 
 h2 {
-  font-size: 14px;
+  font-size: 15px;
   line-height: 20px;
 }
 

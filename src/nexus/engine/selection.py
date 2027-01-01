@@ -10,7 +10,7 @@ from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .. import db
 from ..agents.registry import adapter_for
@@ -91,37 +91,91 @@ def pool_block(pool: Row, soft_limit: float) -> tuple[str, str | None] | None:
     return None
 
 
+def _track_records(tx: Tx, agent_ids: Collection[str]) -> dict[str, tuple[int, int]]:
+    """Batch version of `track_record` to avoid N+1 queries across candidates."""
+    ids = list(agent_ids)
+    if not ids:
+        return {}
+    r, v = db.runs.c, db.verifications.c
+    ranked = (
+        select(
+            r.agent_id,
+            r.outcome,
+            r.end_commit,
+            func.row_number().over(partition_by=r.agent_id, order_by=r.finished_at.desc()).label("rn"),
+        )
+        .where(
+            r.agent_id.in_(ids),
+            r.kind == "work",
+            r.outcome.in_(("completed", "failed", "timeout")),
+        )
+        .subquery()
+    )
+    rows = tx.all(select(ranked.c.agent_id, ranked.c.outcome, ranked.c.end_commit).where(ranked.c.rn <= 30))
+    by_agent: dict[str, list[Row]] = {aid: [] for aid in ids}
+    for row in rows:
+        by_agent[row["agent_id"]].append(row)
+    commits = {row["end_commit"] for row in rows if row["outcome"] == "completed" and row["end_commit"]}
+    if commits:
+        verdicts = tx.connection.execute(select(v.commit_sha, v.passed).where(v.commit_sha.in_(commits))).all()
+        passed, checked = {commit for commit, ok in verdicts if ok}, {commit for commit, _ in verdicts}
+    else:
+        passed, checked = set(), set()
+    records: dict[str, tuple[int, int]] = {}
+    for aid, recent in by_agent.items():
+        done_commits = [run["end_commit"] for run in recent if run["outcome"] == "completed"]
+        records[aid] = (
+            sum(c in passed for c in done_commits),
+            len(recent) - sum(c not in checked for c in done_commits),
+        )
+    return records
+
+
 def track_record(tx: Tx, agent_id: str) -> tuple[int, int]:
     """How many of the recent attempts passed the checks, and how many there were. Without checks, none counts."""
-    r, v = db.runs.c, db.verifications.c
-    recent = tx.find(
-        db.runs,
-        r.agent_id == agent_id,
-        r.kind == "work",
-        r.outcome.in_(("completed", "failed", "timeout")),
-        order=r.finished_at.desc(),
-        limit=30,
-    )
-    commits = [run["end_commit"] for run in recent if run["outcome"] == "completed"]
-    verdicts = tx.connection.execute(select(v.commit_sha, v.passed).where(v.commit_sha.in_(commits))).all()
-    passed, checked = {commit for commit, ok in verdicts if ok}, {commit for commit, _ in verdicts}
-    return sum(c in passed for c in commits), len(recent) - sum(c not in checked for c in commits)
+    return _track_records(tx, [agent_id]).get(agent_id, (0, 0))
 
 
 def _or_neutral(value: float | None) -> float:
     return NEUTRAL if value is None else value
 
 
+def _failures_by_agent(tx: Tx, agent_ids: Collection[str], task_id: str | None) -> dict[str, int]:
+    """Batch version of `failures_on` to avoid N+1 queries across candidates and runs."""
+    ids = list(agent_ids)
+    if not ids or not task_id:
+        return {}
+    r, v = db.runs.c, db.verifications.c
+    runs = tx.all(
+        select(r.agent_id, r.outcome, r.end_commit).where(
+            r.agent_id.in_(ids),
+            r.task_id == task_id,
+            r.kind == "work",
+            r.state == "finished",
+        )
+    )
+    completed_commits = {run["end_commit"] for run in runs if run["outcome"] == "completed" and run["end_commit"]}
+    failed_commits = (
+        set(
+            tx.connection.execute(
+                select(v.commit_sha).where(v.commit_sha.in_(completed_commits), v.passed.is_(False))
+            ).scalars()
+        )
+        if completed_commits
+        else set()
+    )
+    counts = {aid: 0 for aid in ids}
+    for run in runs:
+        if run["outcome"] in ("failed", "timeout") or (
+            run["outcome"] == "completed" and run["end_commit"] in failed_commits
+        ):
+            counts[run["agent_id"]] += 1
+    return counts
+
+
 def failures_on(tx: Tx, agent_id: str, task_id: str) -> int:
     """Attempts of this agent on this task that ended badly or did not pass the checks."""
-    r, v = db.runs.c, db.verifications.c
-    count = 0
-    for run in tx.find(db.runs, r.agent_id == agent_id, r.task_id == task_id, r.kind == "work", r.state == "finished"):
-        failed_checks = tx.scalar(select(v.id).where(v.commit_sha == run["end_commit"], v.passed.is_(False)).limit(1))
-        count += run["outcome"] in ("failed", "timeout") or (
-            run["outcome"] == "completed" and failed_checks is not None
-        )
-    return count
+    return _failures_by_agent(tx, [agent_id], task_id).get(agent_id, 0)
 
 
 def choose(tx: Tx, config: Config, task: Row, kind: str, unsuited: Collection[str] = ()) -> Decision:
@@ -165,10 +219,18 @@ def choose(tx: Tx, config: Config, task: Row, kind: str, unsuited: Collection[st
         ):
             c.reason = "busy"  # one paid run at a time, so that the remaining budget is known exactly
         c.eligible = not c.reason
+
+    eligible_ids = [c.agent_id for c in candidates if c.eligible]
+    records = _track_records(tx, eligible_ids)
+    failures = _failures_by_agent(tx, eligible_ids, task["id"]) if kind == "work" else {}
+    needs = task["needs"]
+    for c in candidates:
         if not c.eligible:
             continue
-        used, needs = utilisation(pool), task["needs"]
-        c.passed, c.tried = track_record(tx, agent["id"])
+        agent = agents[c.agent_id]
+        pool = pools[agent["pool_id"]]
+        used = utilisation(pool)
+        c.passed, c.tried = records.get(c.agent_id, (0, 0))
         c.headroom = None if used is None else 1 - used
         c.skills = sum(n in agent["capabilities"] for n in needs) / len(needs) if needs else None
         success = (c.passed + 1) / (c.tried + 2)  # a single attempt proves little
@@ -177,7 +239,7 @@ def choose(tx: Tx, config: Config, task: Row, kind: str, unsuited: Collection[st
         if c.other_provider:
             c.score += 1.0  # a different model family is worth more than any other signal
         # After two bad attempts by the same agent, somebody else should look at it.
-        c.demoted = agent["id"] in unsuited or (kind == "work" and failures_on(tx, agent["id"], task["id"]) >= 2)
+        c.demoted = c.agent_id in unsuited or (kind == "work" and failures.get(c.agent_id, 0) >= 2)
     ranked = sorted((c for c in candidates if c.eligible), key=lambda c: (c.demoted, -c.priority, -c.score, c.agent_id))
     return Decision(agents[ranked[0].agent_id] if ranked else None, candidates)
 

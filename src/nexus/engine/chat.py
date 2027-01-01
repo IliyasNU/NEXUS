@@ -10,7 +10,7 @@ import shutil
 from pathlib import Path
 
 from .. import chats, db, isolation
-from ..agents.base import Job, fold
+from ..agents.base import Adapter, Job, fold
 from ..agents.registry import adapter_for
 from ..db import Row, Tx
 from ..faults import fault
@@ -24,6 +24,11 @@ from .selection import for_chat
 SWITCH = ("quota_exhausted", "auth_error", "agent_unavailable", "provider_error", "billing_blocked")
 """Ends that say nothing about the question. Another agent can answer it."""
 STEPS = 100
+
+
+def _chat_adapter(agent: Row) -> Adapter:
+    config = {k: v for k, v in agent["config"].items() if k not in ("env", "env_passthrough")}
+    return adapter_for(agent["adapter"], config)
 
 
 class Answers:
@@ -84,7 +89,7 @@ class Answers:
             brief = chats.brief(tx, chat, project, commit)
             said, _ = chats.conversation(tx, chat["id"])
         handoff.write_private_files(workspace, {"kind": "chat", "messages": said}, brief)
-        adapter = adapter_for(agent["adapter"], agent["config"])
+        adapter = _chat_adapter(agent)
         isolated = isolation.enabled(self.config.isolation)
         job = Job("chat", workspace, directory.path, brief, billing=pool["billing"], isolated=isolated)
         try:
@@ -131,7 +136,7 @@ class Answers:
         """Offset and content commit together, so that nothing is read twice."""
         with self.store.read() as tx:
             agent = tx.get(db.agents, answer["agent_id"])
-        adapter = adapter_for(agent["adapter"], agent["config"])
+        adapter = _chat_adapter(agent)
         for stream, column in (("stdout", "out_offset"), ("stderr", "err_offset")):
             while True:
                 lines, offset = directory.read_lines(stream, answer[column], final)
@@ -191,7 +196,8 @@ class Answers:
         asked = tx.find(db.chat_messages, m.chat_id == chat["id"], m.role == "user", order=m.seq.desc(), limit=1)
         tried = tx.find(db.chat_messages, m.chat_id == chat["id"], m.role == "agent", m.seq > asked[0]["seq"])
         if outcome == "interrupted" and sum(x["outcome"] == "interrupted" for x in tried) < 2:
-            return for_chat(tx, self.config, answer["agent_id"])
+            failed = {x["agent_id"] for x in tried if x["outcome"] in SWITCH}
+            return for_chat(tx, self.config, answer["agent_id"], failed)
         if outcome in SWITCH:
             return for_chat(tx, self.config, None, {x["agent_id"] for x in tried})
         return None

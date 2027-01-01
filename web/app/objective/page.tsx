@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
-import { Approvals, UsageTable } from "@/components/blocks";
+import { Approvals, countTasks, TaskProgress, UsageTable, WaitNote, waitingFor } from "@/components/blocks";
 import { DiffDialog } from "@/components/Diff";
 import { TaskGraph, TaskList } from "@/components/Graph";
 import { RelayTimeline, RunTable } from "@/components/Relay";
@@ -11,7 +11,6 @@ import { useOverview } from "@/components/Shell";
 import { TaskPanel } from "@/components/TaskPanel";
 import { ActionButton, CopyButton, Empty, Pending, Section, StateBadge, StateIcon, Switch, Time } from "@/components/ui";
 import { download, send, useApi } from "@/lib/api";
-import { upper } from "@/lib/format";
 import { label } from "@/lib/text";
 import type { Objective } from "@/lib/types";
 import { t } from "@/strings/ru";
@@ -42,7 +41,10 @@ export default function ObjectivePage() {
   const open = !["accepted", "cancelled"].includes(data.state);
   const view = { objective: data, selected: task?.id ?? null, onSelect: select };
   const act = (action: string) => () => send(`/api/objectives/${data.id}/${action}`);
-  const waits = open && !pending.length ? data.why : "";
+  const paused = state?.system.paused ?? false;
+  const asked = data.approvals.some((a) => a.state === "pending");
+  // The request itself, right above, says more than that there is one.
+  const waits = pending.length ? "" : waitingFor(data, asked, paused);
   return (
     <div className="page">
       <header>
@@ -78,7 +80,12 @@ export default function ObjectivePage() {
         </div>
       </header>
       {pending.length > 0 && <Approvals list={pending} pools={state?.pools} place="objective" />}
-      {waits && <p className={css.waits}>{upper(waits)}</p>}
+      {data.tasks.length > 0 && (
+        <section className={css.progress} aria-label={t.overview.progress}>
+          <TaskProgress counts={countTasks(data.tasks)} open={open} detailed />
+        </section>
+      )}
+      <WaitNote>{waits}</WaitNote>
       <div className={css.split}>
         <div className="stack" style={{ gap: 28 }}>
           <Section
@@ -132,6 +139,7 @@ export default function ObjectivePage() {
             objective={data}
             agents={state?.agents ?? []}
             pools={state?.pools ?? []}
+            paused={paused}
             onClose={() => select(null)}
           />
         ) : (

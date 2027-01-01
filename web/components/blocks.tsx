@@ -5,14 +5,15 @@ import { Fragment, type ReactNode, useState } from "react";
 import { send, useAction } from "@/lib/api";
 import { compact, count, dayOf, fullTime, money, percent, timeOf, upper } from "@/lib/format";
 import { label } from "@/lib/text";
-import type { ActiveRun, Agent, AgentUsage, Approval, HistoryEvent, ObjectiveSummary, Pool, Run } from "@/lib/types";
+import type { ActiveChat, ActiveRun, Agent, AgentUsage, Approval, HistoryEvent, ObjectiveSummary, Pool, Run } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "./blocks.module.css";
 import { DiffDialog } from "./Diff";
-import { ActionButton, Elapsed, Empty, ErrorNote, Field, Meter, StateBadge, Time } from "./ui";
+import { ActionButton, Elapsed, Empty, ErrorNote, Field, Meter, StateBadge, StateIcon, Time } from "./ui";
 
 export const objectiveUrl = (id: string, task?: string | null) => `/objective/?id=${id}${task ? `&task=${task}` : ""}`;
 export const runUrl = (id: string) => `/run/?id=${id}`;
+export const chatUrl = (id: string) => `/chat/?id=${id}`;
 
 /** Who worked: an agent, or NEXUS itself for checks. */
 export const actorOf = (run: Pick<Run, "agent_id">) => run.agent_id ?? t.common.checks;
@@ -236,31 +237,77 @@ export function UsageTable({ rows }: { rows: AgentUsage[] }) {
   );
 }
 
-/** How far the tasks of an objective are, as one bar and in words. */
-export function TaskProgress({ counts, open }: { counts: Record<string, number>; open: boolean }) {
-  const sum = (...states: string[]) => states.reduce((n, state) => n + (counts[state] ?? 0), 0);
-  const parts = {
-    done: sum("done"),
-    working: sum("running", "verifying", "reviewing", "integrating"),
-    stuck: sum("blocked"),
-    left: sum("draft", "pending", "ready"),
-  };
-  const total = parts.done + parts.working + parts.stuck + parts.left;
-  if (!total) {
-    const cancelled = counts.cancelled ? t.overview.tasksCancelled(counts.cancelled) : "";
-    return <span className="faint">{open ? t.overview.noTasks : cancelled}</span>;
-  }
+/** What the tasks of an objective are doing, in the order in which a bar shows it. */
+const PARTS = {
+  done: ["done"],
+  working: ["running", "verifying", "reviewing", "integrating"],
+  stuck: ["blocked"],
+  left: ["draft", "pending", "ready"],
+};
+type Part = keyof typeof PARTS;
+/** With more tasks than this, a segment for each would be too thin to count. */
+const SEGMENTS = 24;
+
+export const countTasks = (tasks: { state: string }[]) =>
+  tasks.reduce<Record<string, number>>((counts, { state }) => ({ ...counts, [state]: (counts[state] ?? 0) + 1 }), {});
+
+/** How far the tasks of an objective are, as one bar and in words. `detailed` also says what the segments mean. */
+export function TaskProgress(props: { counts: Record<string, number>; open: boolean; detailed?: boolean }) {
+  const { counts, open, detailed } = props;
+  const names = Object.keys(PARTS) as Part[];
+  const parts = names.map((name) => ({ name, n: PARTS[name].reduce((sum, state) => sum + (counts[state] ?? 0), 0) }));
+  const total = parts.reduce((sum, part) => sum + part.n, 0);
+  const cancelled = counts.cancelled ? t.overview.tasksCancelled(counts.cancelled) : "";
+  if (!total) return <span className="faint">{open ? t.overview.noTasks : cancelled}</span>;
+  const done = parts[0]?.n ?? 0;
+  const share = Math.floor((done / total) * 100); // 100 only when nothing is left
+  const bar = parts.flatMap(({ name, n }) =>
+    total <= SEGMENTS
+      ? Array.from({ length: n }, (_, i) => <i key={`${name}${i}`} className={css[name]} />)
+      : n > 0
+        ? [<i key={name} className={css[name]} style={{ flexGrow: n }} />]
+        : [],
+  );
+  const words = t.overview.tasksDone(done, total);
+  const meter = { role: "progressbar", "aria-label": t.overview.progress, "aria-valuenow": share, "aria-valuetext": words };
   return (
-    <span className={css.progress}>
-      <span className={css.bar} aria-hidden>
-        {(Object.keys(parts) as (keyof typeof parts)[]).map(
-          (part) => parts[part] > 0 && <i key={part} className={css[part]} style={{ flexGrow: parts[part], flexBasis: 0 }} />,
-        )}
+    <span className={`${css.progress} ${detailed ? css.detailed : ""}`} data-progress={share}>
+      <span className={css.bar} {...(detailed ? meter : { "aria-hidden": true })}>
+        {bar}
       </span>
-      <span className="num muted">{t.overview.tasksDone(parts.done, total)}</span>
+      <span className={`${css.numbers} num`}>
+        <span className={detailed ? undefined : "muted"}>{words}</span>
+        <strong>{percent(share / 100)}</strong>
+      </span>
+      {detailed && (
+        <span className={css.legend}>
+          {parts.map(({ name, n }) => (
+            <span key={name} className={n ? undefined : "faint"} data-part={name}>
+              <i className={css[name]} aria-hidden />
+              {t.overview.parts[name]} <b className="num">{n}</b>
+            </span>
+          ))}
+          {cancelled && <span className="faint">{cancelled}</span>}
+        </span>
+      )}
     </span>
   );
 }
+
+/** Why an open objective does not move. Nothing if it does. */
+export function waitingFor(objective: Pick<ObjectiveSummary, "state" | "held" | "why">, asked: boolean, paused: boolean): string {
+  if (["accepted", "cancelled"].includes(objective.state)) return "";
+  if (asked) return t.overview.waits.decision;
+  if (objective.held) return t.overview.waits.held;
+  return paused ? t.overview.waits.system : objective.why;
+}
+
+export const WaitNote = ({ children }: { children: string }) =>
+  children ? (
+    <p className={css.waitNote} data-waits>
+      <span className="muted">{t.overview.waitsFor}:</span> {children}
+    </p>
+  ) : null;
 
 export function ObjectiveRow({ objective, project }: { objective: ObjectiveSummary; project?: string }) {
   return (
@@ -298,6 +345,92 @@ export function ActiveRunRow({ run }: { run: ActiveRun }) {
         <Elapsed from={run.started_at ?? run.created_at} to={null} />
       </span>
     </Link>
+  );
+}
+
+export function ActiveChatRow({ chat, agents }: { chat: ActiveChat; agents: Agent[] }) {
+  return (
+    <Link className={css.running} href={chatUrl(chat.chat_id)}>
+      <span className="clip" style={{ fontWeight: 500 }}>
+        {agents.find((a) => a.id === chat.agent_id)?.name ?? chat.agent_id}
+      </span>
+      <span className={css.what}>
+        <span className="clip" style={{ display: "block" }}>
+          {t.overview.answers}: {chat.chat_title}
+          <span className="faint"> {chat.project_name}</span>
+        </span>
+        {chat.last_step && <code className={`${css.activity} clip`}>{chat.last_step.split("\n")[0]}</code>}
+      </span>
+      <span className="muted">
+        <Elapsed from={chat.started_at ?? chat.created_at} to={null} />
+      </span>
+    </Link>
+  );
+}
+
+const STATE_ICONS: Record<Agent["runtime_state"], string> = {
+  working: "running",
+  idle: "available",
+  paused: "paused",
+  waiting_quota: "waiting",
+  unavailable: "unavailable",
+  disabled: "cancelled",
+};
+
+/** Who does what now, what the others wait for, and how their last run ended. */
+export function AgentStatus({ agent, named }: { agent: Agent; named?: boolean }) {
+  const { runtime_state: state, current_work: work, last_run: last } = agent;
+  const outside = state === "working" && agent.adapter === "manual";
+  const reason = state === "working" || state === "disabled" ? "" : agent.problem || agent.obstacle;
+  const failed = last && last.outcome !== "completed";
+  return (
+    <div className={`${css.status} ${named ? css.named : ""}`} data-agent-status={agent.id} data-runtime={state}>
+      {named && (
+        <strong className="clip" title={agent.name}>
+          {agent.id}
+        </strong>
+      )}
+      <span className={css.stateWord}>
+        <StateIcon code={outside ? "waiting" : STATE_ICONS[state]} />
+        {outside ? t.agents.states.outside : t.agents.states[state]}
+      </span>
+      <div className={css.what}>
+        {work ? (
+          <>
+            {/* Who it is stays outside of the link: the list of active runs has that one. */}
+            <Link href={work.chat_id ? chatUrl(work.chat_id) : runUrl(work.id)}>
+              {work.kind === "chat"
+                ? t.agents.chatWork
+                : `${label("run_kind", work.kind)}, ${work.task_key ?? t.common.wholeObjective}`}
+            </Link>{" "}
+            <span className="muted">{work.chat_title ?? work.objective_title}</span>
+          </>
+        ) : (
+          <>
+            {reason && <p>{upper(reason)}</p>}
+            <p className="hint">
+              {last ? (
+                <>
+                  {t.agents.lastRun}:{" "}
+                  <Link href={runUrl(last.id)}>
+                    {label("run_kind", last.kind)}, {last.task_key ?? t.common.wholeObjective}
+                  </Link>
+                  , <span className={failed ? css.failed : undefined}>{label("outcome", last.outcome)}</span>
+                  {last.finished_at && (
+                    <>
+                      , <Time value={last.finished_at} />
+                    </>
+                  )}
+                  {failed && last.error && `. ${upper(last.error.split("\n")[0] ?? "")}`}
+                </>
+              ) : (
+                t.agents.neverRan
+              )}
+            </p>
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 

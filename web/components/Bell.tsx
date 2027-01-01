@@ -11,10 +11,15 @@ import { Dialog, ErrorNote } from "./ui";
 
 const KEY = "notify";
 
+/** NEXUS Desktop shows what it gets as a Windows notification, also while its window is only in the tray. */
+const desktop = () =>
+  (window as Window & { chrome?: { webview?: { postMessage: (message: unknown) => void } } }).chrome?.webview;
+const permitted = () => globalThis.Notification?.permission === "granted";
+
 /** Has the browser tell the user when something new waits for a decision while they look at something else. */
 export function Bell({ approvals }: { approvals?: Approval[] }) {
   const router = useRouter();
-  const [on, setOn] = useState(() => localStorage.getItem(KEY) === "on" && globalThis.Notification?.permission === "granted");
+  const [on, setOn] = useState(() => localStorage.getItem(KEY) === "on" && (permitted() || !!desktop()));
   const [refused, setRefused] = useState(false);
   const known = useRef<Set<string>>(undefined);
 
@@ -25,19 +30,24 @@ export function Bell({ approvals }: { approvals?: Approval[] }) {
     if (!before || !on || document.hasFocus()) return;
     for (const a of approvals.filter((a) => !before.has(a.id))) {
       const body = [a.objective_title, a.task_key].filter(Boolean).join(", ");
-      const note = new Notification(label("approval", a.kind), { body, tag: a.id, icon: "/icon.svg" });
+      const title = label("approval", a.kind);
+      const target = a.objective_id ? objectiveUrl(a.objective_id, a.task_id) : "/approvals/";
+      desktop()?.postMessage({ type: "notify", title, body, url: new URL(target, location.origin).href });
+      if (!permitted()) continue;
+      const note = new Notification(title, { body, tag: a.id, icon: "/icon.svg" });
       note.onclick = () => {
         note.close();
         window.focus();
-        router.push(a.objective_id ? objectiveUrl(a.objective_id, a.task_id) : "/approvals/");
+        router.push(target);
       };
     }
   }, [approvals, on, router]);
 
-  if (!("Notification" in globalThis)) return null; // not on this address, or not in this browser
+  if (!("Notification" in globalThis) && !desktop()) return null; // not on this address, or not in this browser
   const Icon = on ? On : Off;
   const change = async () => {
-    const wanted = !on && (await Notification.requestPermission()) === "granted";
+    // The desktop needs no permission of the browser part, and there is nobody to ask for it.
+    const wanted = !on && (!!desktop() || (await Notification.requestPermission()) === "granted");
     setRefused(!on && !wanted);
     setOn(wanted);
     if (wanted) localStorage.setItem(KEY, "on");

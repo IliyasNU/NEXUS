@@ -507,3 +507,41 @@ def test_the_browser_asks_for_the_pages_again_after_an_update(lab, tmp_path):
     client = TestClient(create_app(lab.nexus, static=tmp_path / "web"), base_url="http://localhost:8787")
     assert client.get("/").headers["cache-control"] == "no-cache"
     assert "immutable" in client.get("/_next/static/abc.js").headers["cache-control"]
+
+
+def test_orbit_project_scope_and_revocation(api, lab, user_repo):
+    origin = "http://localhost:8000"
+    path = "/orbit/v1/status"
+    client = TestClient(create_app(lab.nexus), base_url="http://localhost:8787")
+    assert client.get("/api/orbit").status_code == 401
+    assert api.get("/api/orbit").json() == {"project_id": None}
+    one = lab.nexus.add_project(user_repo)
+    two = lab.nexus.add_project(user_repo.parent / "other", create=True)
+    for project in (one, two):
+        lab.nexus.create_objective(
+            project["id"], {"title": project["name"], "description": "private", "tasks": [{"key": "a", "title": "A"}]}
+        )
+    issue = "/api/orbit/" + one["id"]
+    assert client.post(issue, json={}).status_code == 401
+    assert api.post(issue, json={}, headers={"origin": origin}).status_code == 403
+    key = api.post(issue, json={}).json()["key"]
+    assert key not in (lab.config.home / "orbit.access").read_text()
+    assert api.get("/api/orbit").json() == {"project_id": one["id"]}
+    assert client.options(path, headers={"Origin": origin, "Access-Control-Request-Method": "GET"}).status_code == 204
+    assert client.get(path, headers={"origin": origin}).status_code == 403
+    assert client.get(path, headers={"origin": origin, "X-Orbit-Key": lab.config.token()}).status_code == 403
+    client.headers.update({"Origin": origin, "X-Orbit-Key": key})
+    assert client.get("/api/state").status_code == 401
+    assert client.get(path, headers={"Origin": "http://localhost:8001"}).status_code == 403
+    result = client.get(path)
+    assert result.headers["access-control-allow-origin"] == origin
+    assert result.headers["cache-control"] == "no-store"
+    assert [g["title"] for g in result.json()["goals"]] == [one["name"]]
+    assert "private" not in result.text and str(user_repo) not in result.text
+    assert result.json()["goals"][0]["total"] == 1
+    newer = api.post("/api/orbit/" + two["id"], json={}).json()["key"]
+    assert client.get(path).status_code == 403
+    client.headers["X-Orbit-Key"] = newer
+    assert client.get(path).json()["id"] == two["id"]
+    assert api.request("DELETE", "/api/orbit", json={}).status_code == 200
+    assert client.get(path).status_code == 403

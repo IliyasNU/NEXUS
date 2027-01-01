@@ -33,6 +33,34 @@ export interface Agent {
   obstacle: string;
   version: string | null;
   probed_at: string | null;
+  /** What it does at this moment, or why it does nothing. */
+  runtime_state: "working" | "idle" | "paused" | "waiting_quota" | "unavailable" | "disabled";
+  current_work: CurrentWork | null;
+  last_run: LastRun | null;
+}
+
+/** A run, or an answer in a conversation. */
+export interface CurrentWork {
+  kind: Run["kind"] | "chat";
+  id: string;
+  objective_id: string | null;
+  objective_title: string | null;
+  task_id: string | null;
+  task_key: string | null;
+  chat_id: string | null;
+  chat_title: string | null;
+  started_at: string | null;
+  activity: string | null;
+}
+
+export interface LastRun {
+  id: string;
+  kind: Run["kind"];
+  outcome: string | null;
+  error: string;
+  finished_at: string | null;
+  task_key: string | null;
+  objective_title: string | null;
 }
 
 export interface QuotaWindow {
@@ -110,6 +138,20 @@ export interface ActiveRun extends Run {
   task_key: string | null;
 }
 
+/** An answer that is being written in a conversation. */
+export interface ActiveChat {
+  id: string;
+  chat_id: string;
+  chat_title: string;
+  project_id: string;
+  project_name: string;
+  agent_id: string | null;
+  state: "created" | "running";
+  created_at: string;
+  started_at: string | null;
+  last_step: string | null;
+}
+
 export interface Approval {
   id: string;
   kind: "plan" | "review" | "accept" | "spend" | "blocked";
@@ -171,9 +213,14 @@ export interface State {
   objectives: ObjectiveSummary[];
   approvals: Approval[];
   active_runs: ActiveRun[];
+  active_chats: ActiveChat[];
   system: {
     version: string;
     running: boolean;
+    /** Nobody starts anything until the user resumes. */
+    paused: boolean;
+    /** Errors of NEXUS itself in the last 24 hours. */
+    errors_count: number;
     isolation: { mode: string; works: boolean; detail: string };
     max_parallel_runs: number;
     quota_soft_limit: number;
@@ -181,6 +228,49 @@ export interface State {
     keep_logs_days: number;
     disk_free: number;
   };
+}
+
+/** The answer of /api/diagnostics. It checks the whole database, so it is read only when somebody looks. */
+export interface Diagnostics {
+  version: string;
+  running: boolean;
+  paused: boolean;
+  db: { backend: string; schema_version: number; integrity_ok: boolean; integrity_detail: string };
+  disk: { free_bytes: number; home_bytes: number };
+  isolation: { mode: string; works: boolean; detail: string };
+  counts: Record<
+    | "projects"
+    | "objectives"
+    | "active_objectives"
+    | "tasks"
+    | "active_runs"
+    | "active_chats"
+    | "pending_approvals"
+    | "agents"
+    | "pools",
+    number
+  >;
+  stalled_runs: {
+    id: string;
+    kind: Run["kind"];
+    agent_id: string | null;
+    objective_title: string | null;
+    task_key: string | null;
+    age_seconds: number;
+    reason: "stuck_created" | "lease_expired" | "supervisor_dead" | "run_timeout" | "idle_timeout";
+  }[];
+  recent_errors: {
+    id: number;
+    ts: string;
+    text: string;
+    objective_id: string | null;
+    objective_title: string | null;
+    task_id: string | null;
+    task_key: string | null;
+  }[];
+  agents: Agent[];
+  /** The end of serve.log, without keys. */
+  log_tail: string[];
 }
 
 export interface Check {

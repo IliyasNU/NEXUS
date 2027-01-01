@@ -7,16 +7,19 @@ and report whether the CLI is usable. It never decides what happens to a task.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
-from ..util import NexusError, clip
+from ..util import NexusError, clip, parse_iso
 
 # Everything else in the daemon's environment stays out of agent processes.
 SAFE_ENV = """
@@ -223,11 +226,14 @@ def json_line(line: str) -> dict[str, Any] | None:
 
 
 _KINDS = {
-    "limit": r"(usage|session|weekly) limit|hit your [\w -]{1,40}limit|exhausted your|out of credits|credit balance"
-    r"|quota (exceeded|exhausted|reached)|insufficient_quota|RESOURCE_EXHAUSTED",
-    "auth": r"not (logged|signed) in|(log|sign) ?in again|/login|unauthori[sz]ed|authenticat|\b401\b",
+    "limit": r"(usage|session|weekly|daily|monthly|plan)[\s_-]?limit|usageLimitExceeded"
+    r"|hit your [\w -]{1,40}limit|exhausted your|out of (credits|quota)|credit balance"
+    r"|quota[\s_-]?(exceeded|exhausted|reached)|insufficient_quota|RESOURCE_EXHAUSTED",
+    "auth": r"not (logged|signed) in|(log|sign) ?in again|/login|unauthori[sz]ed|authenticat|\b401\b"
+    r"|token (has )?expired|session expired|login required|invalid[_ ]?(api[_ ]?key|token|credentials)",
     "transient": r"overloaded|at capacity|high demand|timed? ?out|connection|stream disconnected|rate limit"
-    r"|try again|UNAVAILABLE|\b(429|5\d\d)\b",
+    r"|try again|UNAVAILABLE|DEADLINE_EXCEEDED|too many requests|bad gateway|gateway timeout"
+    r"|internal server error|econnreset|econnrefused|\b(429|5\d\d)\b",
 }
 
 
@@ -237,6 +243,153 @@ def classify(message: str) -> Event:
         if re.search(pattern, message, re.IGNORECASE):
             return Event(kind, message)
     return Event("error", message)
+
+
+_ABSOLUTE_RESET_KEYS = ("resets_at", "reset_at", "reset_time", "resetsAt", "resetAt", "resetTime")
+_RELATIVE_RESET_KEYS = (
+    "retry_after",
+    "retry_after_seconds",
+    "retryAfter",
+    "reset_in",
+    "reset_in_seconds",
+    "resetIn",
+    "retry_delay",
+    "retryDelay",
+)
+_UNIT_SECONDS = {
+    "s": 1.0,
+    "sec": 1.0,
+    "secs": 1.0,
+    "second": 1.0,
+    "seconds": 1.0,
+    "m": 60.0,
+    "min": 60.0,
+    "mins": 60.0,
+    "minute": 60.0,
+    "minutes": 60.0,
+    "h": 3600.0,
+    "hr": 3600.0,
+    "hrs": 3600.0,
+    "hour": 3600.0,
+    "hours": 3600.0,
+}
+
+
+def _epoch_value(value: Any) -> float | None:
+    """Parse an absolute Unix timestamp (seconds or milliseconds) or ISO-8601 date to Unix seconds."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int | float):
+        if not math.isfinite(value) or value <= 0:
+            return None
+        return float(value) / 1000.0 if value > 1e12 else float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if re.fullmatch(r"\d+(?:\.\d+)?", text):
+            return _epoch_value(float(text))
+        try:
+            moment = parse_iso(text)
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return moment.timestamp()
+    return None
+
+
+def _duration_seconds(value: Any) -> float | None:
+    """Parse a relative duration (number of seconds, protobuf dict, or '1h30m' / '120s' string)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int | float):
+        return float(value) if math.isfinite(value) and value > 0 else None
+    if isinstance(value, dict) and "seconds" in value:
+        secs = _duration_seconds(value.get("seconds"))
+        nanos = value.get("nanos") or 0
+        if secs is not None and isinstance(nanos, int | float) and not isinstance(nanos, bool):
+            return secs + float(nanos) / 1e9
+        return secs
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if not text:
+            return None
+        if re.fullmatch(r"\d+(?:\.\d+)?", text):
+            return _duration_seconds(float(text))
+        parts = re.findall(r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b", text)
+        if parts and "".join(re.findall(r"[a-z0-9.]+", text)) == "".join(f"{n}{u}" for n, u in parts):
+            total = sum(float(n) * _UNIT_SECONDS[u] for n, u in parts)
+            return total if total > 0 else None
+    return None
+
+
+def _reset_from_payload(payload: Any, now_ts: float) -> float | None:
+    if isinstance(payload, dict):
+        for key in _ABSOLUTE_RESET_KEYS:
+            if key in payload and (ts := _epoch_value(payload[key])) is not None:
+                return ts
+        for key in _RELATIVE_RESET_KEYS:
+            if key in payload and (secs := _duration_seconds(payload[key])) is not None:
+                return now_ts + secs
+        for inner in payload.values():
+            if isinstance(inner, dict | list) and (ts := _reset_from_payload(inner, now_ts)) is not None:
+                return ts
+    elif isinstance(payload, list):
+        for inner in payload:
+            if isinstance(inner, dict | list) and (ts := _reset_from_payload(inner, now_ts)) is not None:
+                return ts
+    return None
+
+
+def _reset_from_text(text: str, now_ts: float) -> float | None:
+    if not text:
+        return None
+    if (match := re.search(r"\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\b", text)) and (
+        ts := _epoch_value(match.group(1))
+    ) is not None:
+        return ts
+    if (
+        match := re.search(r"(?:resets?_at|reset_time|resetsAt)\s*[:=]\s*['\"]?(\d{10,13}(?:\.\d+)?)['\"]?", text, re.I)
+    ) and (ts := _epoch_value(match.group(1))) is not None:
+        return ts
+    if match := re.search(
+        r"(?:retry[-_ ]?after|reset[-_ ]?in)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*"
+        r"(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)?\b",
+        text,
+        re.I,
+    ):
+        unit = (match.group(2) or "s").lower()
+        secs = float(match.group(1)) * _UNIT_SECONDS[unit]
+        if secs > 0:
+            return now_ts + secs
+    if (
+        match := re.search(
+            r"(?:resets?|try again|retry)\s+in\s+"
+            r"((?:\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\s*)+)",
+            text,
+            re.I,
+        )
+    ) and (duration := _duration_seconds(match.group(1))) is not None:
+        return now_ts + duration
+    if match := re.search(r"resets?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(UTC\)", text, re.I):
+        hour, minute, meridiem = int(match.group(1)), int(match.group(2) or 0), match.group(3).lower()
+        if 1 <= hour <= 12 and 0 <= minute <= 59:
+            hour = (hour % 12) + (12 if meridiem == "pm" else 0)
+            current = datetime.fromtimestamp(now_ts, UTC)
+            moment = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if moment < current - timedelta(minutes=1):
+                moment += timedelta(days=1)
+            return moment.timestamp()
+    return None
+
+
+def extract_reset_at(payload: Any = None, text: str = "", *, now_ts: float | None = None) -> float | None:
+    """Extract a quota reset time as Unix seconds from structured error data or error text."""
+    current = time.time() if now_ts is None else now_ts
+    if payload is not None and (ts := _reset_from_payload(payload, current)) is not None:
+        return ts
+    return _reset_from_text(text, current)
 
 
 def _clean_path(path: str) -> str:
@@ -271,7 +424,11 @@ def fold(signals: dict[str, Any], event: Event, at: str) -> None:
         case "quota":
             signals["quota"] = {"windows": event.data.get("windows", []), "at": at}
         case "limit":
-            signals.setdefault("limit", {"at": at, "message": event.text, **event.data})
+            existing = signals.get("limit")
+            if existing is None:
+                signals["limit"] = {"at": at, "message": event.text, **event.data}
+            elif not existing.get("resets_at") and event.data.get("resets_at") is not None:
+                existing["resets_at"] = event.data["resets_at"]
         case "billing" | "auth" | "transient" | "error":
             signals[event.kind] = clip(event.text, 2000)
         case "final":

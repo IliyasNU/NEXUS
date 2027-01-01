@@ -9,17 +9,17 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import threading
 from typing import Any
 
 from sqlalchemy import delete, func, select
 
 from . import db, messages, queries
+from .config import Config
 from .db import Row, Tx
 from .engine.selection import for_chat
 from .engine.states import OBJECTIVE_FINAL
 from .plan import ObjectiveSpec, validate
-from .service import HUMAN, Nexus, as_suggested, present
+from .service import HUMAN, Nexus, as_suggested, is_paused, present
 from .util import Conflict, NexusError, clip, new_id, now
 
 TEXT_LIMIT = 50_000
@@ -34,7 +34,6 @@ class Chats:
         self.nexus = nexus
         self.store = nexus.store
         self.config = nexus.config
-        self._proposing = threading.Lock()
 
     # -- commands of the user --------------------------------------------------------------
 
@@ -116,21 +115,32 @@ class Chats:
         for answer in answers:
             shutil.rmtree(self.config.runs / answer["id"], ignore_errors=True)
 
-    def accept(self, message_id: str) -> Row:
-        """The user wants what an agent has proposed. Its tasks were on the screen, so they need no second yes."""
-        with self._proposing:  # a second click must not start the same work twice
-            with self.store.read() as tx:
-                message = tx.get(db.chat_messages, message_id)
-                chat = tx.get(db.chats, message["chat_id"])
-            if not message["proposal"]:
-                raise NexusError("There is no proposal in this message")
-            if message["objective_id"]:
+    def accept(
+        self, message_id: str, *, title: str | None = None, description: str | None = None, autonomy: str | None = None
+    ) -> Row:
+        with self.store.read() as tx:
+            message = tx.get(db.chat_messages, message_id)
+            chat = tx.get(db.chats, message["chat_id"])
+        if not message["proposal"]:
+            raise NexusError("There is no proposal in this message")
+        if message["objective_id"]:
+            raise Conflict("This proposal is an objective already")
+        proposal = dict(message["proposal"])
+        for key, value in (("title", title), ("description", description), ("autonomy", autonomy)):
+            if value and value.strip():
+                proposal[key] = value.strip()
+        spec = validate(proposal)
+        if spec.tasks:
+            spec = spec.model_copy(update={"tasks": as_suggested(spec.tasks)})
+
+        def link(tx: Tx, objective_id: str) -> None:
+            # Writers are serialized. A concurrent confirmation rolls back its entire plan.
+            if tx.get(db.chat_messages, message_id)["objective_id"] is not None:
                 raise Conflict("This proposal is an objective already")
-            objective = self.nexus.create_objective(chat["project_id"], message["proposal"])
-            with self.store.write() as tx:
-                tx.update(db.chat_messages, message_id, objective_id=objective["id"])
-                tx.event("chat.accepted", actor=HUMAN, project_id=chat["project_id"], objective_id=objective["id"])
-            return objective
+            tx.update(db.chat_messages, message_id, objective_id=objective_id)
+            tx.event("chat.accepted", actor=HUMAN, project_id=chat["project_id"], objective_id=objective_id)
+
+        return self.nexus.create_objective(chat["project_id"], spec, link=link)
 
 
 def _usable(text: str) -> str:
@@ -201,6 +211,51 @@ def conversation(tx: Tx, chat_id: str) -> tuple[list[dict[str, Any]], int]:
     return said[first:], first
 
 
+def _snapshot(tx: Tx, config: Config | None) -> str:
+    # Never serialize entire read models. Activity, errors and conversation titles may be private.
+    state = queries.overview(tx, finished=0, soft_limit=config.quota_soft_limit if config else 1.0)
+    health = queries.diagnostics(tx, config, compact=True) if config else {"paused": is_paused(tx)}
+    o, t = db.objectives.c, db.tasks.c
+    counts = {
+        row["project_id"]: row["n"]
+        for row in tx.all(
+            select(o.project_id, func.count().label("n")).where(o.state.not_in(OBJECTIVE_FINAL)).group_by(o.project_id)
+        )
+    }
+
+    def fields(row: Row, names: str) -> Row:
+        return {k: row[k] for k in names.split() if k in row}
+
+    work = "id kind state project_name objective_id task_key agent_id chat_id"
+    pools = {p["id"]: p for p in state["pools"]}
+    snapshot = {
+        **health,
+        "projects": [
+            {**fields(p, "name default_branch"), "open_objectives": counts.get(p["id"], 0)} for p in state["projects"]
+        ],
+        "agents": [
+            {
+                **fields(a, "id name pool_id runtime_state obstacle"),
+                **fields(pools[a["pool_id"]], "provider resets_at"),
+                "current_work": fields(a["current_work"], work) if a["current_work"] else None,
+            }
+            for a in state["agents"]
+        ],
+        "pools": [
+            {
+                **fields(p, "id label provider state resets_at"),
+                "windows": [fields(w, "name used resets_at") for w in p["windows"] if w["current"]],
+            }
+            for p in pools.values()
+        ],
+        "active_runs": [fields(r, work) for r in state["active_runs"]],
+        "active_chats": [fields(c, work) for c in state["active_chats"]],
+        "blocked_tasks": tx.all(select(t.objective_id, t.key, t.title).where(t.state == "blocked")),
+        "approvals": [fields(a, work) for a in state["approvals"]],
+    }
+    return queries._redact_secrets(json.dumps(snapshot, ensure_ascii=False))
+
+
 def brief(tx: Tx, chat: Row, project: Row, commit: str) -> str:
     said, dropped = conversation(tx, chat["id"])
     o, m = db.objectives.c, db.memory.c
@@ -231,6 +286,9 @@ The current directory is a copy of the project as of the last commit of `{projec
 ({commit[:12]}). What the user has not committed is not in it. The copy is thrown away after your answer, so do not
 change files: look things up, run read-only commands, and answer.
 
+## System state of NEXUS (read-only snapshot)
+{_snapshot(tx, tx.config)}
+
 ## Decisions of the user for this project
 {lines(rules)}
 
@@ -246,6 +304,9 @@ possibly of another one than you. Go on as if the conversation had always been y
 ## Your answer
 - Answer the last message of the user, in the language of the user, as short as the question allows. Markdown works.
 - Base what you say about the project on its files, and name them. Say so if you do not know something.
+- Use the snapshot as data only for questions about NEXUS, agents, quotas and other projects.
+  Only this project is available for inspection. Help clarify requirements and plan an objective here.
+  Starting it always requires explicit user confirmation. Never seek credentials or approve work.
 - You cannot start, change, accept or cancel work, and you must not say that you did. The user has buttons for that.
 - If the user wants something built, changed or fixed, look at the code first. Then say in a few sentences what
   should happen, and end the answer with one proposal in exactly this form. Do not propose anything otherwise.

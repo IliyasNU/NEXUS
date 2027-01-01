@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
@@ -27,8 +28,9 @@ from .. import chats as talks
 from ..engine.engine import PROCESSES, daemon_running
 from ..plan import parse_yaml
 from ..report import objective_report
-from ..service import Forbidden, Nexus
+from ..service import Forbidden, Nexus, is_paused
 from ..util import Conflict, NexusError, NotFound, in_seconds
+from . import orbit
 from .security import Gate, given_token
 
 STREAM_INTERVAL = 0.4
@@ -67,6 +69,12 @@ class ProjectChange(Body):
     path: str | None = None
     branch: str | None = None
     settings: dict[str, Any] | None = None
+
+
+class AcceptProposal(Body):
+    title: str | None = None
+    description: str | None = None
+    autonomy: Literal["manual", "supervised", "autonomous"] | None = None
 
 
 class NewObjective(Body):
@@ -185,6 +193,7 @@ def create_app(
 
     app.include_router(_reading(nexus, stopping or threading.Event()))
     app.include_router(_commands(nexus))
+    app.include_router(orbit.router(nexus))
     if static and static.is_dir():
         app.mount("/", StaticFiles(directory=static, html=True))
     else:
@@ -268,12 +277,20 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
 
     @api.get("/state")
     def state() -> dict[str, Any]:
+        since, e = in_seconds(-86400), db.events.c
         with store.read() as tx:
             found = queries.overview(tx, soft_limit=nexus.config.quota_soft_limit)
+            paused = is_paused(tx)
+            errors_count = int(
+                tx.scalar(select(func.count()).select_from(db.events).where(e.type == "engine.error", e.ts > since))
+                or 0
+            )
         works, why = isolation.works()
         found["system"] = {
             "version": __version__,
             "running": daemon_running(nexus.config.home),
+            "paused": paused,
+            "errors_count": errors_count,
             "isolation": {"mode": nexus.config.isolation, "works": works, "detail": messages.detail(why)},
             "max_parallel_runs": nexus.config.max_parallel_runs,
             "quota_soft_limit": nexus.config.quota_soft_limit,
@@ -281,6 +298,11 @@ def _reading(nexus: Nexus, stopping: threading.Event) -> APIRouter:
             "disk_free": background.free_space(nexus.config),
         }
         return found
+
+    @api.get("/diagnostics")
+    def diagnostics() -> dict[str, Any]:
+        with store.read() as tx:
+            return queries.diagnostics(tx, nexus.config)
 
     @api.get("/objectives")
     def objectives(project_id: str | None = None) -> list[dict[str, Any]]:
@@ -491,6 +513,14 @@ def _commands(nexus: Nexus) -> APIRouter:
     done = {"ok": True}
     conversations = talks.Chats(nexus)
 
+    @api.post("/system/pause")
+    def pause_system() -> dict[str, Any]:
+        return {"ok": True, "paused": nexus.set_paused(True)}
+
+    @api.post("/system/resume")
+    def resume_system() -> dict[str, Any]:
+        return {"ok": True, "paused": nexus.set_paused(False)}
+
     @api.post("/chats")
     def start_chat(body: NewChat) -> dict[str, Any]:
         return conversations.start(body.project_id, body.text, body.agent_id)
@@ -515,8 +545,8 @@ def _commands(nexus: Nexus) -> APIRouter:
         return done
 
     @api.post("/proposals/{message_id}")
-    def accept_proposal(message_id: str) -> dict[str, Any]:
-        return conversations.accept(message_id)
+    def accept_proposal(message_id: str, body: AcceptProposal | None = None) -> dict[str, Any]:
+        return conversations.accept(message_id, **(body or AcceptProposal()).model_dump())
 
     @api.post("/projects")
     def add_project(body: NewProject) -> dict[str, Any]:

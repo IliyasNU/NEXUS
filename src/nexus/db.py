@@ -34,6 +34,7 @@ from sqlalchemy import (
     update,
 )
 
+from .config import Config
 from .util import NexusError, NotFound, now
 
 SCHEMA_VERSION = 4
@@ -379,7 +380,8 @@ def storable(value: Any) -> Any:
 class Tx:
     """One transaction. Rows are plain dictionaries."""
 
-    def __init__(self, connection: Connection) -> None:
+    def __init__(self, connection: Connection, config: Config | None = None) -> None:
+        self.config = config
         self.connection = connection
         self.wrote_events = False
 
@@ -446,7 +448,8 @@ class Tx:
 
 
 class Store:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, config: Config | None = None) -> None:
+        self.config = config
         self.url = url
         self.sqlite = url.startswith("sqlite")
         if url.startswith("postgresql://"):
@@ -495,7 +498,7 @@ class Store:
         with self.engine.connect().execution_options(nexus_write=True) as connection, connection.begin():
             if not self.sqlite:
                 connection.execute(text("SELECT pg_advisory_xact_lock(7301)"))
-            tx = Tx(connection)
+            tx = Tx(connection, self.config)
             yield tx
         if tx.wrote_events:
             for listener in list(self._listeners):
@@ -504,7 +507,7 @@ class Store:
     @contextmanager
     def read(self) -> Iterator[Tx]:
         with self.engine.connect() as connection, connection.begin():
-            yield Tx(connection)
+            yield Tx(connection, self.config)
 
     def close(self) -> None:
         self.engine.dispose()

@@ -1,6 +1,7 @@
 """Who may talk to the API: the user, from this machine.
 
-There is one secret, the token in the NEXUS home, and every request has to carry it in a header.
+Every /api/ request carries the local dashboard token. The independent read-only ORBIT view
+is outside /api/ and checks its own scoped grant.
 It is never a cookie: browsers send those to every port of a machine, so an application written by
 an agent would receive it as soon as the user opens that application on localhost.
 
@@ -32,6 +33,15 @@ class Gate:
         origin = request.headers.get("origin")
         if origin and urlsplit(origin).netloc != request.headers.get("host"):
             return 403, "foreign origin"
+        # A confirmation without overrides has no representation to label as JSON.
+        if (
+            request.scope["method"] == "POST"
+            and request.scope["path"].startswith("/api/proposals/")
+            and request.headers.getlist("content-length") == ["0"]
+            and "transfer-encoding" not in request.headers
+            and "content-type" not in request.headers
+        ):
+            return None
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             return 415, "changes have to be sent as application/json"
         return None

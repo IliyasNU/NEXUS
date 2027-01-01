@@ -88,6 +88,7 @@
     "too_many_failures": "слишком много неудачных попыток",
     "too_many_continuations": "слишком много передач между агентами",
     "no_progress": "три запуска подряд ничего не изменили",
+    "repeated_failure": "три запуска подряд падают одни и те же проверки без прогресса",
     "checks_cannot_run": "проверки не удаётся запустить",
     "final_checks_fail": "итоговые проверки не проходят и после исправлений",
     "planning_failed": "агенты не смогли составить план",
@@ -288,7 +289,9 @@
     "chat.stopping": "Чат: останавливаем ответ",
     "chat.answered": "Чат, {agent_id}: {outcome:outcome}",
     "chat.accepted": "Предложение из чата стало целью",
-    "chat.removed": "Удалён разговор «{title}»"
+    "chat.removed": "Удалён разговор «{title}»",
+    "system.paused": "NEXUS поставлен на глобальную паузу",
+    "system.resumed": "Глобальная пауза NEXUS снята"
   },
   "verified": {
     "true": "пройдена",
@@ -424,7 +427,12 @@
     "This proposal is an objective already": "Это предложение уже стало целью",
     "An empty message cannot be sent": "Пустое сообщение отправить нельзя",
     "The message is longer than {limit} characters": "Сообщение длиннее {limit} знаков. Большой текст лучше положить в файл проекта",
-    "The agent is still answering. Wait for it or stop it": "Агент ещё отвечает в чате. Дождитесь ответа или остановите его"
+    "The agent is still answering. Wait for it or stop it": "Агент ещё отвечает в чате. Дождитесь ответа или остановите его",
+    "Online backup is only supported for SQLite databases": "Онлайн-резервное копирование поддерживается только для баз данных SQLite",
+    "Online backup is only supported for file-based SQLite databases": "Онлайн-резервное копирование поддерживается только для файловых баз данных SQLite",
+    "{path} is a directory, name a backup file": "{path}: это каталог, укажите файл для резервной копии",
+    "Backup target must be different from the active database": "Файл резервной копии не может совпадать с активной базой данных",
+    "Backup integrity check failed: {detail}": "Проверка целостности резервной копии не пройдена: {detail}"
   },
   "plan_issue": {
     "missing": "обязательное поле не заполнено",

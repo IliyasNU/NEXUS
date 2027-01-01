@@ -8,14 +8,20 @@ engine, which picks the changes up. That keeps commands usable from any process:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import math
+import os
 import re
+import secrets
 import shutil
+import sqlite3
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Table, delete, select
+from sqlalchemy import Table, delete, select, update
 
 from . import bundle, db
 from .agents.base import check_config
@@ -34,7 +40,7 @@ from .engine.states import (
 from .git import Hub, create_repository, inspect_repository, linux_path, uncommitted
 from .messages import label
 from .plan import ObjectiveSpec, TaskSpec, validate
-from .util import Conflict, NexusError, NotFound, from_epoch, in_seconds, new_id, now
+from .util import Conflict, NexusError, NotFound, from_epoch, in_seconds, new_id, now, write_atomic
 
 HUMAN = "human"
 ROLES = ("work", "review", "plan")
@@ -78,6 +84,11 @@ def require_human(principal: str) -> None:
         raise Forbidden("Only the user can do this")
 
 
+def is_paused(tx: Tx) -> bool:
+    """Whether global pause is active, stored in the existing `meta` table."""
+    return tx.scalar(select(db.meta.c.value).where(db.meta.c.key == "system_paused")) == "1"
+
+
 def present(tx: Tx, table: Table, row_id: str) -> Row:
     """An agent or a pool, unless it was removed: then only the history knows it."""
     row = tx.maybe(table, row_id)
@@ -89,8 +100,83 @@ def present(tx: Tx, table: Table, row_id: str) -> Row:
 class Nexus:
     def __init__(self, config: Config, store: Store | None = None) -> None:
         self.config = config
-        self.store = store or Store(config.db_url)
+        self.store = store or Store(config.db_url, config)
         _repair_reset_times(self.store)
+
+    def orbit_access(self) -> tuple[str, str]:
+        try:
+            value = (self.config.home / "orbit.access").read_text()
+        except FileNotFoundError:
+            return "", ""
+        project_id, _, digest = value.partition(":")
+        return project_id, digest
+
+    def connect_orbit(self, project_id: str) -> str:
+        with self.store.read() as tx:
+            tx.get(db.projects, project_id)
+        key = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        write_atomic(self.config.home / "orbit.access", f"{project_id}:{digest}")
+        return key
+
+    def disconnect_orbit(self) -> None:
+        (self.config.home / "orbit.access").unlink(missing_ok=True)
+
+    def set_paused(self, paused: bool, principal: str = HUMAN) -> bool:
+        """Pause or resume all new agent work globally. Active agent runs stop with a checkpoint."""
+        require_human(principal)
+        with self.store.write() as tx:
+            if is_paused(tx) == paused:
+                return paused
+            value = "1" if paused else "0"
+            if tx.scalar(select(db.meta.c.key).where(db.meta.c.key == "system_paused")) is None:
+                tx.insert(db.meta, key="system_paused", value=value)
+            else:
+                tx.connection.execute(update(db.meta).where(db.meta.c.key == "system_paused").values(value=value))
+            tx.event("system.paused" if paused else "system.resumed", actor=principal)
+            if paused:
+                stop_runs(tx, "pause", db.runs.c.kind != "verify")
+        return paused
+
+    def backup_database(self, target: Path) -> dict[str, Any]:
+        """Create an online SQLite backup via sqlite3.Connection.backup() and verify its integrity."""
+        if not self.store.sqlite:
+            raise NexusError("Online backup is only supported for SQLite databases")
+        source_path = self.store.engine.url.database
+        if not source_path or source_path == ":memory:":
+            raise NexusError("Online backup is only supported for file-based SQLite databases")
+        destination = Path(target).expanduser().resolve()
+        if destination.exists() and destination.is_dir():
+            raise NexusError("{path} is a directory, name a backup file", path=destination)
+        if destination == Path(source_path).resolve():
+            raise NexusError("Backup target must be different from the active database")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=destination.parent, prefix=f".{destination.name}.")
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            with (
+                contextlib.closing(sqlite3.connect(source_path, timeout=30)) as src,
+                contextlib.closing(sqlite3.connect(tmp)) as dst,
+            ):
+                src.backup(dst)
+                dst.commit()
+                rows = [str(r[0]) for r in dst.execute("PRAGMA integrity_check").fetchall()]
+                schema_row = dst.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            if rows != ["ok"]:
+                raise NexusError("Backup integrity check failed: {detail}", detail="; ".join(rows[:5]) or "unknown")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, destination)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return {
+            "path": str(destination),
+            "size_bytes": destination.stat().st_size,
+            "schema_version": int(schema_row[0]) if schema_row else db.SCHEMA_VERSION,
+            "integrity_ok": True,
+            "created_at": now(),
+        }
 
     def hub(self, project_id: str) -> Hub:
         return Hub(self.config.hubs / f"{project_id}.git")
@@ -425,7 +511,14 @@ class Nexus:
 
     # -- objectives ------------------------------------------------------------------------
 
-    def create_objective(self, project_id: str, spec: ObjectiveSpec | dict[str, Any], principal: str = HUMAN) -> Row:
+    def create_objective(
+        self,
+        project_id: str,
+        spec: ObjectiveSpec | dict[str, Any],
+        principal: str = HUMAN,
+        *,
+        link: Callable[[Tx, str], None] | None = None,
+    ) -> Row:
         spec = spec if isinstance(spec, ObjectiveSpec) else validate(spec)
         if principal != HUMAN:
             # Agents may suggest work. The user sees the whole plan before anything happens.
@@ -451,6 +544,8 @@ class Nexus:
             tx.event("objective.created", actor=principal, **refs(tx, objective=objective), title=spec.title)
             if spec.tasks is not None:
                 install_plan(tx, objective, spec.tasks, planned_by=principal.removeprefix("agent:"))
+            if link:
+                link(tx, objective_id)
             return tx.get(db.objectives, objective_id)
 
     def set_held(self, kind: str, row_id: str, held: bool, principal: str = HUMAN) -> None:

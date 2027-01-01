@@ -52,7 +52,9 @@ class Daemon:
         """Running agents are not touched. The next start picks them up again."""
         self.stopping.set()
         self.engine.wake.set()
-        self._threads[0].join(30)
+        for thread in self._threads:
+            if thread.ident is not None:
+                thread.join(30.0 if thread.name == "engine" else 5.0)
 
     def _work(self) -> None:
         try:

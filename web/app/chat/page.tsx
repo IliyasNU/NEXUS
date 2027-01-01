@@ -4,19 +4,17 @@ import { ArrowUp, Plus, Square } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Approvals, objectiveUrl } from "@/components/blocks";
+import { Approvals, chatUrl, objectiveUrl, TaskProgress, WaitNote, waitingFor } from "@/components/blocks";
 import { Markdown } from "@/components/Markdown";
-import { useOverview } from "@/components/Shell";
-import { ActionButton, Dialog, Elapsed, Empty, ErrorNote, Field, Pending, StateBadge, Time } from "@/components/ui";
+import { engineState, useOverview } from "@/components/Shell";
+import { ActionButton, Dialog, Elapsed, Empty, ErrorNote, Field, Pending, StateBadge, StateIcon, Switch, Time } from "@/components/ui";
 import { refresh, send, useAction, useApi } from "@/lib/api";
 import { upper } from "@/lib/format";
 import { onActivity } from "@/lib/live";
 import { label } from "@/lib/text";
-import type { Chat, ChatMessage, Proposal, State } from "@/lib/types";
+import type { Chat, ChatMessage, ObjectiveSummary, Proposal, State } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "./chat.module.css";
-
-const chatUrl = (id: string) => `/chat/?id=${id}`;
 
 export default function ChatPage() {
   const id = useSearchParams().get("id");
@@ -71,6 +69,7 @@ function Fresh({ state }: { state: State }) {
     <div className={css.talk}>
       <div className={css.fresh}>
         <h1>{t.chat.title}</h1>
+        <SystemLine state={state} />
         <p className="muted">{t.chat.intro}</p>
         <div className={css.choice}>
           <Field name={t.chat.project} hint={hidden?.files ? t.create.uncommitted(hidden.files) : undefined}>
@@ -93,6 +92,27 @@ function Fresh({ state }: { state: State }) {
         )}
       </div>
       <Composer say={begin} draft="new" examples={t.chat.examples} />
+    </div>
+  );
+}
+
+/** What goes on in NEXUS as a whole, without asking anybody. */
+function SystemLine({ state }: { state: State }) {
+  const { running, paused } = state.system;
+  const ready = state.agents.filter((a) => !a.obstacle).length;
+  return (
+    <div className={css.system} role="group" aria-label={t.chat.system}>
+      <Link href="/agents/#diagnostics" className={css.engine}>
+        <StateIcon code={!running ? "failed" : paused ? "paused" : "available"} />
+        {engineState(state)}
+      </Link>
+      <span>{t.chat.ready(ready, state.agents.length)}</span>
+      <span>{t.chat.activeRuns(state.active_runs.length)}</span>
+      {state.approvals.length ? (
+        <Link href="/approvals/">{t.chat.decisions(state.approvals.length)}</Link>
+      ) : (
+        <span>{t.chat.decisions(0)}</span>
+      )}
     </div>
   );
 }
@@ -172,6 +192,7 @@ function Conversation({ id, state }: { id: string; state: State }) {
             {t.chat.remove}
           </ActionButton>
         </div>
+        <SystemLine state={state} />
         <ErrorNote>{change.error}</ErrorNote>
       </header>
       <ol className={css.messages} aria-live="polite">
@@ -271,70 +292,148 @@ function Answer(props: { message: ChatMessage; next?: ChatMessage; state: State;
 /** What an agent suggests. Once the user has agreed, the same card follows the work to its end. */
 function ProposalCard({ message, proposal, state }: { message: ChatMessage; proposal: Proposal; state: State }) {
   const objective = state.objectives.find((o) => o.id === message.objective_id);
-  const waiting = state.approvals.filter((a) => a.objective_id === message.objective_id && a.objective_id);
+  const started = !!message.objective_id;
   return (
-    <article className={css.proposal} data-proposal={message.objective_id ? "started" : "open"}>
-      <header>
-        <span className="hint">{t.chat.proposal}</span>
-        <h3>{proposal.title}</h3>
-        {objective && <StateBadge section="objective_state" code={objective.state} held={objective.held} />}
-      </header>
-      {proposal.description && <Markdown text={proposal.description} />}
-      {proposal.tasks && (
-        <ol className={css.tasks}>
-          {proposal.tasks.map((task) => (
-            <li key={task.key}>
-              <span>
-                {task.title} <span className="faint mono">{task.key}</span>
-                {task.depends_on.length > 0 && <span className="faint"> {t.chat.after(task.depends_on.join(", "))}</span>}
-              </span>
-              <details>
-                <summary>{t.chat.description}</summary>
-                {task.description && <Markdown text={task.description} />}
-                <ul>
-                  {task.criteria.map((c) => {
-                    const run = task.checks.find((x) => x.id === c.check)?.run;
-                    return (
-                      <li key={c.id}>
-                        {c.text}
-                        {run && <code>{run}</code>}
-                      </li>
-                    );
-                  })}
-                  {task.checks
-                    .filter((x) => !task.criteria.some((c) => c.check === x.id))
-                    .map((x) => (
-                      <li key={x.id}>
-                        <code>{x.run}</code>
-                      </li>
-                    ))}
-                </ul>
-              </details>
-            </li>
-          ))}
-        </ol>
-      )}
-      {message.objective_id ? (
+    <article className={css.proposal} data-proposal={started ? "started" : "open"}>
+      {started ? (
         <>
-          {objective?.why && <p className="muted">{upper(objective.why)}</p>}
-          <Approvals list={waiting} pools={state.pools} place="objective" />
-          <div>
-            <Link href={objectiveUrl(message.objective_id)}>{t.chat.toObjective}</Link>
-          </div>
+          <header>
+            <span className="hint">{t.chat.proposal}</span>
+            <h3>{objective?.title ?? proposal.title}</h3>
+            {objective && (
+              <StateBadge section="objective_state" code={objective.waits ? "waiting" : objective.state} held={objective.held} />
+            )}
+          </header>
+          <Followed id={message.objective_id ?? ""} objective={objective} state={state} />
+          {proposal.description && <Markdown text={objective?.description ?? proposal.description} />}
+          <Plan proposal={proposal} />
         </>
       ) : (
-        <>
-          <p className="hint">
-            {proposal.tasks ? t.chat.startsNow : t.chat.plannerFirst} {t.chat.change}
-          </p>
-          <div>
-            <ActionButton className="btn primary" action={() => send(`/api/proposals/${message.id}`)}>
-              {t.chat.accept}
-            </ActionButton>
-          </div>
-        </>
+        <Confirmation message={message} proposal={proposal} />
       )}
     </article>
+  );
+}
+
+/** How the work goes that came out of a proposal. */
+function Followed({ id, objective, state }: { id: string; objective?: ObjectiveSummary; state: State }) {
+  const waiting = state.approvals.filter((a) => a.objective_id === id);
+  const open = !!objective && !["accepted", "cancelled"].includes(objective.state);
+  return (
+    <>
+      {objective && <TaskProgress counts={objective.tasks} open={open} detailed />}
+      {objective && !waiting.length && <WaitNote>{waitingFor(objective, false, state.system.paused)}</WaitNote>}
+      <Approvals list={waiting} pools={state.pools} place="objective" />
+      <div>
+        <Link href={objectiveUrl(id)}>{t.chat.toObjective}</Link>
+      </div>
+    </>
+  );
+}
+
+/** Nothing starts before the user has seen the plan here and agreed to it. */
+function Confirmation({ message, proposal }: { message: ChatMessage; proposal: Proposal }) {
+  const [title, setTitle] = useState(proposal.title);
+  const [description, setDescription] = useState(proposal.description);
+  const [autonomy, setAutonomy] = useState<Autonomy>("supervised");
+  const [adjusting, setAdjusting] = useState(false);
+  const planned = !!proposal.tasks?.length;
+  const next = planned
+    ? autonomy === "manual" ? t.chat.approveFirst : t.chat.startsNow
+    : autonomy === "autonomous" ? t.chat.plannerStarts : t.chat.plannerFirst;
+  // An empty text would not remove the description: the server would take the one that was proposed.
+  const complete = title.trim() !== "" && (description.trim() !== "" || !proposal.description);
+  const restore = () => {
+    setTitle(proposal.title);
+    setDescription(proposal.description);
+    setAdjusting(false);
+  };
+  return (
+    <>
+      <header>
+        <span className="hint">{t.chat.proposal}</span>
+        <h3>{title.trim() || proposal.title}</h3>
+      </header>
+      {adjusting ? (
+        <div className="stack">
+          <Field name={t.chat.goalTitle}>
+            <input className="input" required maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+          </Field>
+          <Field name={t.chat.goalDescription}>
+            <textarea className="input" rows={5} value={description} onChange={(e) => setDescription(e.target.value)} />
+          </Field>
+        </div>
+      ) : (
+        description && <Markdown text={description} />
+      )}
+      <div>
+        <button type="button" className="btn small" onClick={adjusting ? restore : () => setAdjusting(true)}>
+          {adjusting ? t.chat.asProposed : t.chat.adjust}
+        </button>
+      </div>
+      <Plan proposal={proposal} />
+      <div className={css.autonomy}>
+        <span className="muted">{t.chat.autonomy}</span>
+        <Switch label={t.chat.autonomy} value={autonomy} onChange={setAutonomy} options={AUTONOMY} />
+        <p className="hint">{label("autonomy_help", autonomy)}</p>
+      </div>
+      <p className="hint">
+        {next} {t.chat.change}
+      </p>
+      <div>
+        <ActionButton
+          className="btn primary"
+          aria-label={t.chat.acceptHelp}
+          disabled={!complete}
+          action={() => send(`/api/proposals/${message.id}`, { title: title.trim(), description: description.trim(), autonomy })}
+        >
+          {t.chat.accept}
+        </ActionButton>
+      </div>
+    </>
+  );
+}
+
+type Autonomy = "supervised" | "manual" | "autonomous";
+const AUTONOMY: Record<Autonomy, string> = {
+  supervised: upper(label("autonomy", "supervised")),
+  manual: upper(label("autonomy", "manual")),
+  autonomous: upper(label("autonomy", "autonomous")),
+};
+
+/** The tasks with what has to be true at the end. The commands that check it are one click away. */
+function Plan({ proposal: { tasks } }: { proposal: Proposal }) {
+  if (!tasks?.length) return <p className="hint">{t.chat.noPlan}</p>;
+  const all = (part: "criteria" | "checks") => tasks.reduce((n, task) => n + task[part].length, 0);
+  return (
+    <div className="stack">
+      <p className="muted">{t.chat.plan(tasks.length, all("criteria"), all("checks"))}</p>
+      <ol className={css.tasks}>
+        {tasks.map((task) => (
+          <li key={task.key}>
+            <span>
+              {task.title} <span className="faint mono">{task.key}</span>
+              {task.depends_on.length > 0 && <span className="faint"> {t.chat.after(task.depends_on.join(", "))}</span>}
+            </span>
+            <ul>
+              {task.criteria.map((c) => (
+                <li key={c.id}>
+                  {c.text}
+                  {!c.check && <span className="faint"> ({t.task.byReview})</span>}
+                </li>
+              ))}
+            </ul>
+            <details>
+              <summary>{t.chat.description}</summary>
+              {task.description && <Markdown text={task.description} />}
+              {task.checks.map((check) => (
+                <code key={check.id}>{check.run}</code>
+              ))}
+            </details>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
 

@@ -18,8 +18,39 @@
 
 .why {
   padding: 8px 12px;
+  border-left: 3px solid var(--warn);
   border-radius: 6px;
   background: var(--warn-wash);
+  overflow-wrap: anywhere;
+}
+
+.why strong {
+  color: var(--warn-ink);
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.share {
+  flex: 1;
+  min-width: 0;
+  height: 6px;
+  border: 0;
+  border-radius: 3px;
+  appearance: none;
+  background: var(--line-strong);
+  overflow: hidden;
+}
+
+.share::-webkit-progress-bar {
+  background: var(--line-strong);
+}
+
+.share::-webkit-progress-value {
+  background: var(--good);
+}
+
+.share::-moz-progress-bar {
+  background: var(--good);
 }
 
 .criteria {

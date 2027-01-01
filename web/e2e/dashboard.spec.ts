@@ -36,6 +36,8 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterEach(() => expect(complaints).toEqual([]));
+/** The page refreshes at any moment, so an intercepted answer may still be on its way when a test ends. */
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "wait" }));
 
 async function open(page: Page, objective: string) {
   await page.getByRole("navigation", { name: "Цели в работе" }).getByRole("link", { name: objective }).click();
@@ -308,7 +310,7 @@ test("a blocked task shows what failed", async ({ page }) => {
   await task(page, "Поиск по названию и артикулу").click();
   const details = panel(page, "search");
   await expect(details.getByLabel(hint)).toHaveValue("Закройте скобку."); // the request has moved, the text as well
-  await expect(details.locator("[data-approval=blocked]")).toContainText("Слишком много неудачных попыток");
+  await expect(details.locator("[data-approval=blocked]")).toContainText("Три запуска подряд падают одни и те же проверки без прогресса");
   await details.getByText("Вывод проверки").click();
   await expect(details.locator("pre")).toContainText("SyntaxError");
   await details.getByRole("button", { name: "Закрыть задачу" }).click();
@@ -740,6 +742,24 @@ test("long unbroken titles do not overflow approvals or objective pages", async 
   }
 });
 
+
+test("a two-task draft stays local and survives a reload", async ({ page }) => {
+  const submissions: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/objectives")) submissions.push(r.url());
+  });
+  await page.getByRole("link", { name: "Новая цель" }).click();
+  await page.getByRole("button", { name: "Пример из двух задач" }).click();
+  await expect(page.getByLabel("Название", { exact: true })).toHaveCount(2);
+  await page.getByRole("button", { name: "Сохранить черновик" }).click();
+  await expect(page.getByText("Сохранено на этом устройстве")).toBeVisible();
+  await page.reload();
+  await page.getByText("Черновики проекта", { exact: false }).click();
+  await page.getByRole("button", { name: "Приветствие в терминале с автотестами", exact: true }).click();
+  await expect(page.getByLabel("Название", { exact: true }).last()).toHaveValue("Проверить оба сценария автотестами");
+  expect(submissions).toEqual([]);
+});
+
 test("a conversation, a proposal, and the work that comes out of it", async ({ page }) => {
   const own = page.locator("[data-role=user]");
   const answers = page.locator("[data-role=agent]");
@@ -807,4 +827,254 @@ test("a new conversation: the limit ends, another agent goes on, and the user st
   await page.getByRole("dialog").getByRole("button", { name: "Удалить" }).click();
   await expect(page.getByRole("link", { name: "Новый разговор" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("link", { name: /Знакомство/ })).toHaveCount(0);
+});
+
+const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+
+test("the global pause stops everybody, is seen on every page, and can be lifted", async ({ page, request }) => {
+  const paused = async () => (await call(request, "GET", "/state")).system.paused;
+  const notice = page.locator("[data-paused]");
+  try {
+    await expect(notice).toHaveCount(0);
+    await page.getByRole("button", { name: "Пауза для всех агентов" }).click();
+    await expect(notice).toContainText("Глобальная пауза");
+    expect(await paused()).toBe(true);
+    await expect(page.locator('[data-agent-status="gamma"]')).toHaveAttribute("data-runtime", "paused");
+    await nav(page, "История").click();
+    await expect(page.getByText("NEXUS поставлен на глобальную паузу").first()).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(notice).toBeVisible();
+    expect(await fits(page)).toBeLessThanOrEqual(0);
+    await notice.getByRole("button", { name: "Продолжить работу всех агентов" }).click();
+    await expect(notice).toHaveCount(0);
+    expect(await paused()).toBe(false);
+    await expect(page.getByRole("button", { name: "Пауза для всех агентов" })).toBeVisible();
+  } finally {
+    await call(request, "POST", "/system/resume", {});
+  }
+});
+
+test("the overview says what every agent does, and why the others do not", async ({ page, request }) => {
+  const row = (id: string) => page.locator(`[data-agent-status="${id}"]`);
+  await expect(row("alpha")).toContainText("ждёт сброса лимита");
+  await expect(row("alpha")).toContainText("Лимит исчерпан до");
+  await expect(row("alpha")).toContainText("исчерпан лимит"); // how its last run ended
+  await expect(row("beta")).toContainText("свободен");
+  const { last_run } = (await call(request, "GET", "/state")).agents.find((a: { id: string }) => a.id === "beta");
+  await expect(row("beta").getByRole("link", { name: last_run.task_key })).toHaveAttribute("href", new RegExp(last_run.id));
+
+  // Answers take seconds and problems are rare, so the moment is made up here.
+  await page.route("**/api/state", async (route) => {
+    const answer = await route.fetch();
+    const state = await answer.json();
+    const chat = {
+      id: "msg_x", chat_id: "cht_x", chat_title: "Где цены?", project_id: "p", project_name: "shop-api", agent_id: "scribe",
+      state: "running", created_at: new Date().toISOString(), started_at: new Date().toISOString(), last_step: "ls",
+    };
+    const work = {
+      kind: "chat", id: "msg_x", chat_id: "cht_x", chat_title: "Где цены?", objective_id: null, objective_title: null,
+      task_id: null, task_key: null, started_at: chat.started_at, activity: "ls",
+    };
+    const changes: Record<string, object> = {
+      scribe: { runtime_state: "working", current_work: work },
+      beta: { runtime_state: "unavailable", health: "unavailable", problem: "Не установлен" },
+    };
+    const agents = state.agents.map((a: { id: string }) => ({ ...a, ...changes[a.id] }));
+    await route.fulfill({ response: answer, json: { ...state, agents, active_chats: [chat] } });
+  });
+  await page.reload();
+  await expect(page.getByRole("link", { name: /scribe.*отвечает в чате: Где цены\?/ })).toHaveAttribute("href", /\/chat\/\?id=cht_x/);
+  await expect(row("scribe")).toContainText("работает");
+  await expect(row("scribe").getByRole("link", { name: "чат" })).toBeVisible();
+  await expect(row("beta")).toContainText("недоступен");
+  await expect(row("beta")).toContainText("Не установлен");
+});
+
+test("the diagnostics tell how the system is, and show what went wrong", async ({ page }) => {
+  await page.getByRole("link", { name: "Диагностика" }).click();
+  const region = page.locator("#diagnostics");
+  await expect(region.locator("[data-database=ok]")).toContainText("целостность в порядке");
+  await expect(region).toBeInViewport();
+  await expect(region).toContainText("Зависших запусков нет");
+  await expect(region).toContainText("данные NEXUS занимают");
+  await expect(region).toContainText("Изоляция агентов");
+  await expect(page.locator('[data-agent="alpha"] [data-agent-status]')).toContainText("Последний запуск");
+
+  const asked = page.waitForResponse("**/api/diagnostics");
+  await region.getByRole("button", { name: "Обновить" }).click();
+  expect((await asked).ok()).toBe(true);
+
+  await page.route("**/api/state", async (route) => {
+    const answer = await route.fetch();
+    const state = await answer.json();
+    await route.fulfill({ response: answer, json: { ...state, system: { ...state.system, errors_count: 2 } } });
+  });
+  await page.route("**/api/diagnostics", async (route) => {
+    const answer = await route.fetch();
+    const found = await answer.json();
+    const ts = new Date().toISOString();
+    const names = { objective_id: null, objective_title: null, task_id: null, task_key: null };
+    const stalled = { id: "run_x", kind: "work", agent_id: "gamma", ...names, task_key: "cart", age_seconds: 5400, reason: "supervisor_dead" };
+    const json = {
+      ...found,
+      db: { ...found.db, integrity_ok: false, integrity_detail: "row 7 missing" },
+      stalled_runs: [stalled],
+      recent_errors: [{ id: 1, ts, text: `Сбой: ${"длинный_путь_".repeat(20)}`, ...names }],
+      log_tail: [`ERROR ${"x".repeat(400)}`],
+    };
+    await route.fulfill({ response: answer, json });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(page.getByRole("link", { name: "Диагностика: 2 системные ошибки за сутки" })).toBeVisible();
+  await expect(region.locator("[data-database=damaged]")).toContainText("row 7 missing");
+  await expect(region.locator("[data-stalled]")).toContainText("Управляющий процесс исчез, длится 1 ч 30 мин");
+  await expect(region.locator("[data-errors]")).toContainText("Сбой");
+  await region.getByText("Журнал службы").click();
+  expect(await fits(page)).toBeLessThanOrEqual(0);
+});
+
+test("progress is shown in numbers, and what stands still says why", async ({ page, request }) => {
+  const state = await call(request, "GET", "/state");
+  const shop = state.objectives.find((o: { title: string }) => o.title === SHOP);
+  const tasks: number = Object.values(shop.tasks as Record<string, number>).reduce((a, b) => a + b, 0);
+  const share = Math.floor((shop.tasks.done / tasks) * 100);
+  await open(page, SHOP);
+  const bar = page.getByRole("progressbar", { name: "Выполнение задач" });
+  await expect(bar).toHaveAttribute("aria-valuenow", String(share));
+  await expect(bar.locator("i")).toHaveCount(tasks);
+  await expect(page.locator("[data-part=done]")).toContainText(`готово ${shop.tasks.done}`);
+  await expect(page.locator("[data-part=stuck]")).toContainText("нужна помощь 1");
+
+  await task(page, "Поиск по названию и артикулу").click();
+  const search = panel(page, "search");
+  await expect(search.getByRole("progressbar", { name: "Выполнение критериев" })).toHaveAttribute("value", "1");
+  await expect(search).toContainText("1 из 2");
+  await expect(search).toContainText(/Неудачных попыток: [1-9]/);
+  await expect(search).toContainText("Передач и продолжений:");
+
+  const spec = { title: "Стоит на паузе", autonomy: "manual", tasks: [{ key: "a", title: "Задача А" }] };
+  const { id } = await call(request, "POST", `/projects/${shop.project_id}/objectives`, { spec });
+  try {
+    const { approvals } = await call(request, "GET", `/objectives/${id}`);
+    await call(request, "POST", `/objectives/${id}/pause`, {});
+    await call(request, "POST", `/approvals/${approvals[0].id}`, { approve: true });
+    await page.goto(`${base()}/objective/?id=${id}`);
+    await expect(page.locator("[data-waits]")).toContainText("цель на паузе");
+    await task(page, "Задача А").click();
+    await expect(panel(page, "a").locator("[data-why]")).toContainText("Почему остановилась");
+  } finally {
+    await call(request, "POST", `/objectives/${id}/cancel`, {});
+  }
+});
+
+test("a proposal is adjusted, gets an autonomy, and starts only when confirmed", async ({ page, request }) => {
+  await nav(page, "Чат").click();
+  await expect(page.getByRole("group", { name: "Состояние системы" })).toContainText(/Работает.*готовы \d+ из \d+ агентов.*активных запусков: \d+.*ждут решения: \d+/);
+  for (const name of ["Состояние системы и агентов", "Что сейчас в работе и чего ждёт?", "Разбери проект и предложи улучшения"])
+    await expect(page.getByRole("button", { name })).toBeVisible();
+  const composer = page.getByRole("textbox", { name: "Сообщение" });
+  await page.getByLabel("Проект").selectOption({ label: "shop-api" });
+  await page.getByLabel("Кто отвечает").selectOption("scribe");
+  await page.getByRole("button", { name: "Состояние системы и агентов" }).click();
+  await expect(composer).toHaveValue("Состояние системы и агентов");
+  await composer.press("Enter");
+  await expect(page.locator("[data-role=agent]").last()).toContainText("Каталог читает их как есть");
+  await composer.fill("Предложи цель");
+  await composer.press("Enter");
+
+  const card = page.locator("[data-proposal]");
+  await expect(card).toContainText("План: 1 задача, 2 критерия, 2 проверки");
+  await expect(card.getByText("Есть модуль help.py")).toBeVisible(); // what has to hold is read before the decision
+  const mode = card.getByRole("group", { name: "Самостоятельность" });
+  await expect(mode.getByRole("button", { name: "Под надзором" })).toHaveAttribute("aria-pressed", "true");
+  const confirm = card.getByRole("button", { name: "Подтвердить и запустить" });
+  await card.getByRole("button", { name: "Изменить название и описание" }).click();
+  await card.getByLabel("Название цели").fill("");
+  await expect(confirm).toBeDisabled();
+  await card.getByLabel("Название цели").fill("Справка для новичков");
+  await card.getByLabel("Описание цели").fill("Самое нужное на одной странице.");
+  await mode.getByRole("button", { name: "Ручной" }).click();
+  await expect(card).toContainText("когда вы его согласуете");
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await fits(page)).toBeLessThanOrEqual(0);
+  const titles = async () => (await call(request, "GET", "/state")).objectives.map((o: { title: string }) => o.title);
+  expect(await titles()).not.toContain("Справка для новичков"); // looking and choosing start nothing
+
+  await confirm.click();
+  await expect(card).toHaveAttribute("data-proposal", "started");
+  await expect(card.getByRole("heading", { name: "Справка для новичков" })).toBeVisible();
+  await expect(card.getByRole("progressbar", { name: "Выполнение задач" })).toHaveAttribute("aria-valuenow", "0");
+  const created = (await call(request, "GET", "/state")).objectives.find((o: { title: string }) => o.title === "Справка для новичков");
+  expect(created).toMatchObject({ autonomy: "manual", description: "Самое нужное на одной странице." });
+  try {
+    await card.getByRole("button", { name: "Согласовать план" }).click();
+    await expect(card.locator("[data-approval=plan]")).toHaveCount(0);
+    await call(request, "POST", `/objectives/${created.id}/pause`, {});
+    await expect(card.locator("[data-waits]")).toContainText("цель на паузе");
+    expect(await fits(page)).toBeLessThanOrEqual(0);
+  } finally {
+    await call(request, "POST", `/objectives/${created.id}/cancel`, {});
+  }
+});
+
+test("ORBIT gets its access through the page of integrations, and loses it there", async ({ page, context }) => {
+  // Stands in for ORBIT, so that the test never reaches a real one on this computer.
+  await context.route("http://localhost:8000/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<title>ORBIT</title><script>
+        addEventListener("message", (event) => {
+          if (event.data?.type !== "nexus:grant") return;
+          document.title = "key " + event.data.key.length;
+          opener.postMessage({ type: "orbit:linked" }, event.origin);
+        });
+        opener.postMessage({ type: "orbit:ready" }, "*");
+      </script>`,
+    }),
+  );
+  await nav(page, "Интеграции").click();
+  await expect(page.getByRole("heading", { level: 1, name: "Интеграции" })).toBeVisible();
+  await page.getByLabel("Проект для ORBIT").selectOption({ label: "shop-api" });
+  const [orbit] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.getByRole("button", { name: "Подключить ORBIT" }).click(),
+  ]);
+  expect(orbit.url()).toBe("http://localhost:8000/?nexus=connect");
+  await expect(page.getByText("Помощник NEXUS подключён в ORBIT.")).toBeVisible();
+  await expect(orbit).toHaveTitle(/^key [1-9]\d+$/);
+  await expect(page.getByText("Доступ открыт для проекта")).toContainText("shop-api");
+  await orbit.close();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await fits(page)).toBeLessThanOrEqual(0);
+  await page.getByRole("button", { name: "Отключить ORBIT" }).click();
+  await expect(page.getByText("Доступ ORBIT отозван.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Подключить ORBIT" })).toBeVisible();
+});
+
+test("NEXUS Desktop is told what waits, and its messages for ORBIT stay as they are", async ({ page, request }) => {
+  await page.addInitScript(() => {
+    const posted: unknown[] = [];
+    Object.assign(window, { posted });
+    const chrome = (window as unknown as { chrome?: object }).chrome ?? {};
+    Object.defineProperty(window, "chrome", { configurable: true, value: { ...chrome, webview: { postMessage: (m: unknown) => posted.push(m) } } });
+  });
+  await page.reload();
+  const posted = () => page.evaluate(() => (window as unknown as { posted: unknown[] }).posted);
+  await page.getByRole("button", { name: "Уведомления" }).click();
+  await expect(page.getByRole("button", { name: "Уведомления" })).toHaveAttribute("aria-pressed", "true");
+  await page.evaluate(() => (document.hasFocus = () => false));
+  const { projects } = await call(request, "GET", "/state");
+  const spec = { title: "Для трея", autonomy: "manual", tasks: [{ key: "a", title: "A" }] };
+  const { id } = await call(request, "POST", `/projects/${projects[0].id}/objectives`, { spec });
+  try {
+    const url = `${base()}/objective/?id=${id}`;
+    await expect.poll(posted).toEqual([{ type: "notify", title: "Согласовать план", body: "Для трея", url }]);
+    await nav(page, "Интеграции").click();
+    await page.getByRole("button", { name: "Подключить ORBIT" }).click();
+    await expect.poll(async () => (await posted()).at(-1)).toBe("orbit-integrations");
+  } finally {
+    await call(request, "POST", `/objectives/${id}/cancel`, {});
+  }
 });

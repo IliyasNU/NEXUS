@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -68,12 +68,68 @@ def parse_progress(text: str) -> dict[str, list[str]]:
     return {key: items[:50] for key, items in result.items()}
 
 
+def _norm(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def _dedup(items: Iterable[str], *, exclude: set[str] | None = None, limit: int = 50) -> list[str]:
+    seen = set(exclude or ())
+    out: list[str] = []
+    for raw in items:
+        item = one_line(str(raw))
+        key = item.lower()
+        if not item or key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _merge_progress(checkpoints: list[Row], criteria: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Combine non-empty progress items across task checkpoints so brief interrupted runs never wipe notes."""
+    if not checkpoints:
+        return {}
+    done = _dedup(item for cp in checkpoints for item in (cp.get("progress") or {}).get("done") or [])
+    decisions = _dedup(item for cp in checkpoints for item in (cp.get("progress") or {}).get("decisions") or [])
+    risks = _dedup(item for cp in checkpoints for item in (cp.get("progress") or {}).get("risks") or [])
+    passed_norm = {
+        _norm(text) for c in criteria if c["status"] == "passed" for text in (c["id"], f"{c['id']}: {c['text']}")
+    }
+    done_norm = {_norm(item) for item in done} | passed_norm
+    remaining = _dedup(
+        (item for cp in checkpoints for item in (cp.get("progress") or {}).get("remaining") or []),
+        exclude=done_norm,
+    )
+    if not (done or remaining or decisions or risks):
+        return {}
+    return {"done": done, "remaining": remaining, "decisions": decisions, "risks": risks}
+
+
 def progress_file(packet: dict[str, Any]) -> str:
     """The file a run starts with: what is known so far, for the agent to keep current."""
-    done = [f"{c['id']}: {c['text']}" for c in packet["criteria"] if c["status"] == "passed"]
-    remaining = [f"{c['id']}: {c['text']}" for c in packet["criteria"] if c["status"] != "passed"]
+    criteria = packet.get("criteria") or []
+    progress = (packet.get("claims") or {}).get("progress") or {}
+    memory = packet.get("memory") or []
+    passed_lines = [f"{c['id']}: {c['text']}" for c in criteria if c["status"] == "passed"]
+    unpassed_lines = [f"{c['id']}: {c['text']}" for c in criteria if c["status"] != "passed"]
+    passed_norm = {
+        _norm(text) for c in criteria if c["status"] == "passed" for text in (c["id"], f"{c['id']}: {c['text']}")
+    }
+    unpassed_norm = {_norm(f"{c['id']}: {c['text']}") for c in criteria if c["status"] != "passed"}
+
+    extra_done = _dedup(progress.get("done") or [], exclude=unpassed_norm)
+    done = _dedup([*passed_lines, *extra_done])
+    done_norm = {_norm(item) for item in done} | passed_norm
+    extra_remaining = _dedup(progress.get("remaining") or [], exclude=done_norm)
+    remaining = _dedup([*unpassed_lines, *extra_remaining])
+    decisions = _dedup(
+        [*(progress.get("decisions") or []), *(m["text"] for m in memory if m.get("kind") == "decision")]
+    )
+    risks = _dedup([*(progress.get("risks") or []), *(m["text"] for m in memory if m.get("kind") == "risk")])
     parts = ["# Progress", "", "Keep this file current while you work. It is all the next agent gets to see.", ""]
-    for heading, items in (("Done", done), ("Remaining", remaining), ("Decisions", []), ("Risks", [])):
+    for heading, items in (("Done", done), ("Remaining", remaining), ("Decisions", decisions), ("Risks", risks)):
         parts += [f"## {heading}", *(f"- {item}" for item in items), ""]
     return "\n".join(parts)
 
@@ -142,18 +198,23 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
     r = db.runs.c
     history = tx.find(db.runs, r.task_id == task["id"], r.kind == "work", r.state == "finished", order=r.seq)
     verification = latest_verification(tx, task)
-    checkpoint = tx.first(
-        select(db.checkpoints)
-        .where(db.checkpoints.c.task_id == task["id"])
-        .order_by(db.checkpoints.c.created_at.desc())
-        .limit(1)
-    )
+    criteria = criteria_status(task, verification)
+    c = db.checkpoints.c
+    checkpoints = tx.find(db.checkpoints, c.task_id == task["id"], order=(c.created_at, c.seq))
     base, start = task["base_commit"], run["start_commit"]
     changes = hub.changes(base, start) if base != start else []
     names = {a["id"]: a["name"] for a in tx.all(select(db.agents.c.id, db.agents.c.name))}
     feedback = task["feedback"]
     failing = [r for r in (verification or {}).get("results", []) if not r["passed"]] + feedback.get("failing", [])
     last = history[-1] if history else None
+    todo = next(
+        (
+            list(items)[:50]
+            for h in reversed(history)
+            if isinstance((items := (h.get("signals") or {}).get("todo")), list) and items
+        ),
+        [],
+    )
     conflicts = feedback.get("conflicts", [])
     if not task["merge_parent"]:  # otherwise the markers are only created together with the workspace
         conflicts = unresolved_conflicts(hub, start, conflicts)
@@ -171,7 +232,7 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
         "objective": {"title": objective["title"], "description": objective["description"]},
         "task": {k: task[k] for k in ("id", "key", "title", "description", "paths")},
         # facts
-        "criteria": criteria_status(task, verification),
+        "criteria": criteria,
         "workspace": {
             "base_commit": base,
             "start_commit": start,
@@ -186,6 +247,7 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
             {
                 "agent": names.get(h["agent_id"], "unknown"),
                 "outcome": h["outcome"],
+                "error": clip(h["error"] or "", 300),
                 "started_at": h["started_at"],
                 "finished_at": h["finished_at"],
                 "changed_files": h["end_commit"] != h["start_commit"],
@@ -197,7 +259,8 @@ def build_packet(tx: Tx, hub: Hub, task: Row, run: Row) -> dict[str, Any]:
         "human_note": feedback.get("human", ""),
         # claims
         "claims": {
-            "progress": checkpoint["progress"] if checkpoint else {},
+            "progress": _merge_progress(checkpoints, criteria),
+            "todo": todo,
             "last_message": clip((last or {}).get("summary") or "", 2000),
             "activity": _activity(tx, last) if last else [],
         },
@@ -274,16 +337,29 @@ def render(packet: dict[str, Any], protected: list[str]) -> str:
         how = f" Checked with `{c['command']}`." if c["command"] else " Judged by an independent reviewer."
         out.append(f"- [{marks[c['status']]}] **{c['id']}**: {c['text']}{how}")
     out.append("")
+    passed_criteria = [c["id"] for c in packet["criteria"] if c["status"] == "passed"]
+    remaining_criteria = [c["id"] for c in packet["criteria"] if c["status"] != "passed"]
     if work["merged_with"]:
         out += ["The files now include other finished work. The status is from before that merge: check again.", ""]
-    elif any(c["status"] == "passed" for c in packet["criteria"]):
-        out += ["The status was established by NEXUS on exactly these files. Keep what passes passing.", ""]
+    elif passed_criteria:
+        passed_list = ", ".join(f"`{cid}`" for cid in passed_criteria)
+        focus = (
+            f" Focus on the remaining criteria: {', '.join(f'`{cid}`' for cid in remaining_criteria)}."
+            if remaining_criteria
+            else ""
+        )
+        out += [
+            f"The status was established by NEXUS on exactly these files. Already verified and passing: {passed_list}. "
+            f"Do not redo already passing verified work; keep what passes passing.{focus}",
+            "",
+        ]
 
     if started:
         out += ["## What happened before", ""]
         for h in packet["history"]:
             changed = "" if h["changed_files"] else " It changed no files."
-            out.append(f"- {h['agent']} {OUTCOMES.get(h['outcome'], h['outcome'])}.{changed}")
+            reason = f" Stop reason: {one_line(clip(h['error'], 300))}." if h.get("error") else ""
+            out.append(f"- {h['agent']} {OUTCOMES.get(h['outcome'], h['outcome'])}.{changed}{reason}")
         out.append("")
     if work["changes_total"]:
         out += [f"## Changes since the task began ({work['changes_total']} files)", ""]
@@ -339,7 +415,8 @@ def _render_context(packet: dict[str, Any]) -> list[str]:
         ]
     claims = packet["claims"]
     progress = claims["progress"]
-    if others or any(progress.values()) or claims["last_message"] or claims["activity"]:
+    todo = claims.get("todo") or []
+    if others or any(progress.values()) or todo or claims["last_message"] or claims["activity"]:
         out += [
             "## Notes from previous agents",
             "",
@@ -353,6 +430,17 @@ def _render_context(packet: dict[str, Any]) -> list[str]:
         for key in ("done", "remaining", "risks"):
             if progress.get(key):
                 out += [f"{SECTIONS[key]}, according to the last agent:", *(f"- {item}" for item in progress[key]), ""]
+        if todo:
+            out += ["Todo list from the previous agent:"]
+            for item in todo:
+                if isinstance(item, dict):
+                    mark = "x" if item.get("done") else " "
+                    text = one_line(str(item.get("text") or ""))
+                    if text:
+                        out.append(f"- [{mark}] {text}")
+                elif text := one_line(str(item)):
+                    out.append(f"- {text}")
+            out.append("")
         if claims["last_message"]:
             out += ["Its last message:", "", _fence(claims["last_message"]), ""]
         elif claims["activity"]:

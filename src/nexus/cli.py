@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 import logging
 import os
 import shlex
@@ -314,18 +315,23 @@ def demo(
 
 
 @app.command(rich_help_panel=RUN)
-def doctor() -> None:
+def doctor(
+    as_json: Annotated[bool, typer.Option("--json", help="Вывести диагностику в формате JSON")] = False,
+) -> None:
     """Проверить, всё ли готово к работе на этом компьютере."""
     from . import daemon
 
     home = config.load()
     problems = 0
+    checks: list[dict[str, Any]] = []
 
     def line(ok: bool | None, what: str, detail: str = "") -> None:
         nonlocal problems
         problems += ok is False
-        mark = {True: "[green]✓[/green]", False: "[red]✗[/red]", None: "[yellow]![/yellow]"}[ok]
-        console.print(f"{mark} {what}" + (f"  [dim]{escape(detail)}[/dim]" if detail else ""), soft_wrap=True)
+        checks.append({"name": what, "ok": ok, "detail": detail})
+        if not as_json:
+            mark = {True: "[green]✓[/green]", False: "[red]✗[/red]", None: "[yellow]![/yellow]"}[ok]
+            console.print(f"{mark} {what}" + (f"  [dim]{escape(detail)}[/dim]" if detail else ""), soft_wrap=True)
 
     git: list[str] = []
     if shutil.which("git"):
@@ -335,7 +341,7 @@ def doctor() -> None:
     line(sys.version_info >= (3, 12), "Python 3.12 или новее", sys.version.split()[0])
     on_windows_disk = str(home.home).startswith("/mnt/")
     line(not on_windows_disk, "Служебный каталог на диске Linux", str(home.home))
-    if on_windows_disk:
+    if on_windows_disk and not as_json:
         console.print("   Перенесите его: на дисках Windows не работают блокировки файлов. Задайте NEXUS_HOME=~/.nexus")
     free, taken = background.free_space(home) / 1e9, size_of(home.home) / 1e9
     line(free > 5 or None, "Место на диске", f"свободно {free:.0f} ГБ, NEXUS занимает {taken:.1f} ГБ")
@@ -346,11 +352,27 @@ def doctor() -> None:
         line(True, "Изоляция агентов (bubblewrap)")
     else:
         line(False if home.isolation == "bwrap" else None, "Изоляция агентов не работает", messages.detail(why))
+    diag: dict[str, Any] | None = None
+    db_error = ""
     try:
         found = Nexus(home)
+        with found.store.read() as tx:
+            diag = queries.diagnostics(tx, home)
         line(True, "База данных", "SQLite" if found.store.sqlite else "PostgreSQL")
+        if diag["db"]["integrity_ok"]:
+            line(True, "Целостность базы данных", diag["db"]["integrity_detail"])
+        else:
+            line(False, "Целостность базы данных", diag["db"]["integrity_detail"])
+        if diag["stalled_runs"]:
+            ids = ", ".join(r["id"] for r in diag["stalled_runs"][:5])
+            line(None, f"Зависшие запуски: {len(diag['stalled_runs'])}", ids)
+        else:
+            line(True, "Зависшие запуски", "нет")
+        if diag["paused"]:
+            line(None, "NEXUS на глобальной паузе", "nexus resume-all")
     except Exception as error:
-        line(False, "База данных", str(error))
+        db_error = str(error)
+        line(False, "База данных", db_error)
     if daemon_running(home.home):
         line(True, "NEXUS запущен")
     else:
@@ -378,7 +400,48 @@ def doctor() -> None:
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         if os.environ.get(name):
             line(None, f"Задана переменная {name}", "NEXUS не передаёт её агентам, чтобы не включилась платная оплата")
+    if as_json:
+        payload: dict[str, Any] = {
+            **(
+                diag
+                or {
+                    "version": __version__,
+                    "running": daemon_running(home.home),
+                    "paused": False,
+                    "db": {
+                        "backend": "sqlite" if home.db_url.startswith("sqlite") else "postgresql",
+                        "schema_version": None,
+                        "integrity_ok": False,
+                        "integrity_detail": db_error,
+                    },
+                    "disk": {"free_bytes": background.free_space(home), "home_bytes": size_of(home.home)},
+                    "isolation": {"mode": home.isolation, "works": works, "detail": messages.detail(why)},
+                    "counts": {},
+                    "stalled_runs": [],
+                    "recent_errors": [],
+                    "agents": [],
+                    "log_tail": [],
+                }
+            ),
+            "ok": problems == 0,
+            "problems": problems,
+            "checks": checks,
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     raise typer.Exit(1 if problems else 0)
+
+
+@app.command(rich_help_panel=RUN)
+def backup(
+    path: Annotated[Path, typer.Argument(metavar="PATH", help="Файл для резервной копии базы данных")],
+) -> None:
+    """Создать резервную копию базы данных SQLite с проверкой целостности."""
+    info = nexus().backup_database(path)
+    size_kb = info["size_bytes"] / 1024
+    console.print(
+        f"Резервная копия создана: {escape(info['path'])} ({size_kb:.1f} КБ, целостность проверена).",
+        soft_wrap=True,
+    )
 
 
 # -- objectives --------------------------------------------------------------------------------------
@@ -623,6 +686,24 @@ def pause(given: Id) -> None:
 def resume(given: Id) -> None:
     """Продолжить после паузы."""
     on_work(given, lambda n, i: n.set_held("task", i, False), lambda n, i: n.set_held("objective", i, False))
+
+
+@app.command("pause-all", rich_help_panel=CONTROL)
+def pause_all() -> None:
+    """Поставить весь NEXUS на паузу. Новые запуски агентов не начнутся, текущие сохранят контрольную точку."""
+    found = nexus()
+    found.set_paused(True)
+    console.print("NEXUS поставлен на паузу.")
+    remind_daemon(found, LATER)
+
+
+@app.command("resume-all", rich_help_panel=CONTROL)
+def resume_all() -> None:
+    """Снять глобальную паузу NEXUS."""
+    found = nexus()
+    found.set_paused(False)
+    console.print("Глобальная пауза снята.")
+    remind_daemon(found)
 
 
 @app.command(rich_help_panel=CONTROL)

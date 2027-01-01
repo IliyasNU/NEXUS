@@ -35,6 +35,7 @@ from ..service import (
     add_memory,
     as_suggested,
     install_plan,
+    is_paused,
     record_work_run,
     run_refs,
 )
@@ -52,6 +53,8 @@ PROCESSES = (db.runs, db.chat_messages)
 MAX_REPAIRS = 2
 MAX_REVIEW_ROUNDS = 3
 MAX_WORKER_CRASHES = 3
+STALLED_OUTCOMES = ("failed", "timeout", "provider_error", "interrupted", "handed_back", "expired")
+"""Outcomes that, when repeated 4 times without any commit change, mean the task is stuck."""
 SWEEP_INTERVAL = 30.0
 PATIENCE = 2.0
 """Seconds a tick waits for what it has begun. In a large repository git needs longer, and then that goes on
@@ -75,6 +78,7 @@ class Engine:
         self.answers = Answers(self.runs)
         self.wake = threading.Event()
         self._errors: dict[str, str] = {}
+        self.last_tick_at: str | None = None
         self._started = False
         self._swept = 0.0
         self._clock = time.time() - time.monotonic()
@@ -149,6 +153,19 @@ class Engine:
         if time.monotonic() - self._swept > SWEEP_INTERVAL:
             self._swept = time.monotonic()
             self._beside({"sweep": (self._sweep,)})
+        live = {
+            "pools",
+            "dispatch",
+            "sweep",
+            *self._jobs,
+            *(x["id"] for x in runs),
+            *(x["id"] for x in answers),
+            *(x["id"] for x in objectives),
+        }
+        for key in list(self._errors):
+            if key not in live:
+                self._errors.pop(key, None)
+        self.last_tick_at = now()
 
     def _beside(self, work: dict[str, tuple[Any, ...]]) -> None:
         """Do this in threads, one for each name at a time, and wait a moment for the results."""
@@ -196,10 +213,30 @@ class Engine:
 
     def _sweep(self) -> None:
         """Remove what nobody needs any more: remains of a power failure, old output and old workspaces."""
+        hub_paths = list(self.config.hubs.iterdir())
+        asset_paths = list(self.config.assets.iterdir())
+        run_paths = list(self.config.runs.iterdir())
+        workspace_paths = list(self.config.workspaces.iterdir()) if not self.config.keep_workspaces else []
         with self.store.read() as tx:
-            known = {x["id"] for table in (db.projects, db.objectives, *PROCESSES) for x in tx.all(select(table.c.id))}
-        for folder in (self.config.hubs, self.config.assets, self.config.runs):
-            for path in folder.iterdir():
+            project_ids = {x["id"] for x in tx.all(select(db.projects.c.id))}
+            objective_ids = {x["id"] for x in tx.all(select(db.objectives.c.id))}
+            run_rows = tx.all(select(db.runs.c.id, db.runs.c.state, db.runs.c.kind, db.runs.c.task_id, db.runs.c.seq))
+            chat_rows = tx.all(select(db.chat_messages.c.id, db.chat_messages.c.state))
+            task_rows = tx.all(select(db.tasks.c.id, db.tasks.c.state))
+        processes = {x["id"]: x["state"] for x in [*run_rows, *chat_rows]}
+        known = project_ids | objective_ids | set(processes)
+        unfinished_tasks = {x["id"] for x in task_rows if x["state"] not in TASK_FINAL}
+        latest_work: dict[str, tuple[int, str]] = {}
+        for row in run_rows:
+            task_id = row["task_id"]
+            if row["kind"] == "work" and task_id in unfinished_tasks:
+                prev = latest_work.get(task_id)
+                if prev is None or row["seq"] > prev[0]:
+                    latest_work[task_id] = (row["seq"], row["id"])
+        keep_workspaces = {run_id for _, run_id in latest_work.values()}
+
+        for paths in (hub_paths, asset_paths, run_paths):
+            for path in paths:
                 if path.stem not in known and _age(path) > ORPHAN_AGE:
                     shutil.rmtree(path, ignore_errors=True)
         for hub in self.config.hubs.iterdir():
@@ -207,26 +244,16 @@ class Engine:
                 if _age(lock) > LOCK_AGE:
                     lock.unlink(missing_ok=True)
             Hub(hub).tidy()
-        for path in self.config.runs.iterdir() if self.config.keep_logs_days else ():
-            if _age(path) > self.config.keep_logs_days * 86400:
-                with self.store.read() as tx:
-                    run = _process(tx, path.name)
-                if run and run["state"] == "finished":
+        if self.config.keep_logs_days:
+            cutoff = self.config.keep_logs_days * 86400
+            for path in run_paths:
+                if _age(path) > cutoff and processes.get(path.name) == "finished":
                     shutil.rmtree(path, ignore_errors=True)
-        for path in self.config.workspaces.iterdir() if not self.config.keep_workspaces else ():
-            with self.store.read() as tx:
-                run = _process(tx, path.name)
-                if run and (run["state"] != "finished" or self._is_latest(tx, run)):
-                    continue
+        for path in workspace_paths:
+            state = processes.get(path.name)
+            if state is not None and (state != "finished" or path.name in keep_workspaces):
+                continue
             shutil.rmtree(path, ignore_errors=True)
-
-    def _is_latest(self, tx: Tx, run: Row) -> bool:
-        """Whether this is what an unfinished task looks like now. The user may want to see it. Copies of a large
-        repository from every attempt before it would only fill the disk."""
-        r, task = db.runs.c, tx.maybe(db.tasks, run.get("task_id"))
-        if run.get("kind") != "work" or not task or task["state"] in TASK_FINAL:
-            return False
-        return tx.find(db.runs, r.task_id == task["id"], r.kind == "work", order=r.seq.desc(), limit=1)[0] == run
 
     # -- results of work -----------------------------------------------------------------------
 
@@ -287,9 +314,17 @@ class Engine:
     def _requeue(self, tx: Tx, task: Row, reason: str, **values: Any) -> None:
         """Back to the queue for another run, unless this is going nowhere."""
         r = db.runs.c
-        recent = tx.find(db.runs, r.task_id == task["id"], r.kind == "work", order=r.seq.desc(), limit=3)
-        # Being interrupted is not the task's fault, so only runs that had their chance count.
-        idle = [x for x in recent if x["start_commit"] == x["end_commit"] and x["outcome"] in ("completed", *FAILURES)]
+        recent = tx.find(
+            db.runs, r.task_id == task["id"], r.kind == "work", r.state == "finished", order=r.seq.desc(), limit=4
+        )
+        # Being interrupted is not the task's fault, so only runs that had their chance count — unless
+        # four consecutive stalled attempts leave the commit unchanged.
+        idle3 = len(recent) >= 3 and all(
+            x["start_commit"] == x["end_commit"] and x["outcome"] in ("completed", *FAILURES) for x in recent[:3]
+        )
+        stalled4 = len(recent) >= 4 and all(
+            x["start_commit"] == x["end_commit"] and x["outcome"] in STALLED_OUTCOMES for x in recent[:4]
+        )
         why = None
         if reason == "checks_tampered":
             why = reason  # nothing that is checked with them would mean anything
@@ -299,8 +334,10 @@ class Engine:
             why = "too_many_failures"
         elif task["continuations"] >= self.config.max_continuations:
             why = "too_many_continuations"
-        elif len(idle) == 3:
+        elif idle3 or stalled4:
             why = "no_progress"
+        elif _repeated_check_failure(tx, task, recent[:3]):
+            why = "repeated_failure"
         if why:
             self._block(tx, task, why, **values)
         else:
@@ -342,8 +379,10 @@ class Engine:
             if verdict is None:
                 outcome, error = self.runs.outcome(run, result)
                 stderr = self.runs.directory(run).stderr
-                error = clip(stderr.read_text(errors="replace"), 1000, tail=True) if stderr.exists() else error
-                if self.runs.close(tx, run, outcome, error or "the check ended without a result"):
+                stderr_text = (
+                    clip(stderr.read_text(errors="replace"), 1000, tail=True).strip() if stderr.exists() else ""
+                )
+                if self.runs.close(tx, run, outcome, stderr_text or error or "the check ended without a result"):
                     self._verify_without_verdict(tx, run, task, objective)
                 return
             if not self.runs.close(tx, run, "completed", ""):
@@ -403,6 +442,8 @@ class Engine:
     # -- review ------------------------------------------------------------------------------
 
     def _advance_review(self, tx: Tx, objective: Row, task: Row) -> None:
+        if is_paused(tx):
+            return
         r, a, v = db.runs.c, db.approvals.c, db.reviews.c
         if tx.find(db.runs, r.task_id == task["id"], r.kind == "review", r.state != "finished"):
             return
@@ -483,6 +524,8 @@ class Engine:
     # -- planning ----------------------------------------------------------------------------
 
     def _advance_planning(self, tx: Tx, objective: Row) -> None:
+        if is_paused(tx):
+            return
         r = db.runs.c
         mine = tx.find(db.runs, r.objective_id == objective["id"], r.kind == "plan", order=r.created_at)
         if any(x["state"] != "finished" for x in mine):
@@ -720,6 +763,8 @@ class Engine:
     def _dispatch(self) -> None:
         started = False
         with self.store.write() as tx:
+            if is_paused(tx):
+                return
             t, o = db.tasks.c, db.objectives.c
             ready = tx.all(
                 select(db.tasks)
@@ -787,8 +832,45 @@ def _age(path: Path) -> float:
         return 0.0
 
 
-def _process(tx: Tx, process_id: str) -> Row | None:
-    return next((row for table in PROCESSES if (row := tx.maybe(table, process_id))), None)
+def _repeated_check_failure(tx: Tx, task: Row, recent: list[Row]) -> bool:
+    """Whether 3 consecutive finished work runs ended with identical failing check IDs and no criteria growth."""
+    if len(recent) < 3:
+        return False
+    chron = list(reversed(recent[:3]))
+    v = db.verifications.c
+    vers = tx.find(db.verifications, v.task_id == task["id"], v.purpose == "task", order=v.created_at)
+    if len(vers) < 3:
+        return False
+    matched: list[Row] = []
+    used_ids: set[str] = set()
+    for idx, run in enumerate(chron):
+        after = run["finished_at"] or run["created_at"]
+        before = chron[idx + 1]["created_at"] if idx + 1 < len(chron) else None
+        found = None
+        for ver in vers:
+            if ver["id"] in used_ids or ver["commit_sha"] != run["end_commit"]:
+                continue
+            if ver["created_at"] < after:
+                continue
+            if before is not None and ver["created_at"] > before:
+                continue
+            found = ver
+        if found is None:
+            return False
+        used_ids.add(found["id"])
+        matched.append(found)
+    failing_sets = [frozenset(r["id"] for r in ver["results"] if not r["passed"]) for ver in matched]
+    if not failing_sets[0] or not (failing_sets[0] == failing_sets[1] == failing_sets[2]):
+        return False
+    passed_counts = [_passed_criteria_count(task, ver) for ver in matched]
+    return passed_counts[1] <= passed_counts[0] and passed_counts[2] <= passed_counts[1]
+
+
+def _passed_criteria_count(task: Row, verification: Row) -> int:
+    results = {r["id"]: bool(r.get("passed")) for r in verification.get("results", [])}
+    if task["criteria"]:
+        return sum(1 for c in task["criteria"] if c.get("check") and results.get(c["check"]) is True)
+    return sum(1 for ok in results.values() if ok)
 
 
 def _failed(attempts: list[Row]) -> set[str]:

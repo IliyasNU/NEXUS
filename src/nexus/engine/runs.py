@@ -9,8 +9,11 @@ import json
 import sys
 import time
 from collections.abc import Callable
+from datetime import UTC
 from pathlib import Path
 from typing import Any
+
+from sqlalchemy import func, select
 
 from .. import db, isolation
 from ..agents.base import Adapter, Job, base_environment, fold
@@ -19,12 +22,15 @@ from ..db import Row, Tx
 from ..faults import fault
 from ..runner.rundir import RunDir, Spec
 from ..service import EXTERNAL_LEASE, Nexus, record_quota, run_refs, stop_runs
-from ..util import NexusError, age_seconds, clip, from_epoch, in_seconds, new_id, now, write_json
+from ..util import NexusError, age_seconds, clip, from_epoch, in_seconds, iso, new_id, now, parse_iso, write_json
 from . import handoff, prompts, verify_worker
 from .states import planning_answers
 
 FAILURES = ("failed", "timeout", "setup_failed")
 """Outcomes that say something about the attempt itself, not about quota, sign-in or restarts."""
+PROVIDER_BACKOFF = (120, 300, 900)
+"""Progressive backoff in seconds for repeated provider_error outcomes on the same pool within an hour."""
+PROVIDER_BACKOFF_WINDOW = 3600.0
 INTENT_OUTCOME = {
     "pause": "paused",
     "cancel": "cancelled",
@@ -482,7 +488,7 @@ class Runs:
         if outcome == "quota_exhausted":
             self._exhaust(tx, run, pool, error)
         elif outcome == "provider_error":
-            self._set_exhausted(tx, pool, error, in_seconds(120), "assumed")
+            self._set_exhausted(tx, pool, error, in_seconds(_provider_backoff(tx, pool["id"])), "assumed")
         elif outcome in ("auth_error", "agent_unavailable"):
             detail = f"{outcome}: {clip(error, 500)}"
             tx.update(db.agents, run["agent_id"], health="unavailable", health_detail=detail, probed_at=now())
@@ -512,7 +518,7 @@ class Runs:
         if run["stop_intent"] == "simulated_quota":
             self._set_exhausted(tx, pool, "simulated by the user", in_seconds(600), "simulated")
             return
-        resets_at = from_epoch((run["signals"].get("limit") or {}).get("resets_at"))
+        resets_at = _iso_reset((run["signals"].get("limit") or {}).get("resets_at"))
         source = "reported" if resets_at else "assumed"
         self._set_exhausted(tx, pool, message, resets_at or in_seconds(self.config.unknown_reset_backoff), source)
 
@@ -543,6 +549,49 @@ def checks_for(tx: Tx, objective: Row, task: Row | None, purpose: str) -> list[d
 def window_of(raw: dict[str, Any]) -> dict[str, Any]:
     resets = raw.get("resets_at")
     return {**raw, "resets_at": from_epoch(resets) if isinstance(resets, int | float) else resets}
+
+
+def _provider_backoff(tx: Tx, pool_id: str) -> int:
+    """Escalate wait time (120s -> 300s -> 900s) as provider_error outcomes accumulate on a pool within an hour."""
+    cutoff = in_seconds(-PROVIDER_BACKOFF_WINDOW)
+    r, m = db.runs.c, db.chat_messages.c
+    run_errors = int(
+        tx.scalar(
+            select(func.count())
+            .select_from(db.runs)
+            .where(r.pool_id == pool_id, r.outcome == "provider_error", r.finished_at >= cutoff)
+        )
+        or 0
+    )
+    chat_errors = int(
+        tx.scalar(
+            select(func.count())
+            .select_from(db.chat_messages)
+            .where(m.pool_id == pool_id, m.outcome == "provider_error", m.finished_at >= cutoff)
+        )
+        or 0
+    )
+    recent = max(run_errors + chat_errors, 1)
+    return PROVIDER_BACKOFF[min(recent - 1, len(PROVIDER_BACKOFF) - 1)]
+
+
+def _iso_reset(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        try:
+            return from_epoch(value)
+        except (ValueError, OverflowError, OSError):
+            return None
+    if isinstance(value, str) and value.strip():
+        try:
+            moment = parse_iso(value.strip())
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return iso(moment)
+    return None
 
 
 def _small(data: dict[str, Any]) -> dict[str, Any]:

@@ -7,7 +7,7 @@ import subprocess
 from typing import Any
 
 from ..util import clip
-from .base import Adapter, Capabilities, Event, Job, Launch, Probe, classify, json_line
+from .base import Adapter, Capabilities, Event, Job, Launch, Probe, classify, extract_reset_at, json_line
 
 EDITING = ["Edit", "Write"]
 READING = ["Bash", "Read", "Glob", "Grep"]
@@ -85,7 +85,7 @@ class ClaudeCode(Adapter):
         if raw.get("subtype") == "api_retry":
             limit = raw.get("usage_limit") or {}
             if limit:
-                return [Event("limit", "Usage limit reached", {"resets_at": limit.get("resets_at")})]
+                return [Event("limit", "Usage limit reached", {"resets_at": extract_reset_at(limit)})]
             if raw.get("error") == "authentication_failed":
                 return [Event("auth", "Claude Code is not signed in")]
             return [Event("note", f"Retrying after: {raw.get('error') or 'API error'}")]
@@ -133,7 +133,10 @@ class ClaudeCode(Adapter):
         # A run that hits a limit still reports subtype "success", so `is_error` decides.
         ok = not raw.get("is_error") and raw.get("subtype") == "success"
         if not ok:
-            events.append(classify(text or str(raw.get("subtype") or "unknown error")))
+            problem = classify(text or str(raw.get("subtype") or "unknown error"))
+            if problem.kind == "limit" and (resets_at := extract_reset_at(raw, text)) is not None:
+                problem = Event(problem.kind, problem.text, {"resets_at": resets_at})
+            events.append(problem)
         final: dict[str, Any] = {"ok": ok}
         if raw.get("structured_output") is not None:
             final["structured"] = raw["structured_output"]

@@ -21,10 +21,12 @@ interface Props {
   objective: Objective;
   agents: Agent[];
   pools: Pool[];
+  /** The global pause. */
+  paused: boolean;
   onClose: () => void;
 }
 
-export function TaskPanel({ task, objective, agents, pools, onClose }: Props) {
+export function TaskPanel({ task, objective, agents, pools, paused, onClose }: Props) {
   const { data: history } = useApi<TaskHistory>(`/api/tasks/${task.id}`);
   const [showing, setShowing] = useState<"diff" | "editor">();
   const panel = useRef<HTMLElement>(null);
@@ -37,6 +39,9 @@ export function TaskPanel({ task, objective, agents, pools, onClose }: Props) {
   const names = new Map(objective.tasks.map((x) => [x.id, x.key]));
   const open = !["done", "cancelled"].includes(task.state);
   const last = history?.verifications.findLast((v) => v.purpose === "task");
+  const passed = task.criteria.filter((c) => c.status === "passed").length;
+  const held = task.held || objective.held;
+  const why = task.held ? t.task.held : objective.held ? t.task.heldAbove : paused ? t.task.systemPaused : task.why;
   return (
     <aside ref={panel} className={css.panel} aria-label={task.title} data-task={task.key}>
       <header>
@@ -54,12 +59,23 @@ export function TaskPanel({ task, objective, agents, pools, onClose }: Props) {
           </button>
         </div>
         <h2>{task.title}</h2>
+        {task.runs.length > 0 && (
+          <p className="hint num">
+            {t.task.failures}: {task.failures} · {t.task.continuations}: {task.continuations}
+          </p>
+        )}
       </header>
 
       {pending.length > 0 ? (
         <Approvals list={pending} pools={pools} place="task" />
       ) : (
-        open && task.why && <p className={css.why}>{upper(task.why)}</p>
+        open &&
+        why && (
+          <div className={css.why} data-why>
+            <strong>{task.state === "blocked" || held || paused ? t.task.stopped : t.task.waits}</strong>
+            <p>{upper(why)}</p>
+          </div>
+        )
       )}
 
       {open && (
@@ -100,6 +116,12 @@ export function TaskPanel({ task, objective, agents, pools, onClose }: Props) {
       )}
 
       <Section title={t.task.criteria}>
+        {task.criteria.length > 0 && (
+          <div className="row">
+            <progress className={css.share} max={task.criteria.length} value={passed} aria-label={t.task.criteriaDone} />
+            <span className="num">{t.common.of(passed, task.criteria.length)}</span>
+          </div>
+        )}
         {task.criteria.length === 0 && <Empty>{t.task.noCriteria}</Empty>}
         {!task.criteria_current && last && open && <p className="hint">{t.task.criteriaStale}</p>}
         <ul className={css.criteria}>

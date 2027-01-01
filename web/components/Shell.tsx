@@ -1,17 +1,32 @@
 "use client";
 
-import { Bot, FolderGit2, History, LayoutDashboard, MessageSquare, Moon, Plus, Stamp, Sun, TriangleAlert } from "lucide-react";
+import {
+  Activity,
+  Bot,
+  Cable,
+  FolderGit2,
+  History,
+  LayoutDashboard,
+  MessageSquare,
+  Moon,
+  Pause,
+  Play,
+  Plus,
+  Stamp,
+  Sun,
+  TriangleAlert,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { type FormEvent, type ReactNode, Suspense, useEffect, useState } from "react";
-import { get, refresh, signIn, useAction, useApi } from "@/lib/api";
+import { get, refresh, send, signIn, useAction, useApi } from "@/lib/api";
 import { bytes } from "@/lib/format";
 import { Live, useConnection } from "@/lib/live";
 import type { State } from "@/lib/types";
 import { t } from "@/strings/ru";
 import { Bell } from "./Bell";
 import css from "./shell.module.css";
-import { ErrorNote, Field, Pending, StateIcon } from "./ui";
+import { ActionButton, ErrorNote, Field, Pending, StateIcon } from "./ui";
 
 const PAGES = [
   { href: "/", name: t.shell.overview, icon: LayoutDashboard },
@@ -19,6 +34,7 @@ const PAGES = [
   { href: "/approvals/", name: t.shell.approvals, icon: Stamp },
   { href: "/projects/", name: t.shell.projects, icon: FolderGit2 },
   { href: "/agents/", name: t.shell.agents, icon: Bot },
+  { href: "/integrations/", name: t.orbit.title, icon: Cable },
   { href: "/history/", name: t.shell.history, icon: History },
 ];
 
@@ -131,15 +147,56 @@ function Side({ state }: { state?: State }) {
       )}
       <div className={css.foot}>
         {state && (
-          <>
-            <i className={`${css.dot} ${offline || !state.system.running ? css.off : ""}`} />
-            <span>{offline ? t.shell.noConnection : state.system.running ? t.shell.engineOn : t.shell.engineOff}</span>
-          </>
+          <div className={css.engine}>
+            <i className={`${css.dot} ${offline || !state.system.running ? css.off : state.system.paused ? css.held : ""}`} />
+            <span>{offline ? t.shell.noConnection : engineState(state)}</span>
+            <PauseButton paused={state.system.paused} />
+          </div>
         )}
-        <Bell approvals={state?.approvals} />
-        <ThemeButton />
+        <div className={css.tools}>
+          {state && <DiagnosticsLink errors={state.system.errors_count} />}
+          <Bell approvals={state?.approvals} />
+          <ThemeButton />
+        </div>
       </div>
     </div>
+  );
+}
+
+/** The service in one word. */
+export const engineState = ({ system }: State) =>
+  !system.running ? t.shell.engineOff : system.paused ? t.shell.enginePaused : t.shell.engineOn;
+
+/** Stops all agents with a checkpoint, or lets them go on. */
+function PauseButton({ paused }: { paused: boolean }) {
+  const Icon = paused ? Play : Pause;
+  const help = paused ? t.shell.resumeAll : t.shell.pauseAll;
+  return (
+    <ActionButton
+      className={`btn small ${css.pause}`}
+      aria-label={help}
+      title={help}
+      action={() => send(`/api/system/${paused ? "resume" : "pause"}`)}
+    >
+      <Icon size={14} aria-hidden />
+      <span>{paused ? t.shell.resume : t.shell.pause}</span>
+    </ActionButton>
+  );
+}
+
+function DiagnosticsLink({ errors }: { errors: number }) {
+  const help = errors ? `${t.shell.diagnostics}: ${t.shell.errors(errors)}` : t.shell.diagnostics;
+  return (
+    <Link
+      href="/agents/#diagnostics"
+      className={`btn small quiet ${css.diagnostics} ${errors ? css.alarm : ""}`}
+      aria-label={help}
+      title={help}
+    >
+      <Activity size={16} aria-hidden />
+      <span>{t.shell.diagnostics}</span>
+      {errors > 0 && <b>{errors > 99 ? "99+" : errors}</b>}
+    </Link>
   );
 }
 
@@ -184,12 +241,23 @@ function Notices({ state }: { state?: State }) {
         : state && state.system.disk_free < 1e9
           ? t.shell.diskFull(bytes(state.system.disk_free))
           : undefined;
-  return text ? (
-    <p className={css.notice} role="status">
-      <TriangleAlert size={16} color="var(--warn)" aria-hidden />
-      {text}
-    </p>
-  ) : null;
+  return (
+    <>
+      {text && (
+        <p className={css.notice} role="status">
+          <TriangleAlert size={16} color="var(--warn)" aria-hidden />
+          {text}
+        </p>
+      )}
+      {state?.system.paused && (
+        <div className={css.notice} data-paused>
+          <Pause size={16} color="var(--warn)" aria-hidden />
+          <span role="status">{t.shell.pausedHelp}</span>
+          <PauseButton paused />
+        </div>
+      )}
+    </>
+  );
 }
 
 function Login() {

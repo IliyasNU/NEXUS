@@ -1,14 +1,15 @@
 "use client";
 
-import { Plus } from "lucide-react";
-import { type FormEvent, type ReactNode, useState } from "react";
-import { PoolStatus, UsageTable } from "@/components/blocks";
+import { Plus, RefreshCw } from "lucide-react";
+import Link from "next/link";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { AgentStatus, objectiveUrl, PoolStatus, runUrl, UsageTable } from "@/components/blocks";
 import { useOverview } from "@/components/Shell";
 import { ActionButton, CopyButton, Dialog, Empty, ErrorNote, Field, Pending, Section, StateIcon, Time, Toggle } from "@/components/ui";
-import { send, useAction, useApi } from "@/lib/api";
-import { percent } from "@/lib/format";
+import { get, send, useAction, useApi } from "@/lib/api";
+import { bytes, count, duration, percent, upper } from "@/lib/format";
 import { adapterTitle, codes, label } from "@/lib/text";
-import type { AdapterInfo, Agent, AgentUsage, Pool, State } from "@/lib/types";
+import type { AdapterInfo, Agent, AgentUsage, Diagnostics, Pool, State } from "@/lib/types";
 import { t } from "@/strings/ru";
 import css from "../pages.module.css";
 
@@ -280,6 +281,9 @@ function AgentRow({ agent, pool }: { agent: Agent; pool?: Pool }) {
           {words.enabled}
         </Toggle>
       </div>
+      <div className={css.now}>
+        <AgentStatus agent={agent} />
+      </div>
       {editing && <EditAgent agent={agent} onClose={() => setEditing(false)} />}
     </li>
   );
@@ -415,26 +419,167 @@ function Adapters({ list }: { list: AdapterInfo[] }) {
 }
 
 function System({ state }: { state: State }) {
-  const { isolation, max_parallel_runs, quota_soft_limit, keep_logs_days, version } = state.system;
+  const { isolation, max_parallel_runs, quota_soft_limit, keep_logs_days, version, paused, running, errors_count } = state.system;
   const isolated = isolation.works && isolation.mode !== "none";
+  const { found, error, busy, read } = useDiagnostics([running, paused, errors_count].join());
+  const place = useRef<HTMLDivElement>(null);
+  const loaded = found !== undefined;
+  useEffect(() => {
+    // The browser looks for the place before the page has any content.
+    if (location.hash === "#diagnostics") place.current?.scrollIntoView();
+  }, [loaded]);
+  const own = words.diagnostics;
   return (
-    <Section title={words.system}>
-      <dl className={css.facts}>
-        <dt>{words.isolation}</dt>
-        <dd className="row">
-          <StateIcon code={isolated ? "available" : "partly"} />
-          <span>{isolated ? words.isolationOn : isolation.mode === "none" ? words.isolationNone : words.isolationOff(isolation.detail)}</span>
-        </dd>
-        <dt>{words.parallelRuns}</dt>
-        <dd>{max_parallel_runs}</dd>
-        <dt>{words.softLimit}</dt>
-        <dd>{percent(quota_soft_limit)}</dd>
-        <dt>{words.keepLogs}</dt>
-        <dd>{words.keptLogs(keep_logs_days)}</dd>
-        <dt>{words.version}</dt>
-        <dd>{version}</dd>
-      </dl>
-    </Section>
+    <div id="diagnostics" ref={place} className={css.diagnostics}>
+      <Section
+        title={words.system}
+        actions={
+          <>
+            <button type="button" className="btn small" disabled={busy} onClick={read}>
+              <RefreshCw size={14} aria-hidden />
+              {own.refresh}
+            </button>
+            {found && (
+              <span className="hint">
+                {own.read} <Time value={found.at} exact />
+              </span>
+            )}
+          </>
+        }
+      >
+        <ErrorNote>{error}</ErrorNote>
+        <dl className={css.facts}>
+          <dt>{own.engine}</dt>
+          <dd className="row">
+            <StateIcon code={!running ? "failed" : paused ? "paused" : "available"} />
+            <span>{!running ? t.shell.engineOff : paused ? own.paused : t.shell.engineOn}</span>
+          </dd>
+          {found && <Health data={found.data} />}
+          <dt>{words.isolation}</dt>
+          <dd className="row">
+            <StateIcon code={isolated ? "available" : "partly"} />
+            <span>{isolated ? words.isolationOn : isolation.mode === "none" ? words.isolationNone : words.isolationOff(isolation.detail)}</span>
+          </dd>
+          <dt>{words.parallelRuns}</dt>
+          <dd>{max_parallel_runs}</dd>
+          <dt>{words.softLimit}</dt>
+          <dd>{percent(quota_soft_limit)}</dd>
+          <dt>{words.keepLogs}</dt>
+          <dd>{words.keptLogs(keep_logs_days)}</dd>
+          <dt>{words.version}</dt>
+          <dd>{version}</dd>
+        </dl>
+        {found ? <Troubles data={found.data} /> : !error && <Pending />}
+      </Section>
+    </div>
+  );
+}
+
+/** Reads the diagnostics once, when asked, and when `cause` changes. With each event they would be too expensive. */
+function useDiagnostics(cause: string) {
+  const [found, setFound] = useState<{ data: Diagnostics; at: string }>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const latest = useRef(0);
+  const read = useCallback(async () => {
+    const turn = ++latest.current;
+    setBusy(true);
+    try {
+      const data = await get<Diagnostics>("/api/diagnostics");
+      if (turn !== latest.current) return; // a later question has been asked, and its answer counts
+      setFound({ data, at: new Date().toISOString() });
+      setError(undefined);
+    } catch (problem) {
+      if (turn === latest.current) setError(problem instanceof Error ? problem.message : String(problem));
+    } finally {
+      if (turn === latest.current) setBusy(false);
+    }
+  }, []);
+  useEffect(() => {
+    void read();
+    return () => void latest.current++;
+  }, [read, cause]);
+  return { found, error, busy, read };
+}
+
+const sizeOf = (value: number) =>
+  value < 1e9 ? bytes(value) : words.diagnostics.gigabytes(Math.round(value / 1e8) / 10);
+
+function Health({ data: { db, disk, counts } }: { data: Diagnostics }) {
+  const own = words.diagnostics;
+  return (
+    <>
+      <dt>{own.database}</dt>
+      <dd className="row" data-database={db.integrity_ok ? "ok" : "damaged"}>
+        <StateIcon code={db.integrity_ok ? "available" : "failed"} />
+        <span>
+          {own.schema(db.backend, db.schema_version)}, {db.integrity_ok ? own.intact : own.damaged(db.integrity_detail)}
+        </span>
+      </dd>
+      <dt>{own.disk}</dt>
+      <dd className="row">
+        <StateIcon code={disk.free_bytes < 1e9 ? "partly" : "available"} />
+        <span>
+          {own.free(sizeOf(disk.free_bytes))}, {own.home(sizeOf(disk.home_bytes))}
+        </span>
+      </dd>
+      <dt>{own.load}</dt>
+      <dd>{own.loads(counts.active_runs, counts.active_chats, counts.pending_approvals)}</dd>
+    </>
+  );
+}
+
+function Troubles({ data }: { data: Diagnostics }) {
+  const own = words.diagnostics;
+  return (
+    <>
+      <h3>{own.stalled}</h3>
+      {data.stalled_runs.length ? (
+        <ul className={css.troubles} data-stalled>
+          {data.stalled_runs.map((run) => (
+            <li key={run.id}>
+              <Link href={runUrl(run.id)}>
+                {[label("run_kind", run.kind), run.task_key, run.agent_id].filter(Boolean).join(", ")}
+              </Link>{" "}
+              <span className="muted">{run.objective_title}</span>
+              <p>
+                {upper(own.reasons[run.reason] ?? run.reason)}, {own.stalledFor(duration(run.age_seconds * 1000))}
+              </p>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty>{own.noStalled}</Empty>
+      )}
+      <h3>{own.errors}</h3>
+      {data.recent_errors.length ? (
+        <ul className={css.troubles} data-errors>
+          {data.recent_errors.map((e) => (
+            <li key={e.id}>
+              <span className="faint">
+                <Time value={e.ts} exact />
+              </span>{" "}
+              {e.objective_id && (
+                <Link href={objectiveUrl(e.objective_id, e.task_id)}>
+                  {[e.objective_title, e.task_key].filter(Boolean).join(", ")}
+                </Link>
+              )}
+              <p>{e.text}</p>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty>{own.noErrors}</Empty>
+      )}
+      {data.log_tail.length > 0 && (
+        <details>
+          <summary className="muted">
+            {own.log} ({count(data.log_tail.length)})
+          </summary>
+          <pre className={css.log}>{data.log_tail.join("\n")}</pre>
+        </details>
+      )}
+    </>
   );
 }
 

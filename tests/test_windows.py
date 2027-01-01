@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +14,9 @@ from nexus.git import linux_path
 from nexus.util import new_id
 from test_manage import accepted, writer
 
-pytestmark = pytest.mark.skipif(not background.on_wsl(), reason="needs Windows")
+pytestmark = pytest.mark.skipif(
+    not (background.on_wsl() and Path("/mnt/c").is_dir()), reason="needs Windows and its drive C"
+)
 
 
 def windows(*command: str) -> str:

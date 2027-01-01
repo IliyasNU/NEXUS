@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { ArrowUpRight, FileCode2, PencilLine } from "lucide-react";
 import { useState } from "react";
-import { ActiveRunRow, Approvals, Feed, ObjectiveRow, PoolStatus, Rows, runUrl } from "@/components/blocks";
+import { ActiveChatRow, ActiveRunRow, AgentStatus, Approvals, Feed, ObjectiveRow, PoolStatus, Rows, runUrl } from "@/components/blocks";
 import { useOverview } from "@/components/Shell";
 import { ActionButton, Empty, Section } from "@/components/ui";
 import { send, useApi } from "@/lib/api";
@@ -29,7 +30,7 @@ export default function Overview() {
       <header>
         <h1>{t.overview.title}</h1>
       </header>
-      {incomplete && <FirstSteps state={state} />}
+      {incomplete && (state.projects.length && state.agents.length ? <Welcome state={state} /> : <FirstSteps state={state} />)}
       {!incomplete && (
         <div className={css.overview}>
           <div className="stack" style={{ gap: 28 }}>
@@ -56,8 +57,13 @@ export default function Overview() {
               )}
             </Section>
             <Section title={t.overview.running}>
-              {working.length ? (
+              {working.length + state.active_chats.length ? (
                 <Rows>
+                  {state.active_chats.map((chat) => (
+                    <li key={chat.id}>
+                      <ActiveChatRow chat={chat} agents={state.agents} />
+                    </li>
+                  ))}
                   {working.map((run) => (
                     <li key={run.id}>
                       <ActiveRunRow run={run} />
@@ -65,7 +71,7 @@ export default function Overview() {
                   ))}
                 </Rows>
               ) : (
-                <Empty>{t.overview.idle}</Empty>
+                <Empty>{state.system.paused ? t.overview.idlePaused : t.overview.idle}</Empty>
               )}
             </Section>
             <Section title={t.overview.objectives}>
@@ -80,6 +86,15 @@ export default function Overview() {
               ) : (
                 <Empty>{t.overview.noObjectives}</Empty>
               )}
+            </Section>
+            <Section title={t.overview.team} actions={<Link href="/agents/">{t.overview.toTeam}</Link>}>
+              <Rows>
+                {state.agents.map((agent) => (
+                  <li key={agent.id}>
+                    <AgentStatus agent={agent} named />
+                  </li>
+                ))}
+              </Rows>
             </Section>
             {finished.length > 0 && (
               <Section title={t.overview.finished}>
@@ -119,6 +134,57 @@ function Side({ state }: { state: State }) {
       </Section>
     </div>
   );
+}
+
+function Welcome({ state }: { state: State }) {
+  const words = t.overview.welcome;
+  const [id, setId] = useState(state.projects[0]?.id);
+  const project = state.projects.find((p) => p.id === id) ?? state.projects[0]!;
+  const { data } = useApi<{ project_id: string | null }>("/api/orbit");
+  const openOrbit = () => {
+    const host = (window as Window & { chrome?: { webview?: { postMessage: (v: string) => void } } }).chrome?.webview;
+    if (host) host.postMessage("orbit");
+    else window.open("http://localhost:8000/", "_blank", "noopener,noreferrer");
+  };
+  return <div className={css.overview}>
+    <div className="stack" style={{ gap: 20 }}>
+      <div className="row wrap">
+        <label className="muted" htmlFor="starter-project">{words.project}</label>
+        <select id="starter-project" className="input" style={{ width: "auto", maxWidth: "100%" }} value={project.id} onChange={(e) => setId(e.target.value)}>
+          {state.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <code className="faint clip">{project.default_branch}</code>
+        {data?.project_id === project.id && <button className="btn small quiet" onClick={openOrbit} style={{ marginLeft: "auto" }}>
+          {words.orbit}<ArrowUpRight size={15} aria-hidden />
+        </button>}
+      </div>
+      <section className={css.welcome}>
+        <PencilLine size={24} color="var(--accent-ink)" aria-hidden />
+        <h2>{words.plan}</h2>
+        <p className="muted">{words.intro}</p>
+        <Link className="btn primary" href={"/new/?project=" + project.id}>{words.write}</Link>
+      </section>
+      <section className={css.welcome}>
+        <FileCode2 size={24} color="var(--accent-ink)" aria-hidden />
+        <h2>{words.example}</h2>
+        <p className="muted">{words.detail}</p>
+        <Link className="btn" href={"/new/?example=hello&project=" + project.id}>{words.preview}</Link>
+      </section>
+      <p className="hint">{words.note} {words.drafts}</p>
+    </div>
+    <Section title={words.team}>
+      {state.agents.map((agent) => {
+        const ready = !agent.obstacle && !agent.problem && agent.health === "ready";
+        return <div className={css.member} key={agent.id}>
+          <strong>{agent.adapter_title}</strong>
+          <span style={{ color: ready ? "var(--good-ink)" : "var(--ink-3)" }}>
+            {agent.obstacle || agent.problem || (ready ? words.ready : words.unknown)}
+          </span>
+        </div>;
+      })}
+      <Link href="/agents/">{words.manage}</Link>
+    </Section>
+  </div>;
 }
 
 function FirstSteps({ state }: { state: State }) {

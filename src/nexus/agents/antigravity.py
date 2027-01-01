@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from ..util import clip
-from .base import Adapter, Capabilities, Event, Job, Launch, Probe, classify, json_line
+from .base import Adapter, Capabilities, Event, Job, Launch, Probe, classify, extract_reset_at, json_line
 
 BRIEF = (
     "Read the file .nexus/BRIEF.md in the current directory and carry out the assignment described there completely."
@@ -56,8 +56,9 @@ class Antigravity(Adapter):
         return Launch(argv, self.environment(job.billing))
 
     def parse(self, stream: str, line: str) -> list[Event]:
-        if stream == "stderr" and line.startswith("AGY_ERROR:"):
-            return [classify(line)]
+        stripped = line.lstrip()
+        if stream == "stderr" and stripped.startswith("AGY_ERROR:"):
+            return [_parse_error(stripped.removeprefix("AGY_ERROR:").strip(), line)]
         raw = json_line(line)
         if raw is None or stream != "stdout":
             return self.plain(stream, line)
@@ -123,11 +124,53 @@ def _result(raw: dict[str, Any]) -> list[Event]:
     ok = raw.get("status") == "SUCCESS"
     events = [Event("usage", data=usage)] if used else []
     if not ok:
-        events.append(classify(str(raw.get("error") or raw.get("finished_reason") or raw.get("status") or "failed")))
+        error_payload = {k: v for k, v in raw.items() if k not in ("usage", "structured_output", "response")}
+        fallback = str(raw.get("error") or raw.get("finished_reason") or raw.get("status") or "failed")
+        events.append(_parse_error(error_payload, fallback))
     final: dict[str, Any] = {"ok": ok}
     if isinstance(raw.get("structured_output"), dict):
         final["structured"] = raw["structured_output"]
     return [*events, Event("final", str(raw.get("response") or ""), final)]
+
+
+def _error_messages(payload: Any) -> list[str]:
+    found: list[str] = []
+    if isinstance(payload, dict):
+        for key in ("message", "detail", "reason", "status", "finished_reason"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                found.append(value.strip())
+        for key in ("error", "details"):
+            if key in payload:
+                found.extend(_error_messages(payload[key]))
+    elif isinstance(payload, list):
+        for item in payload:
+            found.extend(_error_messages(item))
+    elif isinstance(payload, str) and payload.strip():
+        found.append(payload.strip())
+    return found
+
+
+def _parse_error(payload: Any, fallback: str = "") -> Event:
+    """Classify an AGY_ERROR line (JSON or text) or failed result and extract resets_at when present."""
+    parsed = json_line(payload) if isinstance(payload, str) else payload if isinstance(payload, dict) else None
+    if parsed is not None:
+        parts = _error_messages(parsed)
+        raw_text = json.dumps(parsed, ensure_ascii=False)
+        classification_source = " ".join([*parts, raw_text, fallback])
+        problem = classify(classification_source)
+        message = next((p for p in parts if p), fallback or raw_text)
+        data: dict[str, Any] = {}
+        if problem.kind == "limit":
+            resets_at = extract_reset_at(parsed, " ".join([*parts, fallback]))
+            if resets_at is not None:
+                data["resets_at"] = resets_at
+        return Event(problem.kind, message, data)
+    body = payload if isinstance(payload, str) and payload.strip() else fallback
+    problem = classify(body)
+    if problem.kind == "limit" and (resets_at := extract_reset_at(None, body)) is not None:
+        return Event(problem.kind, problem.text, {"resets_at": resets_at})
+    return problem
 
 
 def _find(value: Any, key: str) -> Iterator[dict[str, Any]]:
