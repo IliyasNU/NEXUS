@@ -1,0 +1,248 @@
+import type {
+  ChatState,
+  MessageDeliveryHow,
+  MessageDeliveryState,
+  PermissionAnswer,
+  PermissionRisk,
+  ToolKind,
+  TurnOutcome,
+  TurnStatusKind,
+} from "../api/types";
+
+export const ru = {
+  appName: "NEXUS 2",
+  loading: "Подключение к службе NEXUS 2…",
+  retry: "Повторить",
+  close: "Закрыть",
+  cancel: "Отмена",
+  copy: "Копировать",
+  copied: "Скопировано",
+
+  theme: {
+    dark: "Тёмная тема",
+    light: "Светлая тема",
+    switchToLight: "Включить светлую тему",
+    switchToDark: "Включить тёмную тему",
+  },
+
+  connection: {
+    connecting: "Подключаюсь к службе…",
+    disconnected: (attempt: number) =>
+      attempt > 1
+        ? `Связь со службой прервалась. Повторная попытка (${attempt})…`
+        : "Связь со службой прервалась. Переподключаюсь…",
+    reconnectedHint: "События и черновик сохраняются.",
+  },
+
+  sidebar: {
+    title: "Проекты и чаты",
+    newChat: "Новый чат",
+    addProject: "Открыть папку",
+    addProjectPlaceholder: "Путь к папке, например C:\\Мои проекты\\тест 1",
+    addProjectSubmit: "Открыть",
+    noProjects: "Добавьте папку проекта, чтобы начать разговор.",
+    noChats: "В этой папке пока нет чатов.",
+    untrustedBadge: "Не проверен",
+    trash: (count: number) => (count > 0 ? `Корзина (${count})` : "Корзина"),
+    openMenu: "Показать список чатов",
+    closeMenu: "Скрыть список чатов",
+    mockTrigger: "Сценарии макета",
+  },
+
+  trust: {
+    banner:
+      "Папка ещё не проверена: настройки проекта, хуки и команды не выполняются, пока вы не подтвердите доверие.",
+    action: "Доверять папке",
+  },
+
+  chat: {
+    emptyTitle: "Новый разговор",
+    emptyHint: "Опишите задачу обычными словами — агент начнёт сразу, без лишних согласований.",
+    selectOrCreate: "Выберите чат слева или создайте новый.",
+    changesButton: (count: number) => (count > 0 ? `Изменения (${count})` : "Изменения"),
+    loadOlder: "Загрузить более ранние сообщения",
+    loadingOlder: "Загрузка истории…",
+    waitsFor: (title: string) =>
+      `Чат ждёт завершения работы в «${title}» (та же папка проекта).`,
+    goToChat: "Перейти",
+    continueQueue: (count: number) => `Продолжить очередь (${count})`,
+    you: "Вы",
+    stepsSummary: (count: number, running: boolean) => {
+      const mod10 = count % 10;
+      const mod100 = count % 100;
+      const word =
+        mod10 === 1 && mod100 !== 11
+          ? "шаг"
+          : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+            ? "шага"
+            : "шагов";
+      return running ? `Выполнено ${count} ${word}…` : `Показать шаги (${count})`;
+    },
+    filesEdited: (count: number) => `Изменено файлов: ${count}`,
+    planSummary: (done: number, total: number) => `Заметки агента (${done}/${total})`,
+    unknownEvent: (type: string) => `Неизвестное событие: ${type}`,
+    unknownEventHint: "Чат продолжил работу без сбоя.",
+    switchAgentHint:
+      "Смена агента в начатом чате выполняется через карточку передачи (будет подключена на Шаге 2).",
+    switchedByAuto: "автоматически при лимите",
+    switchedByUser: "по вашему запросу",
+    switchedText: (from: string, to: string, by: "user" | "auto") =>
+      `Переход с ${from} на ${to} (${by === "auto" ? "автоматически при лимите" : "по вашему запросу"})`,
+    undoDone: (count: number, skipped: number) =>
+      skipped > 0
+        ? `Откачено файлов: ${count}, пропущено с вашими правками: ${skipped}`
+        : `Откачено файлов: ${count}`,
+  },
+
+  chatState: {
+    idle: "Готов",
+    working: "Работает",
+    waiting: "Ждёт папку",
+    limit: "Лимит",
+  } satisfies Record<ChatState, string>,
+
+  turnStatus: {
+    thinking: "Думает",
+    command: "Выполняет команду",
+    network: "Ждёт сеть",
+    permission: "Ждёт вашего решения",
+    limit: "Достигнут лимит",
+  } satisfies Record<TurnStatusKind, string>,
+
+  toolKind: {
+    read: "Чтение",
+    edit: "Правка",
+    command: "Команда",
+    search: "Поиск",
+    other: "Шаг",
+  } satisfies Record<ToolKind, string>,
+
+  outcome: {
+    completed: "Завершено",
+    stopped: "Остановлено",
+    failed: "Ошибка",
+    limit: "Остановлено из-за лимита",
+    interrupted: "Прервано",
+  } satisfies Record<TurnOutcome, string>,
+
+  proof: {
+    files: "Файлы",
+    checks: "Проверки",
+    noChecks: "Проверки не запускались",
+    unverified: "Не проверено",
+    openDiff: "Показать правки",
+    tokens: (agent: number, nexus: number) => {
+      const total = agent + nexus;
+      const pct = total > 0 ? ((nexus / total) * 100).toFixed(1) : "0.0";
+      return `Токены: агент ${agent.toLocaleString("ru-RU")}, NEXUS ${nexus.toLocaleString("ru-RU")} (${pct} %)`;
+    },
+  },
+
+  messageState: {
+    sending: "отправка…",
+    queued: "в очереди",
+    delivered: "доставлено",
+    failed: "не доставлено",
+    removed: "удалено из очереди",
+  } satisfies Record<MessageDeliveryState, string>,
+
+  messageHow: {
+    steered: "учтено на ходу",
+    next_turn: "следующим ходом",
+    after_stop: "после остановки",
+  } satisfies Record<MessageDeliveryHow, string>,
+
+  composer: {
+    placeholder: "Напишите задачу или правку… (Enter — сказать сейчас, Ctrl+Enter — в очередь)",
+    label: "Сообщение агенту",
+    agentLabel: "Агент",
+    sayNow: "Сказать сейчас",
+    queue: "В очередь",
+    stop: "Стоп",
+    removeFromQueue: "Убрать из очереди",
+    queuedBanner: (count: number) => `В очереди сообщений: ${count}`,
+    cannotSteerTitle: (agentTitle: string) =>
+      `${agentTitle} не принимает сообщения посреди работы. Что сделать с этим текстом?`,
+    cannotSteerQueue: "В очередь",
+    cannotSteerStopAndSay: "Остановить и сказать",
+  },
+
+  permission: {
+    title: "Запрос разрешения",
+    who: "Кто просит",
+    action: "Действие",
+    command: "Команда",
+    paths: "Пути",
+    reason: "Зачем",
+    notePlaceholder: "Комментарий агенту (необязательно)",
+    allowOnce: "Разрешить",
+    allowProject: "Всегда для этого проекта",
+    deny: "Нет",
+    risk: {
+      delete: "Удаление",
+      outside: "Вне проекта",
+      network: "Сеть",
+      install: "Установка",
+      money: "Расходы",
+      unknown: "Нужна проверка",
+    } satisfies Record<PermissionRisk, string>,
+    answered: {
+      once: "Разрешено один раз",
+      project: "Разрешено для проекта",
+      no: "Отклонено",
+    } satisfies Record<PermissionAnswer, string>,
+    byUser: "вы",
+    byRule: "правило",
+  },
+
+  limits: {
+    title: "Лимиты подписок",
+    noData: "нет данных",
+    windowName: (win: string) => {
+      if (win === "five_hour") return "5 ч";
+      if (win === "seven_day") return "нед";
+      return win;
+    },
+    resetsAt: (iso: string | null) => {
+      if (!iso) return "";
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return "";
+      const diffMs = date.getTime() - Date.now();
+      if (diffMs <= 0) return "скоро";
+      const mins = Math.round(diffMs / 60_000);
+      if (mins < 60) return `${mins}м`;
+      const hours = Math.floor(mins / 60);
+      const remMins = mins % 60;
+      if (hours < 24) return remMins > 0 ? `${hours}ч ${remMins}м` : `${hours}ч`;
+      const days = Math.floor(hours / 24);
+      return `${days}д`;
+    },
+    reachedTitle: (agentTitle: string) => `У ${agentTitle} закончился лимит`,
+    reachedHint: "Работа не пропала — можно продолжить у другого агента или подождать сброса.",
+    continueWith: (otherTitle: string) => `Продолжить в ${otherTitle}`,
+    waitReset: "Подождать сброса",
+    autoContinueLabel: "Продолжать самому при лимите",
+    autoContinueShare: (share: number) => `Доля второй подписки: ${Math.round(share * 100)} %`,
+    autoContinueNoData:
+      "Автопродолжение не сработает, если второй агент не сообщает лимиты.",
+  },
+
+  changes: {
+    title: "Изменения",
+    empty: "В этом чате пока нет изменённых файлов.",
+    binary: "Двоичный файл — текстовый diff недоступен.",
+    cut: "Показана часть изменений — файл слишком большой.",
+    status: {
+      added: "Новый",
+      modified: "Изменён",
+      deleted: "Удалён",
+      renamed: "Переименован",
+    },
+  },
+};
+
+export function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
