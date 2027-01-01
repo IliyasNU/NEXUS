@@ -133,18 +133,25 @@ the next agent fills it in.
 
 ```python
 class Session(Protocol):
-    native_id: str | None                       # the session of the CLI, for `resume`
-    async def send(self, text: str, mode: Literal["now", "queue"], *, message_id: str, turn_id: str
-                   ) -> Literal["steered", "next_turn", "after_stop"]: ...
-    async def stop(self) -> None: ...            # returns when no process of the turn is left
+    native_id: str | None  # the session of the CLI, for `resume`
+
+    async def send(
+        self, text: str, mode: Literal["now", "queue"], *, message_id: str, turn_id: str
+    ) -> Literal["steered", "next_turn", "after_stop"]: ...
+    async def stop(self) -> None: ...  # returns when no process of the turn is left
     async def answer(self, permission_id: str, allow: bool, note: str = "") -> None: ...
-    def events(self, after: int = 0) -> AsyncIterator[AdapterEvent]: ...   # `{n, at, type, data}`, only those with n > after
+    def events(
+        self, after: int = 0
+    ) -> AsyncIterator[AdapterEvent]: ...  # `{n, at, type, data}`, only those with n > after
     async def close(self) -> None: ...
 
-async def open(agent: str, cwd: Path, run_dir: Path, *, resume: str | None = None, model: str | None = None) -> Session: ...
-async def reattach(run_dir: Path) -> Session | None: ...    # after a restart of the service
-async def probe(agent: str) -> Probe: ...                   # installed, version, signed in with a subscription, missing, steer
-async def limits(agent: str) -> list[Window] | None: ...    # from the official program only
+
+async def open(
+    agent: str, cwd: Path, run_dir: Path, *, resume: str | None = None, model: str | None = None
+) -> Session: ...
+async def reattach(run_dir: Path) -> Session | None: ...  # after a restart of the service
+async def probe(agent: str) -> Probe: ...  # installed, version, signed in with a subscription, missing, steer
+async def limits(agent: str) -> list[Window] | None: ...  # from the official program only
 ```
 
 - **Nothing twice.** The host writes down a `message_id` before it passes the message to the program. The same

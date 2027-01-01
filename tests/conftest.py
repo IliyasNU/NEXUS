@@ -44,7 +44,12 @@ def own_home(monkeypatch: pytest.MonkeyPatch):
     (home / ".codex").mkdir(parents=True)
     (home / ".claude").mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    # Nobody listens there. Whatever goes wrong, these programs cannot reach a real service and spend a subscription.
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+        monkeypatch.setenv(name.lower(), "http://127.0.0.1:9")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1,localhost")
     for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(name, raising=False)
     yield home
