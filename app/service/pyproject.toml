@@ -27,7 +27,7 @@ packages = ["nexus2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests/core"]
+pythonpath = ["tests/core", "tests/agents"]
 timeout = 90
 
 [tool.ruff]
@@ -36,9 +36,9 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
-ignore = ["RUF001", "RUF002", "RUF003"]  # Russian texts for the user
+ignore = ["RUF001", "RUF002", "RUF003", "SIM905"]  # Russian texts for the user
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-packages = ["nexus2.core"]
+packages = ["nexus2"]
