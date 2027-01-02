@@ -234,11 +234,49 @@ export const ru = {
     waitReset: "Подождать сброса",
     autoContinueLabel: "Продолжать самому при лимите",
     autoContinueShare: (share: number) => `Доля второй подписки: ${Math.round(share * 100)} %`,
+    autoShort: "Продолжать самому",
+    autoHint: (other: string, share: number) =>
+      `Когда лимит кончится, NEXUS сам перейдёт в ${other} и потратит не больше ${Math.round(share * 100)} % его лимита.`,
     autoContinueNoData:
       "Автопродолжение не сработает, если второй агент не сообщает лимиты.",
   },
 
+  handoff: {
+    title: (to: string) => `Продолжить в ${to}`,
+    hint: (from: string, to: string) =>
+      `${to} не видит разговор с ${from}. Он получит эту карточку и сразу продолжит в тех же файлах.`,
+    loading: "Собираю карточку…",
+    goal: "Цель",
+    instructions: "Ваши указания, по одному в строке",
+    nextStep: "Следующий шаг",
+    nextStepEmpty: "Агент не оставил плана. Можно написать самому",
+    files: "Изменённые файлы",
+    checks: "Последние проверки",
+    failed: "Что уже не получилось",
+    plan: "План агента, не проверено",
+    notes: "Слова агента, не проверено",
+    planState: { done: "✓", active: "→", pending: "·" },
+    lost: "Не перенесётся:",
+    size: (tokens: number) => `Размер: до ${tokens} токенов из 8000`,
+  },
+
+  trash: {
+    title: "Корзина",
+    back: "К чатам",
+    empty: "В корзине пусто.",
+    restore: "Вернуть",
+    remove: "Удалить чат",
+    until: (iso: string | null) =>
+      iso ? `удалится ${new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })}` : "",
+  },
+
   changes: {
+    undo: "Отменить эти изменения",
+    undoing: "Возвращаю файлы…",
+    undone: "Эти изменения отменены.",
+    hint: "Не возвращаются node_modules, .venv, результаты сборки и файлы больше 50 МБ.",
+    conflictTitle: "Эти файлы менялись после агента:",
+    conflictSkip: "Отменить остальное, эти не трогать",
     title: "Изменения",
     empty: "В этом чате пока нет изменённых файлов.",
     binary: "Двоичный файл — текстовый diff недоступен.",

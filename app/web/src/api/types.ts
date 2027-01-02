@@ -113,6 +113,14 @@ export interface ChangedFile {
 export interface ChangesResponse {
   turn_id: string | null;
   files: ChangedFile[];
+  /** `none`: no snapshot, nothing changed, or the turn still runs. */
+  undo?: "possible" | "done" | "none";
+}
+
+export interface UndoResponse {
+  turn_id: string;
+  files: string[];
+  skipped: string[];
 }
 
 export interface HandoffPlanItem {

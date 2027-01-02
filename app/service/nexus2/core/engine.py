@@ -140,6 +140,10 @@ class Engine:
                 chat_changed(tx, chat_id, state="idle", waits_for=None)
         fault("stop.recorded")
         await self._stop_session(chat_id)
+        # The turn ends in the journal only after the last snapshot. Whoever gets an answer may begin the next one.
+        end = asyncio.get_running_loop().time() + 30
+        while open_turn(self.store.read, chat_id) and chat_id in self.live and asyncio.get_running_loop().time() < end:
+            await asyncio.sleep(0.02)
 
     async def _stop_session(self, chat_id: str) -> None:
         if live := self.live.get(chat_id):

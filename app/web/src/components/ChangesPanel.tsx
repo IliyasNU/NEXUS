@@ -4,6 +4,10 @@ import { ru } from "../i18n/ru";
 import { IconClose } from "./Icons";
 
 interface ChangesPanelProps {
+  conflicts: readonly string[] | null;
+  undoing: boolean;
+  onUndo: (turnId: string, skipConflicts: boolean) => void;
+  onKeep: () => void;
   open: boolean;
   loading: boolean;
   error: string | null;
@@ -17,6 +21,10 @@ export const ChangesPanel = memo(function ChangesPanel({
   loading,
   error,
   changes,
+  conflicts,
+  undoing,
+  onUndo,
+  onKeep,
   onClose,
 }: ChangesPanelProps) {
   if (!open) return null;
@@ -40,6 +48,46 @@ export const ChangesPanel = memo(function ChangesPanel({
         {error && <span className="composer-error">{error}</span>}
         {!loading && !error && (!changes || changes.files.length === 0) && (
           <p className="turn-time">{ru.changes.empty}</p>
+        )}
+
+        {changes?.turn_id && changes.undo === "possible" && !conflicts && (
+          <div className="undo-box">
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={undoing}
+              onClick={() => changes.turn_id && onUndo(changes.turn_id, false)}
+            >
+              {undoing ? ru.changes.undoing : ru.changes.undo}
+            </button>
+            <span className="turn-time">{ru.changes.hint}</span>
+          </div>
+        )}
+        {changes?.undo === "done" && <p className="turn-time">{ru.changes.undone}</p>}
+        {changes?.turn_id && conflicts && (
+          <div className="undo-box" role="alertdialog" aria-label={ru.changes.conflictTitle}>
+            <strong>{ru.changes.conflictTitle}</strong>
+            <ul>
+              {conflicts.map((path) => (
+                <li key={path} className="mono">
+                  {path}
+                </li>
+              ))}
+            </ul>
+            <div className="perm-actions">
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={undoing}
+                onClick={() => changes.turn_id && onUndo(changes.turn_id, true)}
+              >
+                {ru.changes.conflictSkip}
+              </button>
+              <button type="button" className="btn btn-sm" disabled={undoing} onClick={onKeep}>
+                {ru.cancel}
+              </button>
+            </div>
+          </div>
         )}
 
         {changes?.files.map((file) => (

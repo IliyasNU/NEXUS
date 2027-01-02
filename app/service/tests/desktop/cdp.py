@@ -82,8 +82,11 @@ class Page:
         self.until(f"document.body.innerText.includes({json.dumps(text)})", seconds)
 
     def click(self, label: str) -> None:
+        self.click_in("body", label)
+
+    def click_in(self, where: str, label: str) -> None:
         """A real click with the mouse on the button with this name."""
-        find = f"[...document.querySelectorAll('button')].find(b => b.innerText.trim() === {json.dumps(label)} && !b.disabled)"
+        find = f"[...document.querySelectorAll('{where} button')].find(b => b.innerText.trim() === {json.dumps(label)} && !b.disabled)"
         self.until(f"!!{find}")
         box = self.run(f"(() => {{ const b = {find}; b.scrollIntoView({{block: 'nearest'}}); const r = b.getBoundingClientRect();"
                        " return [r.x + r.width / 2, r.y + r.height / 2]; })()")  # fmt: skip
@@ -91,8 +94,13 @@ class Page:
             self.call("Input.dispatchMouseEvent", type=kind, x=box[0], y=box[1], button="left", clickCount=1)
 
     def say(self, text: str) -> None:
-        self.run("document.querySelector('textarea').focus()")
-        self.call("Input.insertText", text=text)
+        self.until("!!document.querySelector('.composer-textarea')")
+        for _ in range(20):  # a window that has just opened takes no keys yet
+            self.run("document.querySelector('.composer-textarea').focus()")
+            self.call("Input.insertText", text=text)
+            if self.run("document.querySelector('.composer-textarea').value"):
+                break
+            time.sleep(0.1)
         for kind in ("keyDown", "keyUp"):
             self.call("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13)
 

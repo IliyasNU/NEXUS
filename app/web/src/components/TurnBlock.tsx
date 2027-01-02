@@ -165,6 +165,7 @@ export const TurnBlock = memo(function TurnBlock({
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={isRunning}
                 onClick={() => onRequestSwitchAgent(otherAgent.id)}
               >
                 {ru.limits.continueWith(otherAgent.title)}
@@ -261,9 +262,9 @@ export const TurnBlock = memo(function TurnBlock({
                   <code className="mono">{chk.command}</code>
                 </div>
               ))
-            ) : (
+            ) : turn.finished.unverified.length === 0 ? (
               <span className="turn-time">{ru.proof.noChecks}</span>
-            )}
+            ) : null}
           </div>
 
           {turn.finished.unverified.length > 0 && (

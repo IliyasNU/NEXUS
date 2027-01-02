@@ -7,6 +7,7 @@ import type {
   AutoContinue,
   ChangesResponse,
   Chat,
+  HandoffCard,
   JournalEvent,
   LimitWindow,
   MessageMode,
@@ -18,6 +19,7 @@ import type {
 import { ChangesPanel } from "./components/ChangesPanel";
 import { Composer, type CannotSteerPending } from "./components/Composer";
 import { IconDiff, IconMenu, IconMoon, IconSun } from "./components/Icons";
+import { HandoffDialog } from "./components/HandoffDialog";
 import { LimitsBar } from "./components/LimitsBar";
 import { MessageList } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
@@ -91,6 +93,11 @@ export function App() {
   const [changesLoading, setChangesLoading] = useState(false);
   const [changesError, setChangesError] = useState<string | null>(null);
   const [changesData, setChangesData] = useState<ChangesResponse | null>(null);
+
+  const [undoing, setUndoing] = useState(false);
+  const [undoConflicts, setUndoConflicts] = useState<string[] | null>(null);
+  const [handoff, setHandoff] = useState<{ to: string; card: HandoffCard | null; error: string | null } | null>(null);
+  const [switching, setSwitching] = useState(false);
 
   const activeChatIdRef = useRef<string | null>(null);
   activeChatIdRef.current = activeChatId;
@@ -349,6 +356,7 @@ export function App() {
       setChangesOpen(true);
       setChangesLoading(true);
       setChangesError(null);
+      setUndoConflicts(null);
       void api
         .getChanges(activeChatId, turnId)
         .then((res) => setChangesData(res))
@@ -358,6 +366,25 @@ export function App() {
         .finally(() => setChangesLoading(false));
     },
     [activeChatId],
+  );
+
+  const handleUndo = useCallback(
+    async (turnId: string, skipConflicts: boolean) => {
+      if (!activeChatId) return;
+      setUndoing(true);
+      setChangesError(null);
+      try {
+        await api.undoTurn(activeChatId, turnId, skipConflicts);
+        openChanges(turnId);
+      } catch (err) {
+        const files = err instanceof ApiError && err.code === "edited_since" ? err.details?.files : null;
+        if (Array.isArray(files)) setUndoConflicts(files as string[]);
+        else setChangesError(err instanceof Error ? err.message : "Не удалось отменить изменения");
+      } finally {
+        setUndoing(false);
+      }
+    },
+    [activeChatId, openChanges],
   );
 
   const toggleTheme = useCallback(async () => {
@@ -563,12 +590,63 @@ export function App() {
     [activeChat],
   );
 
+  const openHandoff = useCallback(
+    (to: string) => {
+      if (!activeChat) return;
+      setHandoff({ to, card: null, error: null });
+      api
+        .getHandoff(activeChat.id, to)
+        .then((card) => setHandoff((cur) => (cur?.to === to ? { to, card, error: null } : cur)))
+        .catch((err: unknown) =>
+          setHandoff((cur) =>
+            cur?.to === to
+              ? { to, card: null, error: err instanceof Error ? err.message : "Карточка не собралась" }
+              : cur,
+          ),
+        );
+    },
+    [activeChat],
+  );
+
+  const handleSwitch = useCallback(
+    async (card: HandoffCard) => {
+      if (!activeChat || !handoff) return;
+      setSwitching(true);
+      try {
+        const updated = await api.switchAgent(activeChat.id, handoff.to, card);
+        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+        setHandoff(null);
+      } catch (err) {
+        setHandoff({ ...handoff, card, error: err instanceof Error ? err.message : "Не удалось сменить агента" });
+      } finally {
+        setSwitching(false);
+      }
+    },
+    [activeChat, handoff],
+  );
+
+  const handleDeleteChat = useCallback(async (chatId: string) => {
+    setComposerError(null);
+    try {
+      const updated = await api.deleteChat(chatId);
+      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : "Не удалось удалить чат");
+    }
+  }, []);
+
+  const handleRestoreChat = useCallback(async (chatId: string) => {
+    const updated = await api.restoreChat(chatId);
+    setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    setActiveChatId(chatId);
+  }, []);
+
   const handleChangeAgent = useCallback(
     async (nextAgentId: string) => {
       if (!activeChat || nextAgentId === activeChat.agent) return;
       setComposerError(null);
       if (timeline.hasMessages) {
-        setComposerError(ru.chat.switchAgentHint);
+        openHandoff(nextAgentId);
         return;
       }
       try {
@@ -576,23 +654,13 @@ export function App() {
         setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       } catch (err) {
         if (err instanceof ApiError && err.code === "use_switch") {
-          setComposerError(ru.chat.switchAgentHint);
+          openHandoff(nextAgentId);
         } else {
           setComposerError(err instanceof Error ? err.message : "Не удалось сменить агента");
         }
       }
     },
-    [activeChat, timeline.hasMessages],
-  );
-
-  const handleRequestSwitchAgent = useCallback(
-    (toAgentId: string) => {
-      const target = agents.find((a) => a.id === toAgentId)?.title ?? toAgentId;
-      setComposerError(
-        `Передача задачи в ${target} с карточкой передачи будет подключена на Шаге 2.`,
-      );
-    },
-    [agents],
+    [activeChat, timeline.hasMessages, openHandoff],
   );
 
   if (bootError) {
@@ -635,6 +703,8 @@ export function App() {
         }}
         onCreateChat={handleCreateChat}
         onAddProject={handleAddProject}
+        onDeleteChat={handleDeleteChat}
+        onRestoreChat={handleRestoreChat}
       />
 
       <main className="main">
@@ -737,7 +807,7 @@ export function App() {
               onAnswerPermission={handleAnswerPermission}
               onOpenChanges={openChanges}
               onUpdateAutoContinue={handleUpdateAutoContinue}
-              onRequestSwitchAgent={handleRequestSwitchAgent}
+              onRequestSwitchAgent={openHandoff}
             />
 
             <Composer
@@ -749,6 +819,8 @@ export function App() {
               queuedCount={timeline.queuedMessages.length}
               cannotSteer={cannotSteer}
               error={composerError}
+              autoContinue={activeChat.auto_continue}
+              onUpdateAutoContinue={handleUpdateAutoContinue}
               onSend={handleSend}
               onStop={handleStop}
               onContinueQueue={handleContinueQueue}
@@ -763,11 +835,27 @@ export function App() {
         )}
       </main>
 
+      {handoff && activeChat && (
+        <HandoffDialog
+          fromTitle={agents.find((a) => a.id === activeChat.agent)?.title ?? activeChat.agent}
+          toTitle={agents.find((a) => a.id === handoff.to)?.title ?? handoff.to}
+          card={handoff.card}
+          error={handoff.error}
+          busy={switching}
+          onCancel={() => setHandoff(null)}
+          onConfirm={(card) => void handleSwitch(card)}
+        />
+      )}
+
       <ChangesPanel
         open={changesOpen}
         loading={changesLoading}
         error={changesError}
         changes={changesData}
+        conflicts={undoConflicts}
+        undoing={undoing}
+        onUndo={(turnId, skip) => void handleUndo(turnId, skip)}
+        onKeep={() => setUndoConflicts(null)}
         onClose={() => setChangesOpen(false)}
       />
     </div>

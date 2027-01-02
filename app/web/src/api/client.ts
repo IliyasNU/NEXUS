@@ -12,6 +12,7 @@ import type {
   SendMessageResponse,
   Settings,
   StateResponse,
+  UndoResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -177,7 +178,7 @@ export const api = {
   },
 
   undoTurn: (chatId: string, turnId: string, skipConflicts = false) =>
-    apiRequest<void>(`/api/chats/${encodeURIComponent(chatId)}/undo`, {
+    apiRequest<UndoResponse>(`/api/chats/${encodeURIComponent(chatId)}/undo`, {
       method: "POST",
       body: { turn_id: turnId, skip_conflicts: skipConflicts },
       userAction: true,

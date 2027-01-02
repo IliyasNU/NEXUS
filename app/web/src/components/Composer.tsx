@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import type { Agent, ChatState, MessageMode } from "../api/types";
+import type { Agent, ChatState, MessageMode, AutoContinue } from "../api/types";
 import { ru } from "../i18n/ru";
 import { IconSend, IconStop } from "./Icons";
 
@@ -17,6 +17,8 @@ interface ComposerProps {
   queuedCount: number;
   cannotSteer: CannotSteerPending | null;
   error: string | null;
+  autoContinue: AutoContinue;
+  onUpdateAutoContinue: (config: AutoContinue) => Promise<void>;
   onSend: (text: string, mode: MessageMode) => Promise<"sent" | "asking" | "refused">;
   onStop: () => Promise<void>;
   onContinueQueue: () => Promise<void>;
@@ -40,6 +42,8 @@ export const Composer = memo(function Composer({
   queuedCount,
   cannotSteer,
   error,
+  autoContinue,
+  onUpdateAutoContinue,
   onSend,
   onStop,
   onContinueQueue,
@@ -107,6 +111,7 @@ export const Composer = memo(function Composer({
   };
 
   const isWorking = chatState === "working" || chatState === "asking" || chatState === "waiting";
+  const other = agents.find((a) => a.id !== currentAgentId && a.installed && a.signed_in);
   const hasText = text.trim().length > 0;
 
   return (
@@ -210,6 +215,16 @@ export const Composer = memo(function Composer({
                   </option>
                 ))}
               </select>
+              {other && (
+                <label className="toggle-row auto-toggle" title={ru.limits.autoHint(other.title, autoContinue.share)}>
+                  <input
+                    type="checkbox"
+                    checked={autoContinue.on}
+                    onChange={(e) => void onUpdateAutoContinue({ ...autoContinue, on: e.target.checked })}
+                  />
+                  <span>{ru.limits.autoShort}</span>
+                </label>
+              )}
             </div>
 
             <div className="composer-right">

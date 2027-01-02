@@ -15,6 +15,8 @@ interface SidebarProps {
   onSelectChat: (chatId: string) => void;
   onCreateChat: (projectId: string) => Promise<void>;
   onAddProject: (path: string) => Promise<void>;
+  onDeleteChat: (chatId: string) => Promise<void>;
+  onRestoreChat: (chatId: string) => Promise<void>;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -27,14 +29,17 @@ export const Sidebar = memo(function Sidebar({
   onSelectChat,
   onCreateChat,
   onAddProject,
+  onDeleteChat,
+  onRestoreChat,
 }: SidebarProps) {
   const [addingProject, setAddingProject] = useState(false);
   const [folderPath, setFolderPath] = useState("");
   const [projectErr, setProjectErr] = useState<string | null>(null);
   const [mockOpen, setMockOpen] = useState(false);
 
+  const [binOpen, setBinOpen] = useState(false);
+  const trashed = chats.filter((c) => Boolean(c.deleted_at));
   const visibleChats = chats.filter((c) => !c.deleted_at);
-  const trashedCount = chats.filter((c) => Boolean(c.deleted_at)).length;
 
   const handleOpenFolder = async () => {
     if (isDesktopHost()) {
@@ -149,9 +154,32 @@ export const Sidebar = memo(function Sidebar({
         )}
 
         <nav className="sidebar-scroll" aria-label="Список чатов">
-          {projects.length === 0 && <p className="turn-time">{ru.sidebar.noProjects}</p>}
+          {binOpen && (
+            <section aria-label={ru.trash.title}>
+              {trashed.length === 0 && <p className="turn-time">{ru.trash.empty}</p>}
+              <ul className="chat-nav-list">
+                {trashed.map((chat) => (
+                  <li key={chat.id} className="bin-row">
+                    <span className="chat-nav-main">
+                      <span className="chat-nav-title">{chat.title || ru.chat.untitled}</span>
+                      <span className="chat-nav-meta">{ru.trash.until(chat.purge_at)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void onRestoreChat(chat.id).then(() => setBinOpen(false))}
+                    >
+                      {ru.trash.restore}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
-          {projects.map((project) => {
+          {!binOpen && projects.length === 0 && <p className="turn-time">{ru.sidebar.noProjects}</p>}
+
+          {!binOpen && projects.map((project) => {
             const projectChats = visibleChats
               .filter((c) => c.project_id === project.id)
               .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
@@ -182,7 +210,7 @@ export const Sidebar = memo(function Sidebar({
                 ) : (
                   <ul className="chat-nav-list">
                     {projectChats.map((chat) => (
-                      <li key={chat.id}>
+                      <li key={chat.id} className="chat-nav-row">
                         <button
                           type="button"
                           className="chat-nav-item"
@@ -205,6 +233,15 @@ export const Sidebar = memo(function Sidebar({
                             </span>
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon chat-remove"
+                          aria-label={`${ru.trash.remove}: ${chat.title || ru.chat.untitled}`}
+                          title={ru.trash.remove}
+                          onClick={() => void onDeleteChat(chat.id)}
+                        >
+                          <IconClose size={12} />
+                        </button>
                       </li>
                     ))}
                   </ul>
@@ -215,8 +252,15 @@ export const Sidebar = memo(function Sidebar({
         </nav>
 
         <div className="sidebar-footer">
-          {trashedCount > 0 && (
-            <span className="turn-time">{ru.sidebar.trash(trashedCount)}</span>
+          {(trashed.length > 0 || binOpen) && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-expanded={binOpen}
+              onClick={() => setBinOpen((v) => !v)}
+            >
+              {binOpen ? ru.trash.back : ru.sidebar.trash(trashed.length)}
+            </button>
           )}
 
           {MOCK && isMockMode() && (
