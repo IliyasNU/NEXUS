@@ -187,7 +187,10 @@ class ClaudeDriver:
         what = what or (paths[0] if paths else None) or given.get("pattern") or given.get("query") or given.get("url")
         data: Data = {"tool_id": content["id"], "kind": kind, "title": f"{TITLES[kind]}: {what or name}"}
         if kind == "command":
-            data["command"] = str(given.get("command") or "")
+            data |= {
+                "command": str(given.get("command") or ""),
+                "shell": "powershell" if name == "PowerShell" else "bash",
+            }
         if paths:
             data["paths"] = paths
         self.host.emit("tool.started", data)

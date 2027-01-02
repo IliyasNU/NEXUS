@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.exceptions import HTTPException
 
 from .. import __version__
-from .commands import Commands
+from .commands import Commands, known_agent
 from .engine import Engine
 from .security import same
 from .store import Store
@@ -63,6 +63,16 @@ class NewMessage(Body):
     mode: Literal["now", "queue"]
 
 
+class Undo(Body):
+    turn_id: str
+    skip_conflicts: bool = False
+
+
+class Switch(Body):
+    to: str
+    card: dict[str, Any]
+
+
 class Answer(Body):
     answer: Literal["once", "project", "no"]
     note: str = Field("", max_length=10_000)
@@ -82,9 +92,13 @@ class Service:
         self.runs = data / "runs"
         self.hub = Hub(store)
         self.commands = Commands(store, data)
-        self.engine = Engine(store, self.hub, adapters, self.runs)
+        self.engine = Engine(store, self.hub, adapters, self.runs, self._ready)
         self.user_key = user_key
         self.probes: dict[str, Probe] = {}
+
+    def _ready(self, agent: str) -> bool:
+        probe = self.probes.get(agent)
+        return bool(probe and probe.installed and probe.signed_in)
 
     async def check_agents(self) -> None:
         async def check(agent: str) -> None:
@@ -152,7 +166,9 @@ def build(service: Service, web: Path | None) -> FastAPI:
 
     @app.post("/api/projects/{project_id}/trust", dependencies=user)
     async def trust(project_id: str) -> Any:
-        return commands.trust(project_id)
+        project = commands.trust(project_id)
+        engine.in_background(engine.warm(project_id))
+        return project
 
     @app.post("/api/chats")
     async def new_chat(body: NewChat) -> Any:
@@ -202,6 +218,25 @@ def build(service: Service, web: Path | None) -> FastAPI:
     async def go_on(chat_id: str) -> Any:
         engine.go_on(chat_id)
         return {}
+
+    @app.get("/api/chats/{chat_id}/changes")
+    async def changes(chat_id: str, turn: str | None = None) -> Any:
+        return await engine.changes(chat_id, turn)
+
+    @app.post("/api/chats/{chat_id}/undo", dependencies=user)
+    async def undo(chat_id: str, body: Undo) -> Any:
+        return await engine.undo(chat_id, body.turn_id, body.skip_conflicts)
+
+    @app.get("/api/chats/{chat_id}/handoff")
+    async def handoff(chat_id: str, to: str) -> Any:
+        known_agent(to)
+        return engine.handoff(chat_id, to)
+
+    @app.post("/api/chats/{chat_id}/switch", dependencies=user)
+    async def switch(chat_id: str, body: Switch) -> Any:
+        known_agent(body.to)
+        await engine.switch(chat_id, body.to, body.card)
+        return commands.chat(chat_id)
 
     @app.post("/api/permissions/{permission_id}", dependencies=user)
     async def answer(permission_id: str, body: Answer) -> Any:

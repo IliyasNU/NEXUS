@@ -112,6 +112,7 @@ async def _serve(data: Path, pipe: KeyPipe, adapters: Adapters, web: Path, idle_
     while not server.started and not serving.done():
         await asyncio.sleep(0.01)
     service.engine.in_background(service.read_limits())
+    service.engine.in_background(service.engine.forget_snapshots(service.commands))
     daily = asyncio.create_task(_daily(service))
     idle = asyncio.create_task(_leave_when_idle(service, server, idle_exit))
     pipe.open(line)
@@ -140,6 +141,7 @@ async def _daily(service: Service) -> None:
     while True:
         await asyncio.sleep(DAY)
         service.commands.purge(service.runs)
+        await service.engine.forget_snapshots(service.commands)
 
 
 def _say(line: bytes) -> None:

@@ -46,6 +46,8 @@ class Script:
         self.steer = settings.get("steer", "native")  # what both real programs do (probe-results.md)
         self.unseen = []
         self.limits = settings.get("limits")
+        self.later_limits = settings.get("later_limits")
+        self.files = settings.get("files", {})
         self.command = settings.get("command", "echo NEXUS_FIXTURE")
         self.active = self.waiting = self.later = None
         self.session = None
@@ -139,6 +141,18 @@ class Script:
                 self.finish("saved")
             case "recall":
                 self.finish(json.loads(self.memory.read_text(encoding="utf-8")))
+            case "spend":  # Codex only: the limits grow while it works, and it works on
+                notify("account/rateLimits/updated", **self.later_limits)
+            case "edit":
+                # Really changes files, as a command would: without a word about it. None deletes one.
+                for path, content in self.files.items():
+                    target = Path.cwd() / path
+                    if content is None:
+                        target.unlink()
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text(content, encoding="utf-8", newline="")
+                self.finish("edited")
             case "permission":
                 self.ask()
             case "hang":
@@ -209,9 +223,13 @@ class Script:
                 emit(id=key, result={"userAgent": "fixture/1"})
             case "initialized":
                 pass
+            case "account/read":
+                emit(id=key, result={"account": {"type": "chatgpt", "planType": "plus"}, "requiresOpenaiAuth": True})
+            case "windowsSandbox/readiness":
+                emit(id=key, result={"status": "ready"})
             case "thread/start" | "thread/resume":
                 self.start(params.get("threadId"), method == "thread/resume")
-                emit(id=key, result={"thread": {"id": self.session}})
+                emit(id=key, result={"thread": {"id": self.session}, "sandbox": {"type": "workspaceWrite"}})
             case "account/rateLimits/read":
                 emit(id=key, result=self.limits or {})
             case "turn/start" if not self.active:
@@ -251,6 +269,8 @@ def main(agent):
         parser.add_argument("--include-partial-messages", action="store_true")
     else:
         parser.add_argument("mode", choices=["app-server"])
+        parser.add_argument("-c", action="append")
+        parser.add_argument("--disable", action="append")
     args = parser.parse_args()
     script = Script(agent, args)
     for line in sys.stdin.buffer:

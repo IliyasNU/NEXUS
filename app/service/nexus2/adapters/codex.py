@@ -372,7 +372,7 @@ def _tool(item: Data) -> Data | None:
             actions = {action.get("type") for action in item.get("commandActions") or []}
             kind = "read" if actions == {"read"} else "search" if actions and actions <= {"search", "listFiles"} else ""
             title = f"Выполняет: {command.strip().splitlines()[0][:120]}" if command.strip() else "Выполняет команду"
-            return {"tool_id": item["id"], "kind": kind or "command", "title": title, "command": command,
+            return {"tool_id": item["id"], "kind": kind or "command", "title": title, "command": command, "shell": "powershell",
                     "cwd": item.get("cwd")}  # fmt: skip
         case "fileChange":
             paths = _changed(item.get("changes") or [])

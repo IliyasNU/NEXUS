@@ -16,7 +16,7 @@ from typing import Any
 
 from .util import AppError, now
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT, turn_id TEXT, at TEXT NOT NULL, type TEXT NOT NULL,
@@ -86,6 +86,16 @@ CREATE TABLE grants (                       -- «Всегда для этого 
 CREATE TABLE redefined (                    -- files with commands that the agent of a chat has changed
   chat_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (chat_id, path)
 );
+""",
+    3: """
+ALTER TABLE turns ADD COLUMN before TEXT;            -- the files as they were, a tree in the store of snapshots
+ALTER TABLE turns ADD COLUMN after TEXT;
+ALTER TABLE turns ADD COLUMN undone INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN prefix TEXT;         -- what the agent has to know besides the words of the user
+ALTER TABLE chats ADD COLUMN pending TEXT;           -- becomes the prefix of the next message
+ALTER TABLE chats ADD COLUMN auto_base TEXT;         -- limits of this agent at the moment NEXUS switched to it by itself
+ALTER TABLE projects ADD COLUMN reminded_on TEXT;
+ALTER TABLE limits ADD COLUMN blocked TEXT;          -- until when the agent refuses, '' if it did not say
 """,
 }
 """What every version has added. An old database takes the same steps as a new one."""

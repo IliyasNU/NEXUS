@@ -78,6 +78,17 @@ def close_permission(tx: Tx, row: Row, answer: str, by: str, note: str = "") -> 
              chat_id=row["chat_id"], turn_id=row["turn_id"])  # fmt: skip
 
 
+def add_message(tx: Tx, chat_id: str, client_id: str, text: str, mode: str, prefix: str | None = None) -> str:
+    message_id = new_id("msg")
+    tx.run("INSERT INTO messages (id, chat_id, client_id, text, mode, state, prefix, created_at) "
+           "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)", message_id, chat_id, client_id, text, mode, prefix, now())  # fmt: skip
+    tx.event(
+        "message.added", {"message_id": message_id, "client_id": client_id, "text": text, "mode": mode}, chat_id=chat_id
+    )
+    tx.event("message.state", {"message_id": message_id, "state": "queued"}, chat_id=chat_id)
+    return message_id
+
+
 def message_state(tx: Tx, message: Row, state: str, **extra: Any) -> None:
     tx.run("UPDATE messages SET state = ?, sending = 0 WHERE id = ?", state, message["id"])
     tx.event("message.state", {"message_id": message["id"], "state": state, **extra},
@@ -115,6 +126,15 @@ class Commands:
                 tx.event("project.changed", project_object(project))
             return project_object(project)
 
+    def alive_snapshots(self, days: int) -> dict[str, set[str]]:
+        """Names of the snapshots that can still be needed, per project."""
+        alive: dict[str, set[str]] = {row["id"]: set() for row in self.store.read.all("SELECT id FROM projects")}
+        since = stamp(datetime.now(UTC) - timedelta(days=days))
+        turns = "SELECT t.id, c.project_id FROM turns t JOIN chats c ON c.id = t.chat_id WHERE t.created_at > ?"
+        for row in self.store.read.all(turns, since):
+            alive[row["project_id"]] |= {f"{row['id']}/before", f"{row['id']}/after"}
+        return alive
+
     def new_chat(self, project_id: str, agent: str) -> Row:
         known_agent(agent)
         with self.store.write() as tx:
@@ -149,6 +169,8 @@ class Commands:
     def auto_continue(self, chat_id: str, on: bool, share: float) -> Row:
         with self.store.write() as tx:
             get_chat(tx, chat_id)
+            if not on:
+                tx.run("UPDATE chats SET auto_base = NULL WHERE id = ?", chat_id)
             return chat_object(chat_changed(tx, chat_id, auto_on=int(on), auto_share=share))
 
     def delete_chat(self, chat_id: str) -> Row:
@@ -187,12 +209,9 @@ class Commands:
             first = "SELECT id FROM messages WHERE chat_id = ? AND state = 'queued' AND mode = 'now' AND held = 0"
             if mode == "now" and not can_steer and (open_turn(tx, chat_id) or tx.one(first, chat_id)):
                 raise cannot_steer()
-            message_id, at = new_id("msg"), now()
-            tx.run("INSERT INTO messages (id, chat_id, client_id, text, mode, state, created_at) "
-                   "VALUES (?, ?, ?, ?, ?, 'queued', ?)", message_id, chat_id, client_id, text, mode, at)  # fmt: skip
-            tx.event("message.added", {"message_id": message_id, "client_id": client_id, "text": text, "mode": mode},
-                     chat_id=chat_id)  # fmt: skip
-            tx.event("message.state", {"message_id": message_id, "state": "queued"}, chat_id=chat_id)
+            message_id = add_message(tx, chat_id, client_id, text, mode)
+            if mode == "queue" and chat["state"] == "limit":  # it waits for the reset like the others
+                tx.run("UPDATE messages SET held = 1 WHERE id = ?", message_id)
             if not chat["title"]:
                 chat_changed(tx, chat_id, title=" ".join(text.split())[:80])
         fault("message.recorded")
@@ -287,6 +306,9 @@ class Commands:
     def events(self, chat_id: str, before: int | None, limit: int) -> tuple[list[Event], bool]:
         get_chat(self.store.read, chat_id, in_bin=True)
         return self.store.events_before(chat_id, before, limit)
+
+    def chat(self, chat_id: str) -> Row:
+        return chat_object(get_chat(self.store.read, chat_id, in_bin=True))
 
     def agent_of(self, chat_id: str) -> str:
         return str(get_chat(self.store.read, chat_id, in_bin=True)["agent"])

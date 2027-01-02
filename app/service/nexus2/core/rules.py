@@ -475,3 +475,37 @@ def _split(text: str, bash: bool) -> list[list[str]]:
     # `{ $_.Length -gt 5 }` after Where-Object only compares.
     compares = re.compile(r"^\$_(\.\w+)*$")
     return [c for c in found if bash or not (compares.match(c[0]) and (len(c) == 1 or c[1].startswith("-")))]
+
+
+def is_check(text: str, bash: bool) -> bool:
+    """Whether a command tests or builds the project: what may stand as evidence."""
+    try:
+        simple = _split(text, bash)
+    except _Unclear:
+        return False
+    return any(_checks(tokens) for tokens in simple)
+
+
+def _checks(tokens: list[str]) -> bool:
+    while tokens and (re.match(r"^\w+=", tokens[0]) or tokens[0] in ("time", "&")):
+        tokens = tokens[1:]
+    if not tokens:
+        return False
+    name, rest = _program(tokens[0]), tokens[1:]
+    first = next((a.lower() for a in rest if not a.startswith("-")), "")
+    if name in ("uv", "poetry") and first == "run":
+        return _checks(rest[rest.index("run") + 1 :])
+    if name == "npx":
+        return first in TOOLS
+    if name in ("npm", "pnpm", "yarn", "bun") and first in ("run", "run-script"):
+        first = next((a.lower() for a in rest[rest.index(first) + 1 :] if not a.startswith("-")), "")
+        return bool(re.search(r"test|build|lint|check", first))
+    if name in ("python", "python3", "py"):
+        module = rest[rest.index("-m") + 1] if "-m" in rest[:-1] else ""
+        return module in TOOLS or module in ("unittest", "doctest", "compileall")
+    if name == "node":
+        return "--test" in rest
+    allowed = {"npm": words("test t"), "pnpm": words("test t") | TOOLS, "yarn": words("test build lint") | TOOLS,
+               "cargo": words("build test check clippy"), "go": words("build test vet"), "dotnet": words("build test"),
+               "deno": words("test lint check"), "bun": words("test")}  # fmt: skip
+    return name in TOOLS or name == "cmake" or first in allowed.get(name, ())
