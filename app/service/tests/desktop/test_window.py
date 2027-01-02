@@ -207,7 +207,8 @@ def test_one_window_that_hides_and_comes_back(window, tmp_path):
     chat = lab.chat("Мои проекты/тест 1", "claude")
     page = open_window("--winget", "none")  # this one is seen for a moment
     [first] = open_window.started
-    page.sees("платный ключ: OPENAI_API_KEY")
+    page.sees("В Windows задан платный ключ: ")
+    page.sees("OPENAI_API_KEY. Агенты его не получают")
     page.click("Закрыть")
     page.say("Долгая работа")
     until(lambda: lab.state(chat)["state"] == "working", "it works")
