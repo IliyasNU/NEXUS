@@ -1,6 +1,7 @@
 # NEXUS 2: правила для агентов
 
-Над NEXUS 2 работают три агента одновременно. Этот файл читает каждый. Требования: [requirements.md](requirements.md),
+Первый шаг сделали три агента, дальше работает **один, во всех папках сразу, в ветке `agent/nexus-2`**. Таблица ролей ниже
+показывает, где чья часть и чей журнал. Если понадобится разделиться снова, границы те же. Требования: [requirements.md](requirements.md),
 договор между частями: [contract.md](contract.md). Если они расходятся, остановись и спроси пользователя.
 
 **Главный критерий:** управлять несколькими агентами так же просто, как одним. NEXUS 1 был собран правильно, но это была
@@ -39,8 +40,8 @@
 храним, за чужой клиент себя не выдаём.
 
 - **Claude Code:** `claude -p --input-format stream-json --output-format stream-json --verbose`, `--replay-user-messages`,
-  `--include-partial-messages`, `--session-id`, `--resume`, `--permission-prompts host`. Никогда `bypassPermissions`. Что
-  происходит с сообщением посреди работы, неизвестно: это первый вопрос пробы.
+  `--include-partial-messages`, `--session-id`, `--resume`, `--permission-prompts host`, `--permission-prompt-tool stdio`.
+  Без последнего запросы разрешения не приходят. Никогда `bypassPermissions`. Сообщение посреди работы принимается.
 - **Codex:** `codex app-server`: `thread/start`, `thread/resume`, `turn/start`, `turn/steer`, `turn/interrupt`, запросы
   `item/*/requestApproval`, `account/rateLimits/read`. Схему даёт `codex app-server generate-json-schema --out ПАПКА`.
   Песочница Windows включена, `danger-full-access` никогда. Перед запуском проверяется вход через ChatGPT, а не ключ API.
@@ -49,7 +50,8 @@
 - Из окружения агента убирается всё из `BILLING_ENV` (`src/nexus/agents/base.py`), прежде всего `ANTHROPIC_API_KEY` и
   `OPENAI_API_KEY`. Нашли: предупреждаем.
 
-Флаги проверены на Claude Code 2.1.x и Codex 0.180.0 в Linux. В Windows сверить заново.
+Что программы умеют на самом деле: [probe-results.md](probe-results.md). Проверено в Linux, в Windows повторить тем же
+способом, без подписок.
 
 ## Ловушки Windows
 

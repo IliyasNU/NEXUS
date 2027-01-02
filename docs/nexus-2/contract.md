@@ -1,6 +1,6 @@
 # NEXUS 2: contract between the parts
 
-Version 3. Three agents build against this text at the same time. It is changed only in the branch
+Version 4. Three agents have built against this text, one finishes it. It is changed only in the branch
 `claude/happy-shannon-p2ll67`, after the user has agreed, and everybody merges it from there. Unknown fields and unknown
 event types are ignored, never an error.
 
@@ -31,6 +31,8 @@ keys from it through a pipe that only this user can open, prints them and exits.
   out keys to no process that is in such a job or descends from one. This is a hurdle, not a wall, and is listed among the
   known limits.
 
+The page gets its keys over the bridge only. The handshake of the mock server is not part of a release build.
+
 **Pages.** The service serves the built window from `--web DIRECTORY`, by default `web` next to its own executable. `/` and
 the static files need no key and carry a strict Content-Security-Policy: no foreign addresses, no inline scripts. If the
 service cannot start, the window shows a page of its own from `app/desktop/`.
@@ -49,11 +51,11 @@ Errors: `{"error": {"code": "…", "message": "по-русски", "details"?: {
 | `PUT /api/chats/{id}/auto-continue` `{on, share}` * | See "At the limit" |
 | `DELETE /api/chats/{id}`, `POST /api/chats/{id}/restore` | Into the bin for 30 days, and back |
 | `GET /api/chats/{id}/events?before=&limit=` | `{events, has_more}`: the newest `limit` (100) events with `seq < before`, oldest first. Without `before`, the end of the chat |
-| `POST /api/chats/{id}/messages` `{client_id, text, mode}` | `mode`: `now` or `queue`. The same `client_id` twice is one message. Answers `{message_id, state}` |
+| `POST /api/chats/{id}/messages` `{client_id, text, mode}` | `mode`: `now` or `queue`. The same `client_id` twice is one message. Answers `{message_id, state}`, or 409 `cannot_steer`, and then nothing is stored |
 | `DELETE /api/chats/{id}/messages/{message_id}` | Only while it is queued |
-| `POST /api/chats/{id}/stop` | The turn and every process of it. Queued messages stay and wait |
+| `POST /api/chats/{id}/stop` | The turn and every process of it. Answers when the turn has ended, so that the next message with `now` begins a new one. Queued messages stay and wait |
 | `POST /api/chats/{id}/continue` | Go on with the queue after a stop, a failure or a reset of the limit |
-| `POST /api/permissions/{id}` `{answer, note?}` * | `answer`: `once`, `project` or `no`. `note` goes to the agent |
+| `POST /api/permissions/{id}` `{answer, note?}` * | `answer`: `once`, `project` or `no`. `note` goes to the agent. `project` is refused with 409 `only_once` for `delete`, `outside`, `install` and `money`, and the window does not offer it there |
 | `GET /api/chats/{id}/changes?turn=` | `{turn_id, files: [{path, old_path?, status, added, deleted, binary, diff, cut}]}`. `status`: `added`, `modified`, `deleted`, `renamed`. `cut`: the diff is longer than what is sent |
 | `POST /api/chats/{id}/undo` `{turn_id, skip_conflicts?}` * | Files the user has edited since: 409 `edited_since` with `details.files: [path]`, and nothing changes. With `skip_conflicts` only these stay as they are |
 | `GET /api/chats/{id}/handoff?to=` | The card before switching |
@@ -65,20 +67,21 @@ Errors: `{"error": {"code": "…", "message": "по-русски", "details"?: {
 \* needs `X-User-Key`.
 
 **Objects.** `chat`: `{id, project_id, title, agent, state, waits_for?, archived, deleted_at, purge_at, updated_at,
-auto_continue}`, chats in the bin included. `state`: `idle`, `working`, `waiting`, `limit`. `project`: `{id, name, path,
+auto_continue}`, chats in the bin included. `state`: `idle`, `working`, `asking` (a request for permission is open), `waiting` (for the folder), `limit`. `project`: `{id, name, path,
 trusted}`. `agent`: `{id, title, installed, version, signed_in, missing: [code], steer, limits}`. Installing what is
 missing is not part of the service, see "Repairs".
 
 ## Events
 
-The journal is append-only, and the window is built from it alone. Every event is
+The journal is append-only, and the window is built from it alone. A message that was steered
+stands where it was sent, inside of the running turn. Every event is
 `{seq, chat_id, turn_id, at, type, data}`. `chat_id` and `turn_id` may be `null`.
 
 | Type | Data |
 |---|---|
 | `project.changed`, `chat.changed` | The whole object as above: created, renamed, trusted, moved to the bin, restored, waiting |
 | `message.added` | `message_id, client_id, text, mode` |
-| `message.state` | `message_id, state` (`queued`, `delivered`, `failed`, `removed`), `how?` (`steered`, `next_turn`, `after_stop`), `reason?` |
+| `message.state` | `message_id, state` (`queued`, `delivered`, `failed`, `removed`), `how?` (`steered`, `next_turn`, `after_stop`), `reason?, code?` (`cannot_steer`) |
 | `turn.started` | `agent, model?` |
 | `turn.status` | `status`: `thinking`, `command`, `network`, `permission`, `limit`, and `text` in Russian |
 | `text.delta`, `text.snapshot` | `block_id, text`. Not in the journal, without `seq`. After a new connection, `text.snapshot` brings the whole block that is being written |
@@ -161,11 +164,15 @@ async def limits(agent: str) -> list[Window] | None: ...  # from the official pr
   the journal entries made from it, and after a restart goes on with `events(after=n)`. So nothing is lost or doubled.
 - **Permissions.** An adapter passes on the facts: `action`, `command`, `cwd`, `paths`. It never decides and does not fill
   in `risk`. The core does that, with `nexus2.host.paths`, which compares final paths, and then applies the rules.
+- **The end of things.** Every turn that has begun ends with exactly one `turn.finished`. `events` ends with the program.
+  `send` raises `SessionGone` if the program has ended and has certainly not taken the message: the core then opens a new
+  session with `resume`. Every other error means that nobody knows. `reattach` also returns a session for a program that is
+  dead while its `run_dir` has events nobody has read, and `None` if there is nothing to read.
 - Queued messages belong to the core. It sends the next one when a turn has finished.
 - **A message in the middle of the work.** `Probe.steer` says what the program can do: `native` (takes it at the next
   step), `after_turn` (only when it has finished) or `none`. `send(mode="now")` never falls back in silence. Without
   `native` it raises `CannotSteer`, the message stays with the user, and the window offers two buttons: put it in the
-  queue, or stop and go on with it. What is the default is decided after the probe.
+  queue, or stop and go on with it. Claude Code and Codex are both `native`, see [probe-results.md](probe-results.md).
 
 `app/fake/` has programs that behave like `claude` and `codex` from a script: answer, take a message in between, ask for
 permission, hang, crash, hit the limit, leave a child process behind. The other parts use them for their tests.
