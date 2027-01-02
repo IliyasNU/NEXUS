@@ -9,9 +9,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:mock": "tsc --noEmit && vite build --mode mock",
     "typecheck": "tsc --noEmit",
     "mock": "node mock/server.mjs",
-    "verify": "node scripts/verify-ui.mjs"
+    "verify": "npm run build:mock && node scripts/verify-ui.mjs"
   },
   "dependencies": {
     "react": "^19.1.0",

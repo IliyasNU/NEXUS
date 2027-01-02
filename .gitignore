@@ -19,3 +19,4 @@ web/next-env.d.ts
 .DS_Store
 playwright-report/
 test-results/
+app/web/dist-mock/

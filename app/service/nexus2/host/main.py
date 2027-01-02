@@ -11,6 +11,7 @@ import contextlib
 import ctypes
 import json
 import logging
+import shutil
 import subprocess
 import time
 from asyncio import windows_utils
@@ -258,6 +259,8 @@ class SessionHost:
         self.over.set()
         for line in self.lines:
             line.write({"end": True})
+        if (temp := Path(self.spec.get("temp", ""))).name == self.run_dir.name:  # ours alone, by its name
+            await asyncio.to_thread(shutil.rmtree, temp, True)
         await asyncio.sleep(0.2)  # for the answers that are on their way
         server.close()
 

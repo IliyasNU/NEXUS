@@ -1,8 +1,11 @@
 import { useState } from "react";
 import type { PermissionEntry } from "../api/journal";
-import type { PermissionAnswer } from "../api/types";
+import type { PermissionAnswer, PermissionRisk } from "../api/types";
 import { ru } from "../i18n/ru";
 import { IconShield } from "./Icons";
+
+/** The service refuses «всегда» for these (`only_once`), so it is not offered. */
+const ONLY_ONCE: ReadonlySet<PermissionRisk> = new Set(["delete", "outside", "install", "money"]);
 
 interface PermissionCardProps {
   permission: PermissionEntry;
@@ -17,18 +20,18 @@ export function PermissionCard({ permission, agentTitle, onAnswer }: PermissionC
   const [error, setError] = useState<string | null>(null);
 
   if (permission.answered) {
-    const answerLabel = ru.permission.answered[permission.answered.answer];
-    const byLabel =
-      permission.answered.by === "rule" ? ru.permission.byRule : ru.permission.byUser;
+    const { answer, by } = permission.answered;
+    // The service itself only closes a request nobody waits for any more.
+    const answerLabel = by === "rule" ? ru.permission.withdrawn : ru.permission.answered[answer];
     return (
       <div className="perm-card resolved" data-permission-id={permission.permissionId} data-state="answered">
         <div className="perm-head">
           <span className="perm-title">
             <IconShield size={14} />
-            {permission.action}
+            {permission.command ?? ru.permission.actionName(permission.action)}
           </span>
           <span className="turn-time">
-            {answerLabel} ({byLabel})
+            {answerLabel}
           </span>
         </div>
       </div>
@@ -69,7 +72,14 @@ export function PermissionCard({ permission, agentTitle, onAnswer }: PermissionC
         <span>{agentTitle}</span>
 
         <span className="perm-label">{ru.permission.action}</span>
-        <span>{permission.action}</span>
+        <span>{ru.permission.actionName(permission.action)}</span>
+
+        {permission.url && (
+          <>
+            <span className="perm-label">{ru.permission.url}</span>
+            <code className="perm-code">{permission.url}</code>
+          </>
+        )}
 
         {permission.command && (
           <>
@@ -114,14 +124,11 @@ export function PermissionCard({ permission, agentTitle, onAnswer }: PermissionC
         >
           {ru.permission.allowOnce}
         </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={busy}
-          onClick={() => void submit("project")}
-        >
-          {ru.permission.allowProject}
-        </button>
+        {!ONLY_ONCE.has(permission.risk) && (
+          <button type="button" className="btn" disabled={busy} onClick={() => void submit("project")}>
+            {ru.permission.allowProject}
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-danger"

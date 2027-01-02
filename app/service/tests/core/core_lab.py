@@ -39,6 +39,15 @@ def spawn(data: Path, *options: str, **env: str) -> subprocess.Popen[bytes]:
     )
 
 
+def end_all(folder: Path) -> None:
+    """Hosts outlive their service, which is the point of them. After a test nothing that names its folder may stay."""
+    script = (
+        "Get-CimInstance Win32_Process | ? { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:FOLDER) }"
+        " | % { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    subprocess.run(["powershell", "-NoProfile", "-Command", script], env={**os.environ, "FOLDER": str(folder)}, check=False)
+
+
 class Lab:
     """The service with one window in front of it."""
 

@@ -7,11 +7,14 @@ understands parts of the arguments as commands. Behind it is always a real progr
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,11 +43,13 @@ class Program:
     any_account: bool = False
 
 
-instead: dict[str, Program] = {}
+instead: dict[str, Program | None] = {}
 """For tests (`nexus2-service --programs FILE`). Empty in everyday use."""
 
 
 def use(path: Path) -> None:
+    """An agent the file does not name is not there: a test never reaches a real program by accident."""
+    instead.update(claude=None, codex=None)
     for agent, entry in json.loads(path.read_text("utf-8")).items():
         instead[agent] = Program(**entry)
 
@@ -100,10 +105,23 @@ def environment(program: Program, run_dir: Path | None = None) -> dict[str, str]
     if run_dir:
         # Codex gives its sandbox access to the whole temporary folder before the first command. In the one of the
         # user that takes minutes, and the command seems to hang. An own small one takes no time.
-        own = Path(os.environ.get("TEMP") or run_dir, "nexus2", run_dir.name)
+        own = temporary(run_dir)
         own.mkdir(parents=True, exist_ok=True)
         env |= {"TEMP": str(own), "TMP": str(own)}
     return env | program.environment
+
+
+def temporary(run_dir: Path) -> Path:
+    """The temporary folder of one run. The host removes it at the end."""
+    return Path(os.environ.get("TEMP") or run_dir, "nexus2", run_dir.name)
+
+
+def forget_temporary() -> None:
+    """Temporary folders of hosts that were killed. Another service may use the others, so only old ones go."""
+    for folder in Path(os.environ.get("TEMP") or ".", "nexus2").glob("run_*"):
+        with contextlib.suppress(OSError):
+            if time.time() - folder.stat().st_mtime > 3 * 86_400:
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 def billing_keys() -> list[str]:

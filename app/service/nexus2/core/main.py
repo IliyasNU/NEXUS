@@ -17,7 +17,7 @@ from typing import cast
 import uvicorn
 
 from .. import __version__
-from ..adapters.programs import billing_keys
+from ..adapters.programs import billing_keys, forget_temporary
 from .api import Service, build
 from .keys import AGENT_ASKS, KeyPipe, ask
 from .security import Gate
@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--web", type=Path, default=Path(sys.executable).parent / "web", help="the built window")
     parser.add_argument("--fake", action="store_true", help="agents from a script instead of real ones")
     parser.add_argument("--fake-steer", choices=("native", "after_turn", "none"), help="how the script takes a message")
+    parser.add_argument("--idle-exit", type=float, default=600, help="seconds without a window and without work")
     parser.add_argument("--programs", type=Path, help="for tests: a JSON file with programs in place of the real ones")
     parser.add_argument("--version", action="version", version=__version__)
     options = parser.parse_args(argv)
@@ -66,7 +67,11 @@ def _run(options: argparse.Namespace) -> int:
     else:
         raise AppError(500, "service_unreachable", "Служба NEXUS запущена, но не отвечает.")
     _log_to(data / "service.log")
-    asyncio.run(_serve(data, pipe, _adapters(options.fake, options.fake_steer, options.programs), options.web))
+    asyncio.run(
+        _serve(
+            data, pipe, _adapters(options.fake, options.fake_steer, options.programs), options.web, options.idle_exit
+        )
+    )
     return 0
 
 
@@ -82,7 +87,7 @@ def _adapters(fake: bool, steer: Steer | None, programs: Path | None) -> Adapter
     return cast(Adapters, adapters)
 
 
-async def _serve(data: Path, pipe: KeyPipe, adapters: Adapters, web: Path) -> None:
+async def _serve(data: Path, pipe: KeyPipe, adapters: Adapters, web: Path, idle_exit: float) -> None:
     (data / "runs").mkdir(exist_ok=True)
     key, user_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     listener = socket.socket()
@@ -98,6 +103,7 @@ async def _serve(data: Path, pipe: KeyPipe, adapters: Adapters, web: Path) -> No
         )
     )  # fmt: skip
     service.commands.purge(service.runs)
+    forget_temporary()
     await service.check_agents()
     service.commands.warn_about_keys(billing_keys())
     service.engine.start()
@@ -107,15 +113,27 @@ async def _serve(data: Path, pipe: KeyPipe, adapters: Adapters, web: Path) -> No
         await asyncio.sleep(0.01)
     service.engine.in_background(service.read_limits())
     daily = asyncio.create_task(_daily(service))
+    idle = asyncio.create_task(_leave_when_idle(service, server, idle_exit))
     pipe.open(line)
     _say(line)
     try:
         await serving
     finally:
         daily.cancel()
+        idle.cancel()
         service.hub.close()
         await service.engine.close()
         service.store.close()
+
+
+async def _leave_when_idle(service: Service, server: uvicorn.Server, patience: float) -> None:
+    """Without a window and without work there is no reason to stay. The next window starts the service again."""
+    quiet = 0.0
+    while quiet < patience:
+        await asyncio.sleep(min(5.0, patience))
+        quiet = 0.0 if service.hub.queues or service.engine.busy() else quiet + min(5.0, patience)
+    log.info("nobody is here and nothing is left to do")
+    server.should_exit = True
 
 
 async def _daily(service: Service) -> None:

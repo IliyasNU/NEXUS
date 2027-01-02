@@ -182,7 +182,7 @@ def launch(root, agent, steps, *, steer="none", resume=None, limits=None):
     state = root / agent
     script = root / "сценарий 1.json"
     script.write_text(json.dumps(dict(steps=steps, steer=steer, limits=limits)), encoding="utf-8")
-    cmd = [sys.executable, "-E", "-s", "-B", str(PROGRAMS[agent]), "--script", str(script),
+    cmd = [getattr(sys, "_base_executable", sys.executable), "-E", "-s", "-B", str(PROGRAMS[agent]), "--script", str(script),
            "--state", str(state)]
     if agent == "claude":
         cmd += ["-p", "--input-format", "stream-json", "--output-format", "stream-json",

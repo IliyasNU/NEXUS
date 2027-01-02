@@ -84,6 +84,7 @@ export function createInitialStore() {
     },
     {
       id: "antigravity",
+      enabled: false,
       title: "Antigravity",
       installed: false,
       version: null,

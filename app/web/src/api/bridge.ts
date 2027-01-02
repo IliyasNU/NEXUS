@@ -27,6 +27,9 @@ declare global {
   }
 }
 
+/** Only `vite` and `vite build --mode mock` know the mock server. A release build does not contain any of it. */
+export const MOCK = import.meta.env.DEV || import.meta.env.MODE === "mock";
+
 let credentials: SessionCredentials | null = null;
 let initPromise: Promise<SessionCredentials> | null = null;
 
@@ -78,6 +81,10 @@ export function initBridge(): Promise<SessionCredentials> {
       webview.postMessage({ type: "ready" });
     });
     return initPromise;
+  }
+
+  if (!MOCK) {
+    return Promise.reject(new Error("Откройте NEXUS через его значок: ключи есть только у окна программы."));
   }
 
   // Dev/mock server handshake: ephemeral in-memory keys without ever touching URL or storage.

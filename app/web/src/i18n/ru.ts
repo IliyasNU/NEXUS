@@ -56,6 +56,8 @@ export const ru = {
   },
 
   chat: {
+    untitled: "Новый чат",
+    stepFailed: "есть ошибка",
     emptyTitle: "Новый разговор",
     emptyHint: "Опишите задачу обычными словами — агент начнёт сразу, без лишних согласований.",
     selectOrCreate: "Выберите чат слева или создайте новый.",
@@ -97,6 +99,7 @@ export const ru = {
   chatState: {
     idle: "Готов",
     working: "Работает",
+    asking: "Ждёт вас",
     waiting: "Ждёт папку",
     limit: "Лимит",
   } satisfies Record<ChatState, string>,
@@ -173,6 +176,15 @@ export const ru = {
     action: "Действие",
     command: "Команда",
     paths: "Пути",
+    url: "Адрес",
+    actionName: (action: string) =>
+      ({
+        command: "Выполнить команду",
+        edit: "Изменить файлы",
+        read: "Прочитать файл",
+        search: "Открыть страницу",
+        web: "Выйти в сеть",
+      })[action] ?? "Использовать инструмент",
     reason: "Зачем",
     notePlaceholder: "Комментарий агенту (необязательно)",
     allowOnce: "Разрешить",
@@ -191,8 +203,7 @@ export const ru = {
       project: "Разрешено для проекта",
       no: "Отклонено",
     } satisfies Record<PermissionAnswer, string>,
-    byUser: "вы",
-    byRule: "правило",
+    withdrawn: "Больше не нужно",
   },
 
   limits: {

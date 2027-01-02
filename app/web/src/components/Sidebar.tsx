@@ -1,5 +1,5 @@
 import { memo, useState } from "react";
-import { isDesktopHost, isMockMode, pickFolderNative } from "../api/bridge";
+import { MOCK, isDesktopHost, isMockMode, pickFolderNative } from "../api/bridge";
 import { mockApi } from "../api/client";
 import type { Agent, Chat, Project } from "../api/types";
 import { ru } from "../i18n/ru";
@@ -39,8 +39,12 @@ export const Sidebar = memo(function Sidebar({
   const handleOpenFolder = async () => {
     if (isDesktopHost()) {
       const picked = await pickFolderNative();
-      if (picked) {
+      if (!picked) return;
+      setProjectErr(null);
+      try {
         await onAddProject(picked);
+      } catch (err) {
+        setProjectErr(err instanceof Error ? err.message : "Не удалось открыть папку");
       }
       return;
     }
@@ -138,6 +142,12 @@ export const Sidebar = memo(function Sidebar({
           </form>
         )}
 
+        {!addingProject && projectErr && (
+          <p className="composer-error" role="alert">
+            {projectErr}
+          </p>
+        )}
+
         <nav className="sidebar-scroll" aria-label="Список чатов">
           {projects.length === 0 && <p className="turn-time">{ru.sidebar.noProjects}</p>}
 
@@ -188,7 +198,7 @@ export const Sidebar = memo(function Sidebar({
                             aria-hidden="true"
                           />
                           <span className="chat-nav-main">
-                            <span className="chat-nav-title">{chat.title}</span>
+                            <span className="chat-nav-title">{chat.title || ru.chat.untitled}</span>
                             <span className="chat-nav-meta">
                               {agentTitle(chat.agent)}
                               {chat.state !== "idle" ? ` · ${ru.chatState[chat.state]}` : ""}
@@ -209,7 +219,7 @@ export const Sidebar = memo(function Sidebar({
             <span className="turn-time">{ru.sidebar.trash(trashedCount)}</span>
           )}
 
-          {isMockMode() && (
+          {MOCK && isMockMode() && (
             <>
               <button
                 type="button"

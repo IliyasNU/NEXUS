@@ -1,24 +1,57 @@
 import { memo, useState } from "react";
-import type { TurnItem } from "../api/journal";
+import type { ToolStep, TurnItem } from "../api/journal";
 import type { Agent, AutoContinue, PermissionAnswer } from "../api/types";
 import { formatTime, ru } from "../i18n/ru";
 import { Markdown } from "./Markdown";
 import { PermissionCard } from "./PermissionCard";
+import { UserMessageRow } from "./UserMessageRow";
 
 interface TurnBlockProps {
   turn: TurnItem;
   agents: readonly Agent[];
   autoContinue: AutoContinue;
+  onRemoveQueued: (messageId: string) => Promise<void>;
   onAnswerPermission: (permissionId: string, answer: PermissionAnswer, note?: string) => Promise<void>;
   onOpenChanges: (turnId?: string) => void;
   onUpdateAutoContinue: (config: AutoContinue) => Promise<void>;
   onRequestSwitchAgent: (toAgentId: string) => void;
 }
 
+/** What the agent did between two things it said. One step is shown by its name, several are folded. */
+function Steps({ tools, running }: { tools: readonly ToolStep[]; running: boolean }) {
+  const last = tools[tools.length - 1];
+  return (
+    <details className="steps-box">
+      <summary>
+        {tools.length === 1 || running ? last?.title : ru.chat.stepsSummary(tools.length, false)}
+        {tools.some((t) => t.finished && !t.ok) && <span className="step-fail"> · {ru.chat.stepFailed}</span>}
+      </summary>
+      <div className="steps-list">
+        {tools.map((step) => (
+          <div key={step.toolId} className="step-row">
+            <div className="step-top">
+              <span className="step-kind">{ru.toolKind[step.kind]}</span>
+              <span>{step.title}</span>
+              {step.finished && (
+                <span className={step.ok ? "step-ok" : "step-fail"}>
+                  {step.ok ? "готово" : step.exitCode != null ? `код ${step.exitCode}` : "ошибка"}
+                </span>
+              )}
+            </div>
+            {step.command && <code className="step-cmd">{step.command}</code>}
+            {step.output && <pre className="step-out">{step.output}</pre>}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 export const TurnBlock = memo(function TurnBlock({
   turn,
   agents,
   autoContinue,
+  onRemoveQueued,
   onAnswerPermission,
   onOpenChanges,
   onUpdateAutoContinue,
@@ -30,6 +63,7 @@ export const TurnBlock = memo(function TurnBlock({
   const agentObj = agents.find((a) => a.id === turn.agent);
   const agentTitle = agentObj?.title ?? (turn.agent || "Агент");
   const isRunning = !turn.finished;
+  const lastText = turn.blocks[turn.blocks.length - 1]?.text;
 
   const otherAgent = agents.find((a) => a.id !== turn.agent && a.installed);
   const otherHasNoLimits = otherAgent ? otherAgent.limits === null || otherAgent.limits.length === 0 : false;
@@ -60,33 +94,6 @@ export const TurnBlock = memo(function TurnBlock({
         <span className="turn-time">{formatTime(turn.startedAt)}</span>
       </header>
 
-      {turn.tools.length > 0 && (
-        <details className="steps-box">
-          <summary>{ru.chat.stepsSummary(turn.tools.length, isRunning)}</summary>
-          <div className="steps-list">
-            {turn.tools.map((step) => (
-              <div key={step.toolId} className="step-row">
-                <div className="step-top">
-                  <span className="step-kind">{ru.toolKind[step.kind]}</span>
-                  <span>{step.title}</span>
-                  {step.finished && (
-                    <span className={step.ok ? "step-ok" : "step-fail"}>
-                      {step.ok
-                        ? "готово"
-                        : step.exitCode !== null && step.exitCode !== undefined
-                          ? `код ${step.exitCode}`
-                          : "ошибка"}
-                    </span>
-                  )}
-                </div>
-                {step.command && <code className="step-cmd">{step.command}</code>}
-                {step.output && <pre className="step-out">{step.output}</pre>}
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-
       {turn.plan.length > 0 && (
         <details className="plan-box">
           <summary>
@@ -106,6 +113,26 @@ export const TurnBlock = memo(function TurnBlock({
         </details>
       )}
 
+      {turn.parts.map((part, index) => {
+        switch (part.kind) {
+          case "text":
+            return <Markdown key={part.id} text={part.block.text} />;
+          case "message":
+            return <UserMessageRow key={part.id} item={part.message} onRemoveQueued={onRemoveQueued} />;
+          case "permission":
+            return (
+              <PermissionCard
+                key={part.id}
+                permission={part.permission}
+                agentTitle={agents.find((a) => a.id === part.permission.agent)?.title ?? agentTitle}
+                onAnswer={onAnswerPermission}
+              />
+            );
+          case "tools":
+            return <Steps key={part.id} tools={part.tools} running={isRunning && index === turn.parts.length - 1} />;
+        }
+      })}
+
       {turn.files.length > 0 && (
         <div className="file-edits-row" aria-label={ru.chat.filesEdited(turn.files.length)}>
           {turn.files.map((f) => (
@@ -123,19 +150,6 @@ export const TurnBlock = memo(function TurnBlock({
           ))}
         </div>
       )}
-
-      {turn.blocks.map((block) => (
-        <Markdown key={block.blockId} text={block.text} />
-      ))}
-
-      {turn.permissions.map((perm) => (
-        <PermissionCard
-          key={perm.permissionId}
-          permission={perm}
-          agentTitle={agents.find((a) => a.id === perm.agent)?.title ?? agentTitle}
-          onAnswer={onAnswerPermission}
-        />
-      ))}
 
       {turn.limitReached && (
         <section className="limit-card" aria-label={ru.limits.reachedTitle(agentTitle)}>
@@ -235,7 +249,7 @@ export const TurnBlock = memo(function TurnBlock({
             )}
           </div>
 
-          {turn.finished.summary && <p>{turn.finished.summary}</p>}
+          {turn.finished.summary && turn.finished.summary !== lastText && <p>{turn.finished.summary}</p>}
 
           <div className="proof-checks">
             {turn.finished.checks.length > 0 ? (

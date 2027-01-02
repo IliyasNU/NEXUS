@@ -179,4 +179,4 @@ def supervise(command, cwd, *, seconds=SECONDS, offline=False):
 
 
 def isolated(script, *args):
-    return [sys.executable, "-I", "-S", "-B", str(Path(script).resolve()), *args]
+    return [getattr(sys, "_base_executable", sys.executable), "-I", "-S", "-B", str(Path(script).resolve()), *args]

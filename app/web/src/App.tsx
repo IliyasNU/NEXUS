@@ -60,6 +60,11 @@ function mergeEventsAscending(existing: JournalEvent[], incoming: JournalEvent[]
   return out;
 }
 
+/** An agent that is planned but switched off is neither in the limits nor in the choice. */
+function isOffered(agent: Agent): boolean {
+  return agent.enabled !== false;
+}
+
 export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
@@ -94,7 +99,14 @@ export function App() {
 
   // Sync theme attribute on root element.
   useEffect(() => {
-    document.documentElement.dataset.theme = settings.theme === "light" ? "light" : "dark";
+    const light = window.matchMedia("(prefers-color-scheme: light)");
+    const apply = () => {
+      const system = light.matches ? "light" : "dark";
+      document.documentElement.dataset.theme = settings.theme === "system" ? system : settings.theme;
+    };
+    apply();
+    light.addEventListener("change", apply);
+    return () => light.removeEventListener("change", apply);
   }, [settings.theme]);
 
   // Apply incoming SSE event to React state cleanly.
@@ -184,8 +196,9 @@ export function App() {
 
     // Append journal event to chat cache (with bounded memory for 8h runs — W4).
     setEventCaches((prev) => {
-      const existing = prev[chatId];
-      if (!existing || !existing.loaded) return prev;
+      const existing = prev[chatId] ?? { events: [], hasMore: true, loaded: false };
+      // What arrives while the history of the open chat is being read is kept and merged.
+      if (!existing.loaded && chatId !== activeChatIdRef.current) return prev;
       let merged = mergeEventsAscending(existing.events, [ev]);
       let hasMore = existing.hasMore;
       if (merged.length > MAX_ACTIVE_EVENTS) {
@@ -197,7 +210,7 @@ export function App() {
         [chatId]: {
           events: merged,
           hasMore,
-          loaded: true,
+          loaded: existing.loaded,
         },
       };
     });
@@ -211,7 +224,7 @@ export function App() {
       const state = await api.getState();
       setProjects(state.projects);
       setChats(state.chats);
-      setAgents(state.agents);
+      setAgents(state.agents.filter(isOffered));
       setSettings(state.settings);
 
       const firstChat = state.chats.find((c) => !c.deleted_at) ?? null;
@@ -229,7 +242,7 @@ export function App() {
           void api.getState().then((fresh) => {
             setProjects(fresh.projects);
             setChats(fresh.chats);
-            setAgents(fresh.agents);
+            setAgents(fresh.agents.filter(isOffered));
             setSettings(fresh.settings);
           });
         },
@@ -279,18 +292,11 @@ export function App() {
         setEventCaches((prev) => ({
           ...prev,
           [activeChatId]: {
-            events: res.events,
+            events: mergeEventsAscending(res.events, prev[activeChatId]?.events ?? []),
             hasMore: res.has_more,
             loaded: true,
           },
         }));
-        const newestSeq = res.events.reduce(
-          (max, e) => (e.seq !== null && e.seq > max ? e.seq : max),
-          0,
-        );
-        if (newestSeq > 0) {
-          streamControlRef.current?.updateSeq(newestSeq);
-        }
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === "AbortError") return;
@@ -355,7 +361,7 @@ export function App() {
   );
 
   const toggleTheme = useCallback(async () => {
-    const nextTheme: ThemeMode = settings.theme === "light" ? "dark" : "light";
+    const nextTheme: ThemeMode = document.documentElement.dataset.theme === "light" ? "dark" : "light";
     setSettings((prev) => ({ ...prev, theme: nextTheme }));
     try {
       const updated = await api.patchSettings({ theme: nextTheme });
@@ -441,8 +447,8 @@ export function App() {
   }, [activeProject]);
 
   const handleSend = useCallback(
-    async (text: string, mode: MessageMode): Promise<boolean> => {
-      if (!activeChat) return false;
+    async (text: string, mode: MessageMode): Promise<"sent" | "asking" | "refused"> => {
+      if (!activeChat) return "refused";
       setComposerError(null);
       setCannotSteer(null);
 
@@ -460,7 +466,7 @@ export function App() {
 
       try {
         await api.sendMessage(activeChat.id, { client_id: clientId, text, mode });
-        return true;
+        return "sent";
       } catch (err) {
         if (
           err instanceof ApiError &&
@@ -473,18 +479,16 @@ export function App() {
           }));
           const title = agents.find((a) => a.id === activeChat.agent)?.title ?? activeChat.agent;
           setCannotSteer({ text, agentTitle: title });
-          return false;
+          return "asking";
         }
 
         const reason = err instanceof Error ? err.message : "Не удалось отправить сообщение";
         setOptimisticByChat((prev) => ({
           ...prev,
-          [activeChat.id]: (prev[activeChat.id] ?? []).map((m) =>
-            m.clientId === clientId ? { ...m, failedReason: reason } : m,
-          ),
+          [activeChat.id]: (prev[activeChat.id] ?? []).filter((m) => m.clientId !== clientId),
         }));
         setComposerError(reason);
-        return false;
+        return "refused";
       }
     },
     [activeChat, agents],
@@ -644,7 +648,7 @@ export function App() {
             >
               <IconMenu />
             </button>
-            <h1 className="topbar-title">{activeChat?.title ?? ru.appName}</h1>
+            <h1 className="topbar-title">{activeChat ? activeChat.title || ru.chat.untitled : ru.appName}</h1>
             {activeProject && (
               <span className="topbar-project" title={activeProject.path}>
                 {activeProject.name}

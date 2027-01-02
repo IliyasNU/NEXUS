@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..host.paths import final, inside
 from . import paths
 from .commands import (
     chat_changed,
@@ -78,6 +79,12 @@ class Engine:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    def busy(self) -> bool:
+        """Work that goes on, or a message on its way."""
+        turns, messages = "turns WHERE state != 'finished'", "messages WHERE state = 'queued' AND held = 0"
+        left = self.store.read.value(f"SELECT 1 FROM {turns} UNION ALL SELECT 1 FROM {messages}")
+        return bool(self.tasks) or left is not None
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
         task = asyncio.create_task(work)
@@ -430,6 +437,8 @@ class Engine:
                 close_permission(tx, row, "no", "rule")
                 self._settle(tx, chat_id)
             return False
+        if event.type == "file.changed":
+            data = {**data, "path": self._in_project(tx, chat_id, str(data.get("path")))}
         if event.type == "file.changed" and defines_commands(str(data.get("path"))):
             tx.run("INSERT OR IGNORE INTO redefined (chat_id, path) VALUES (?, ?)", chat_id, str(data["path"]))
         output = data.get("output")
@@ -463,6 +472,12 @@ class Engine:
             )
             chat_changed(tx, chat_id, state="asking")
 
+    def _in_project(self, tx: Tx, chat_id: str, path: str) -> str:
+        """As the user knows it: from the folder of the project."""
+        root = tx.value("SELECT p.path FROM projects p JOIN chats c ON c.project_id = p.id WHERE c.id = ?", chat_id)
+        real = final(path, root)
+        return str(Path(real).relative_to(root)).replace("\\", "/") if real and inside(real, root) else path
+
     def _corrected(self, tx: Tx, chat_id: str, data: Row) -> None:
         if message := tx.one("SELECT * FROM messages WHERE chat_id = ? AND id = ?", chat_id, data["message_id"]):
             turn = open_turn(tx, chat_id)
@@ -492,8 +507,10 @@ class Engine:
             close_permission(tx, row, "no", "rule")  # nobody waits for the answer any more
         outcome = data.get("outcome") if data.get("outcome") in OUTCOMES else "failed"
         tx.run("UPDATE turns SET state = 'finished', outcome = ? WHERE id = ?", outcome, turn["id"])
-        changed = "SELECT DISTINCT data ->> 'path' AS path FROM events WHERE chat_id = ? AND turn_id = ? AND type = 'file.changed'"
-        files = [row["path"] for row in tx.all(changed, chat_id, turn["id"])]
+        changes = "events WHERE chat_id = ? AND turn_id = ? AND type = 'file.changed'"
+        files = [
+            r["path"] for r in tx.all(f"SELECT DISTINCT data ->> 'path' AS path FROM {changes}", chat_id, turn["id"])
+        ]
         data = {"summary": "", "files": files, "checks": [], "unverified": [], **data, "outcome": outcome}
         tx.event("turn.finished", data, chat_id=chat_id, turn_id=turn["id"], at=at)
         if outcome in ("failed", "limit", "interrupted") or (outcome == "stopped" and turn["stop"]):

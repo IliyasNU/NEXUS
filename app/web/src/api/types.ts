@@ -1,7 +1,7 @@
 /** Contract v3 types for NEXUS 2 Window <-> Service API. */
 
-export type ThemeMode = "dark" | "light";
-export type ChatState = "idle" | "working" | "waiting" | "limit";
+export type ThemeMode = "system" | "dark" | "light";
+export type ChatState = "idle" | "working" | "asking" | "waiting" | "limit";
 export type AgentSteer = "native" | "after_turn" | "none";
 export type MessageMode = "now" | "queue";
 export type MessageDeliveryState = "sending" | "queued" | "delivered" | "failed" | "removed";
@@ -56,6 +56,8 @@ export interface Agent {
   version: string | null;
   signed_in: boolean;
   missing: string[];
+  /** `false`: planned, but switched off. Such an agent is not shown anywhere. */
+  enabled?: boolean;
   steer: AgentSteer;
   limits: LimitWindow[] | null;
 }

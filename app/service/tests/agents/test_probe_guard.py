@@ -45,7 +45,7 @@ sys.path.insert(0, sys.argv[1])
 from probe_guard import gated
 gated()
 assert os.environ["HTTPS_PROXY"].startswith("http://127.0.0.1:")
-child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(10)"],
+child = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-I", "-S", "-c", "import time; time.sleep(10)"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, creationflags=subprocess.DETACHED_PROCESS)
 print('{"status":"running","ready":true}', flush=True)

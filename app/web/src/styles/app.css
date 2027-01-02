@@ -14,7 +14,7 @@ body,
   color: var(--text);
   font: 400 14px/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
-  overflow: hidden;
+  overflow: clip;
 }
 
 h1,
@@ -168,7 +168,7 @@ pre,
   display: flex;
   height: 100%;
   width: 100%;
-  overflow: hidden;
+  overflow: clip; /* `hidden` can still be scrolled by focus */
   position: relative;
 }
 
@@ -372,6 +372,11 @@ pre,
 .state-dot.working {
   background: var(--accent);
   animation: pulse 1.5s ease-in-out infinite;
+}
+
+.state-dot.asking {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 30%, transparent);
 }
 
 .state-dot.waiting {

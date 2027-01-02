@@ -18,7 +18,7 @@ async def open(  # the name is in the contract
     if not (program := programs.find(agent)):
         raise RuntimeError("программа агента не найдена")
     run_dir.mkdir(parents=True, exist_ok=True)
-    spec = _AGENTS[agent].specification(program, cwd, resume, model)
+    spec = _AGENTS[agent].specification(program, cwd, resume, model) | {"temp": str(programs.temporary(run_dir))}
     return await start(spec, run_dir, programs.environment(program, run_dir))
 
 

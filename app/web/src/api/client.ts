@@ -1,4 +1,4 @@
-import { getCredentials } from "./bridge";
+import { MOCK, getCredentials } from "./bridge";
 import type {
   AutoContinue,
   ChangesResponse,
@@ -374,7 +374,7 @@ export function startEventStream(
 export const mockApi = {
   triggerScenario: async (action: string, payload?: Record<string, unknown>) => {
     const creds = getCredentials();
-    if (!creds?.isMock) return;
+    if (!MOCK || !creds?.isMock) return;
     await fetch(`/__mock__/${encodeURIComponent(action)}`, {
       method: "POST",
       headers: {

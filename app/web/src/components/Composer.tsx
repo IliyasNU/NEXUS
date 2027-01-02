@@ -17,7 +17,7 @@ interface ComposerProps {
   queuedCount: number;
   cannotSteer: CannotSteerPending | null;
   error: string | null;
-  onSend: (text: string, mode: MessageMode) => Promise<boolean>;
+  onSend: (text: string, mode: MessageMode) => Promise<"sent" | "asking" | "refused">;
   onStop: () => Promise<void>;
   onContinueQueue: () => Promise<void>;
   onChangeAgent: (agentId: string) => Promise<void>;
@@ -73,11 +73,8 @@ export const Composer = memo(function Composer({
     const snapshot = text;
     updateText("");
     try {
-      const accepted = await onSend(snapshot, mode);
-      if (!accepted) {
-        // Restore text if failed or waiting on user choice (unless CannotSteer holds it in prompt).
-        // Parent sets cannotSteer if 409 cannot_steer occurred; restore only on other errors.
-      }
+      // Not taken: the words go back into the field, unless the question "queue or stop" holds them.
+      if ((await onSend(snapshot, mode)) === "refused" && !(draftMap.get(chatId) ?? "")) updateText(snapshot);
     } finally {
       setSending(false);
       textareaRef.current?.focus();
@@ -109,7 +106,7 @@ export const Composer = memo(function Composer({
     }
   };
 
-  const isWorking = chatState === "working" || chatState === "waiting";
+  const isWorking = chatState === "working" || chatState === "asking" || chatState === "waiting";
   const hasText = text.trim().length > 0;
 
   return (

@@ -27,7 +27,7 @@ packages = ["nexus2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests/core", "tests/agents"]
+pythonpath = ["tests/core", "tests/agents", "tests/desktop"]
 timeout = 90
 
 [tool.ruff]

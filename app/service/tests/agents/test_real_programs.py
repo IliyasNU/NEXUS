@@ -6,6 +6,7 @@ No account, no quota: real_lab.py explains how.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -165,7 +166,8 @@ def test_a_dead_program_ends_its_turn(agent, root):
             await talk.say("Работай")
             await talk.until("tool.started")
             for pid in await asyncio.to_thread(processes, str(root).replace("\\", "\\\\").rsplit("\\", 1)[-1]):
-                os.kill(pid, 9)  # also the host: the worst case
+                with contextlib.suppress(OSError):  # one of them ends with the other
+                    os.kill(pid, 9)  # also the host: the worst case
             await asyncio.wait_for(talk.reader, 15)
             session = await adapters.reattach(talk.run_dir)
             assert session is not None

@@ -59,6 +59,7 @@ export interface PermissionEntry {
   command?: string;
   cwd?: string;
   paths: string[];
+  url?: string;
   reason: string;
   risk: PermissionRisk;
   answered?: {
@@ -97,6 +98,13 @@ export interface UnknownEventEntry {
   seq: number | null;
 }
 
+/** A turn is shown in the order in which things happened. */
+export type TurnPart =
+  | { kind: "text"; id: string; block: TextBlock }
+  | { kind: "tools"; id: string; tools: ToolStep[] }
+  | { kind: "permission"; id: string; permission: PermissionEntry }
+  | { kind: "message"; id: string; message: UserMessageItem };
+
 export interface TurnItem {
   kind: "turn";
   id: string;
@@ -106,6 +114,7 @@ export interface TurnItem {
   startedAt: string;
   status?: TurnStatusKind;
   statusText?: string;
+  parts: TurnPart[];
   plan: PlanItem[];
   blocks: TextBlock[];
   tools: ToolStep[];
@@ -198,7 +207,7 @@ function asStringArray(v: unknown): string[] {
 }
 
 /**
- * Pure deterministic builder from Contract v3 journal events + ephemeral streaming events.
+ * Pure deterministic builder from contract 4 journal events + ephemeral streaming events.
  * Unknown event types and unknown fields never throw; unknown events become safe fallback items.
  */
 export function buildTimeline(
@@ -212,6 +221,43 @@ export function buildTimeline(
   const turnsById = new Map<string, TurnItem>();
   const permissionsById = new Map<string, PermissionEntry>();
 
+  let openTurn: TurnItem | null = null;
+
+  const addBlock = (turn: TurnItem, block: TextBlock) => {
+    turn.blocks.push(block);
+    turn.parts.push({ kind: "text", id: `text:${block.blockId}`, block });
+  };
+
+  const addTool = (turn: TurnItem, tool: ToolStep) => {
+    turn.tools.push(tool);
+    const last = turn.parts[turn.parts.length - 1];
+    if (last?.kind === "tools") last.tools.push(tool);
+    else turn.parts.push({ kind: "tools", id: `tools:${tool.toolId}`, tools: [tool] });
+  };
+
+  /** What was said while the agent worked stands where it was said. Everything else stands between the turns. */
+  const placeMessage = (msg: UserMessageItem) => {
+    if (msg.mode === "now" && openTurn) {
+      openTurn.parts.push({ kind: "message", id: msg.id, message: msg });
+    } else {
+      items.push(msg);
+    }
+  };
+
+  /** A message that has begun a turn of its own stands right before that turn. */
+  const moveBefore = (msg: UserMessageItem, turnId: string | null) => {
+    const own = turnId ? turnsById.get(turnId) : undefined;
+    for (const turn of turnsById.values()) {
+      const inside = turn.parts.findIndex((p) => p.kind === "message" && p.message === msg);
+      if (inside !== -1) turn.parts.splice(inside, 1);
+    }
+    const at = items.indexOf(msg);
+    if (at !== -1) items.splice(at, 1);
+    const before = own ? items.indexOf(own) : -1;
+    if (before === -1) items.push(msg);
+    else items.splice(before, 0, msg);
+  };
+
   const ensureTurn = (turnId: string, at: string, agent = ""): TurnItem => {
     let turn = turnsById.get(turnId);
     if (!turn) {
@@ -221,6 +267,7 @@ export function buildTimeline(
         turnId,
         agent,
         startedAt: at,
+        parts: [],
         plan: [],
         blocks: [],
         tools: [],
@@ -264,7 +311,7 @@ export function buildTimeline(
         };
         messagesById.set(messageId, msg);
         messagesByClientId.set(clientId, msg);
-        items.push(msg);
+        placeMessage(msg);
         break;
       }
 
@@ -283,6 +330,7 @@ export function buildTimeline(
         if (typeof d.reason === "string") {
           msg.reason = d.reason;
         }
+        if (msg.state === "delivered" && how && how !== "steered") moveBefore(msg, turnId);
         break;
       }
 
@@ -291,6 +339,7 @@ export function buildTimeline(
         const turn = ensureTurn(tid, ev.at, asString(d.agent));
         turn.agent = asString(d.agent, turn.agent);
         turn.model = asOptionalString(d.model) ?? turn.model;
+        openTurn = turn;
         break;
       }
 
@@ -321,7 +370,7 @@ export function buildTimeline(
           existing.text = text;
           existing.done = true;
         } else {
-          turn.blocks.push({ blockId, text, done: true });
+          addBlock(turn, { blockId, text, done: true });
         }
         break;
       }
@@ -341,7 +390,7 @@ export function buildTimeline(
             existing.text = ev.type === "text.snapshot" ? chunk : existing.text + chunk;
           }
         } else {
-          turn.blocks.push({ blockId, text: chunk, done: false });
+          addBlock(turn, { blockId, text: chunk, done: false });
         }
         break;
       }
@@ -376,7 +425,7 @@ export function buildTimeline(
             : "other";
         const existing = turn.tools.find((t) => t.toolId === toolId);
         if (!existing) {
-          turn.tools.push({
+          addTool(turn, {
             toolId,
             kind,
             title: asString(d.title, "Шаг"),
@@ -401,7 +450,7 @@ export function buildTimeline(
             title: "Действие",
             finished: true,
           };
-          turn.tools.push(tool);
+          addTool(turn, tool);
         }
         tool.finished = true;
         tool.ok = Boolean(d.ok);
@@ -450,11 +499,13 @@ export function buildTimeline(
             command: asOptionalString(d.command),
             cwd: asOptionalString(d.cwd),
             paths: asStringArray(d.paths),
+            url: asOptionalString(d.url),
             reason: asString(d.reason),
             risk,
           };
           permissionsById.set(permissionId, entry);
           turn.permissions.push(entry);
+          turn.parts.push({ kind: "permission", id: `permission:${permissionId}`, permission: entry });
         }
         break;
       }
@@ -519,6 +570,7 @@ export function buildTimeline(
               }
             : undefined,
         };
+        if (openTurn === turn) openTurn = null;
         break;
       }
 
@@ -603,14 +655,14 @@ export function buildTimeline(
         existing.text = stream.text;
       }
     } else {
-      turn.blocks.push({ blockId, text: stream.text, done: false });
+      addBlock(turn, { blockId, text: stream.text, done: false });
     }
   }
 
   // Append optimistic messages that haven't appeared in the journal yet.
   for (const opt of optimistic) {
     if (messagesByClientId.has(opt.clientId)) continue;
-    items.push({
+    placeMessage({
       kind: "user_message",
       id: `opt:${opt.clientId}`,
       messageId: null,
@@ -624,14 +676,13 @@ export function buildTimeline(
     });
   }
 
-  const queuedMessages = items.filter(
-    (item): item is UserMessageItem => item.kind === "user_message" && item.state === "queued",
-  );
+  const messages = [...messagesById.values()];
+  const queuedMessages = messages.filter((msg) => msg.state === "queued");
   const hasActiveTurn = items.some(
     (item) => item.kind === "turn" && !item.finished,
   );
   const pendingPermissions = Array.from(permissionsById.values()).filter((p) => !p.answered);
-  const hasMessages = items.some((item) => item.kind === "user_message");
+  const hasMessages = messages.length > 0;
 
   return {
     items,

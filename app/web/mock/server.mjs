@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createInitialStore } from "./scenarios.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DIST_DIR = path.resolve(__dirname, "..", "dist");
+const DIST_DIR = path.resolve(__dirname, "..", "dist-mock");
 
 const STRICT_CSP = [
   "default-src 'self'",
@@ -288,7 +288,7 @@ export function createMockServer({ port = 8790, distDir = DIST_DIR } = {}) {
     }
     if (!fs.existsSync(filePath)) {
       res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
-      res.end("app/web/dist not built yet. Run npm run build.");
+      res.end("app/web/dist-mock not built yet. Run npm run build:mock.");
       return;
     }
     const ext = path.extname(filePath).toLowerCase();

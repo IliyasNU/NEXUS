@@ -34,3 +34,29 @@ Answer to a request: `{"type": "control_response", "response": {"request_id": ID
 The address of the local server goes to Claude Code as `ANTHROPIC_BASE_URL` with an invented `CLAUDE_CODE_OAUTH_TOKEN`, to
 Codex as a model provider of its own, as in [test_contracts.py](../../tests/test_contracts.py). `HTTPS_PROXY`, `HTTP_PROXY`
 and `ALL_PROXY` point to a closed port, so that a mistake cannot reach a real service.
+
+## The same on Windows
+
+Checked on 2 January 2027 on Windows 11 with the installed Claude Code 2.1.357 and Codex 0.159.3, in the same way: local
+server, invented sign-in, closed network. The checks stay in the repository:
+[test_real_programs.py](../../app/service/tests/agents/test_real_programs.py) and
+[test_service.py](../../app/service/tests/agents/test_service.py).
+
+| Question | Claude Code | Codex |
+|---|---|---|
+| A message while a command runs | In the next request, same turn | The same |
+| Request for permission | For every tool, if a `PreToolUse` hook registered over `initialize` answers `ask`. Without the hook Claude Code runs what it or the settings of the user allow, and the core does not see it | With `approvalPolicy: untrusted` for everything except a short list of its own. What is accepted still runs in the sandbox |
+| After "no" | Nothing happened, the conversation goes on | The same |
+| Stop | Ends within 5 seconds with everything it has started, and the next message works | The same |
+| A new process with the old session | Knows the conversation | The same |
+| The service dies meanwhile | The work goes on, a request waits for the new service | The same |
+
+What is different on Windows:
+
+- **Codex gives its sandbox access to the whole `%TEMP%`** before the first command. In the folder of a user that takes minutes
+  and looks like a command that hangs. Every run gets a small temporary folder of its own.
+- **A proxy in the environment makes Codex ask for administrator rights**, because the firewall rules of its `elevated` sandbox
+  name the port. So this sandbox was not tested with a closed network. The tests use the `unelevated` one, which may not write
+  in some folders.
+- **`thread/start` writes the folder into the user's `config.toml` as trusted.** With `-c projects={...}` on the command line
+  it does not.

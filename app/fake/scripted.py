@@ -30,7 +30,7 @@ while not signal.exists() and time.monotonic() < deadline:
     time.sleep(0.02)
 """
     p = subprocess.Popen(
-        [sys.executable, "-I", "-S", "-c", code, str(state)],
+        [getattr(sys, "_base_executable", sys.executable), "-I", "-S", "-c", code, str(state)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     emit(type="fixture.child", pid=p.pid)
@@ -46,6 +46,7 @@ class Script:
         self.steer = settings.get("steer", "native")  # what both real programs do (probe-results.md)
         self.unseen = []
         self.limits = settings.get("limits")
+        self.command = settings.get("command", "echo NEXUS_FIXTURE")
         self.active = self.waiting = self.later = None
         self.session = None
         if self.claude:
@@ -89,7 +90,7 @@ class Script:
 
     def ask(self):
         self.waiting = str(uuid4())
-        command = "echo NEXUS_FIXTURE"
+        command = self.command
         if self.claude:
             emit(type="control_request", request_id=self.waiting,
                  request={"subtype": "can_use_tool", "tool_name": "Bash",
