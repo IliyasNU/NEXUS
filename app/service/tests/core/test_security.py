@@ -134,3 +134,20 @@ sys.stdout.buffer.write(win32file.ReadFile(pipe, 4096)[1])
 """
     got = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, timeout=30)
     assert json.loads(got.stdout)["error"]["code"] == "agent_asks", got
+
+
+def test_a_key_for_paid_use_is_told_about_once(lab: Lab) -> None:
+    """Л2: the user gets to know it, without the key itself, and not at every start."""
+    for _ in range(2):
+        assert lab.start(ANTHROPIC_API_KEY="sk-paid-1")
+        lab.kill()
+    assert lab.start(ANTHROPIC_API_KEY="sk-paid-1")
+    with lab.stream(0) as events:
+        chat = lab.chat()
+        found = []
+        for event in events:
+            found.append(event)
+            if event["type"] == "chat.changed" and event["chat_id"] == chat:
+                break
+    told = [e["data"] for e in found if e["type"] == "notice"]
+    assert [n["code"] for n in told] == ["api_key"] and "ANTHROPIC_API_KEY" in told[0]["text"] and "sk-paid" not in str(found)

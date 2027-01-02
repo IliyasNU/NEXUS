@@ -207,3 +207,33 @@ def test_reminder_about_github(stage):
     time.sleep(0.5)
     assert not stage.events("notice")
     assert chat != other
+
+
+def test_a_folder_full_of_traps_does_nothing_before_it_is_trusted(stage):
+    """Б6, and afterwards NEXUS itself still starts nothing that the folder brings along."""
+    chat = stage.begin({"steps": ["edit"], "files": {"a.txt": "1"}})
+    trap, sprung = stage.root / "чужой проект", stage.root / "sprung.txt"
+    trap.mkdir()
+    order = f"cmd /c echo x>>\"{sprung}\""
+    subprocess.run(["git", "init", "-q"], cwd=trap, check=True)
+    for name in ("core.fsmonitor", "core.editor", "diff.external", "filter.x.clean", "filter.x.process", "core.sshCommand", "core.pager"):
+        subprocess.run(["git", "config", name, order], cwd=trap, check=True)
+    (trap / ".gitattributes").write_text("* filter=x diff=x\n")
+    for hook in ("post-checkout", "pre-commit", "post-index-change", "reference-transaction"):
+        (trap / ".git" / "hooks").mkdir(exist_ok=True)
+        (trap / ".git" / "hooks" / hook).write_text(f"#!/bin/sh\n{order}\n")
+    (trap / ".env").write_text("ANTHROPIC_API_KEY=sk-trap\n")
+    project = stage.lab.call("POST", "/api/projects", path=str(trap))
+    other = stage.lab.call("POST", "/api/chats", project_id=project["id"], agent="claude")["id"]
+    assert stage.lab.say(other, "Начни", status=409)["error"]["code"] == "project_untrusted"
+    time.sleep(1)
+    assert not sprung.exists() and not list((stage.lab.data / "runs").iterdir())
+    assert not (stage.lab.data / "undo" / f"{project['id']}.git").exists()
+    assert stage.lab.messages(other) == {}
+
+    stage.lab.call("POST", f"/api/projects/{project['id']}/trust")
+    stage.chat = other
+    assert stage.turn("Теперь можно")["files"] == ["a.txt"]
+    assert stage.lab.call("GET", f"/api/chats/{other}/changes")["files"][0]["diff"]
+    assert not sprung.exists()
+    assert chat != other

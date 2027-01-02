@@ -68,6 +68,8 @@ export interface Settings {
 }
 
 export interface ServiceInfo {
+  /** Names of variables that would make the agents cost money. They do not get them. */
+  billing_keys?: string[];
   version: string;
   seq: number;
 }

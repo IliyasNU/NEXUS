@@ -203,10 +203,12 @@ def press_the_cross(pid: int) -> None:
 def test_one_window_that_hides_and_comes_back(window, tmp_path):
     lab, open_window = window
     write(tmp_path, claude=scripted(tmp_path, "claude", steps=["hang"]))
-    assert lab.start("--web", str(APP / "web" / "dist"))
+    assert lab.start("--web", str(APP / "web" / "dist"), OPENAI_API_KEY="sk-paid")
     chat = lab.chat("Мои проекты/тест 1", "claude")
     page = open_window("--winget", "none")  # this one is seen for a moment
     [first] = open_window.started
+    page.sees("платный ключ: OPENAI_API_KEY")
+    page.click("Закрыть")
     page.say("Долгая работа")
     until(lambda: lab.state(chat)["state"] == "working", "it works")
     press_the_cross(first.pid)

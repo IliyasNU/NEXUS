@@ -82,3 +82,24 @@ def test_refused_and_withdrawn_things(tx):
     found = card(tx, "c")
     assert found["instructions"] == [] and found["failed_attempts"] == ["Пользователь не разрешил: rm -rf build"]
     assert found["next_step"] == ""  # not invented
+
+
+def test_an_old_database_is_copied_and_brought_up_to_date(tmp_path):
+    import sqlite3
+
+    from nexus2.core import store as module
+
+    old = sqlite3.connect(tmp_path / "nexus2.db")
+    old.executescript(f"BEGIN; {module.SCHEMA} PRAGMA user_version = 1; COMMIT;")
+    old.execute("INSERT INTO events (at, type, data) VALUES ('', 'notice', '{\"text\": \"старое\"}')")
+    old.commit()
+    old.close()
+    store = Store(tmp_path / "nexus2.db")
+    assert store.events_after(0, 10)[0]["data"] == {"text": "старое"}
+    assert store.read.value("PRAGMA user_version") == module.SCHEMA_VERSION
+    store.read.all("SELECT prefix FROM messages")
+    store.close()
+    copy = sqlite3.connect(tmp_path / "nexus2.v1.bak")
+    assert copy.execute("SELECT count(*) FROM events").fetchone() == (1,)
+    copy.close()
+    Store(tmp_path / "nexus2.db").close()

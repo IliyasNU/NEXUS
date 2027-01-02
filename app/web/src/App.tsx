@@ -100,6 +100,7 @@ export function App() {
   const [handoff, setHandoff] = useState<{ to: string; card: HandoffCard | null; error: string | null } | null>(null);
   const [switching, setSwitching] = useState(false);
 
+  const [billingKeys, setBillingKeys] = useState<string[]>([]);
   const [missingOpen, setMissingOpen] = useState(false);
   const chatStateRef = useRef(new Map<string, Chat["state"]>());
 
@@ -246,6 +247,7 @@ export function App() {
       const state = await api.getState();
       setProjects(state.projects);
       setChats(state.chats);
+      setBillingKeys(state.service.billing_keys ?? []);
       chatStateRef.current = new Map(state.chats.map((c) => [c.id, c.state]));
       setAgents(state.agents.filter(isOffered));
       setSettings(state.settings);
@@ -792,6 +794,15 @@ export function App() {
             <span className="banner-text">
               {ru.connection.disconnected(streamAttempt)} {ru.connection.reconnectedHint}
             </span>
+          </div>
+        )}
+
+        {billingKeys.length > 0 && (
+          <div className="banner banner-warn" role="status" data-banner="billing">
+            <span className="banner-text">{ru.billing.banner(billingKeys)}</span>
+            <button type="button" className="btn btn-sm" onClick={() => setBillingKeys([])}>
+              {ru.close}
+            </button>
           </div>
         )}
 

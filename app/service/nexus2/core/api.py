@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.exceptions import HTTPException
 
 from .. import __version__
+from ..adapters.programs import billing_keys
 from .commands import Commands, known_agent
 from .engine import Engine
 from .security import same
@@ -157,7 +158,7 @@ def build(service: Service, web: Path | None) -> FastAPI:
 
     @app.get("/api/state")
     async def state() -> Any:
-        running = {"version": __version__, "seq": service.store.last_seq()}
+        running = {"version": __version__, "seq": service.store.last_seq(), "billing_keys": billing_keys()}
         return {**commands.overview(), "agents": service.agents(), "service": running}
 
     @app.post("/api/projects")
