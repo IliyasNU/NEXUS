@@ -143,6 +143,10 @@ class CodexDriver:
             if not self.spec.get("any_account") and account.get("type") != "chatgpt":
                 self.host.give_up("Codex вошёл не через подписку ChatGPT. NEXUS его остановил.", "api_key")
                 return
+            sandbox = (await self._call("windowsSandbox/readiness")).get("result") or {}
+            if sandbox.get("status") != "ready":  # setting it up changes Windows: only the user may start that
+                self.host.give_up("Песочница Codex не настроена. Откройте сам Codex и включите её там.", "no_sandbox")
+                return
             how: Data = {"cwd": self.spec["cwd"], "approvalPolicy": "untrusted", "sandbox": "workspace-write"}
             if self.spec.get("model"):
                 how["model"] = self.spec["model"]

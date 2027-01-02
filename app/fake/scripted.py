@@ -43,7 +43,8 @@ class Script:
         self.state.mkdir(parents=True, exist_ok=True)
         settings = json.loads(args.script.read_text(encoding="utf-8-sig"))
         self.steps = iter(settings["steps"])
-        self.steer = settings.get("steer", "none")
+        self.steer = settings.get("steer", "native")  # what both real programs do (probe-results.md)
+        self.unseen = []
         self.limits = settings.get("limits")
         self.active = self.waiting = self.later = None
         self.session = None
@@ -63,7 +64,9 @@ class Script:
 
     def finish(self, text, status="completed"):
         if self.claude:
-            emit(type="result", subtype="success", session_id=self.session, result=text,
+            self.show_unseen()
+            subtype = "error_during_execution" if status == "interrupted" else "success"
+            emit(type="result", subtype=subtype, session_id=self.session, result=text,
                  is_error=status != "completed", stop_reason=status)
         else:
             if text:
@@ -77,6 +80,12 @@ class Script:
         if self.later is not None:
             queued, self.later = self.later, None
             self.begin(queued)
+
+    def show_unseen(self):
+        """The real program repeats a message when it takes it, which is after the command that runs."""
+        for msg in self.unseen:
+            emit(type="user", message=msg["message"], uuid=msg.get("uuid"), isReplay=True)
+        self.unseen = []
 
     def ask(self):
         self.waiting = str(uuid4())
@@ -100,13 +109,13 @@ class Script:
         elif self.steer == "after_turn":
             self.later = text
 
-    def begin(self, text, request_id=None):
+    def begin(self, text, request_id=None, uuid=None):
         if self.session is None:
             raise SystemExit(5)
         self.active = str(uuid4())
         self.text = text
         if self.claude:
-            emit(type="user", message={"role": "user", "content": text}, isReplay=True)
+            emit(type="user", message={"role": "user", "content": text}, uuid=uuid, isReplay=True)
             if self.limits is not None:
                 emit(type="rate_limit_event", rate_limit_info=self.limits)
         else:
@@ -168,13 +177,16 @@ class Script:
             case "user":
                 text = msg["message"]["content"]
                 if self.active:
-                    emit(type="user", message=msg["message"], isReplay=True)
+                    self.unseen.append(msg)
                     self.update(text)
                 else:
-                    self.begin(text)
+                    self.begin(text, uuid=msg.get("uuid"))
             case "control_response":
                 reply = msg["response"]
                 self.answer(reply["request_id"], reply["response"]["behavior"])
+            case "control_request" if msg["request"]["subtype"] == "initialize":
+                emit(type="control_response", response={"request_id": msg["request_id"],
+                                                        "subtype": "success", "response": {}})
             case "control_request" if msg["request"]["subtype"] == "interrupt":
                 emit(type="control_response", response={"request_id": msg["request_id"],
                                                         "subtype": "success", "response": {}})
@@ -229,6 +241,11 @@ def main(agent):
         parser.add_argument("--input-format", choices=["stream-json"])
         parser.add_argument("--output-format", choices=["stream-json"])
         parser.add_argument("--permission-prompts", choices=["host"])
+        parser.add_argument("--permission-prompt-tool", choices=["stdio"])
+        parser.add_argument("--permission-mode", choices=["manual"])
+        parser.add_argument("--strict-mcp-config", action="store_true")
+        parser.add_argument("--no-chrome", action="store_true")
+        parser.add_argument("--disallowedTools")
         parser.add_argument("--replay-user-messages", action="store_true")
         parser.add_argument("--include-partial-messages", action="store_true")
     else:

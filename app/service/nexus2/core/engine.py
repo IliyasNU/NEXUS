@@ -20,8 +20,17 @@ from pathlib import Path
 from typing import Any
 
 from . import paths
-from .commands import chat_changed, get_chat, message_state, open_turn
+from .commands import (
+    chat_changed,
+    close_permission,
+    get_chat,
+    keep_limits,
+    message_state,
+    open_permissions,
+    open_turn,
+)
 from .faults import fault
+from .rules import Look, defines_commands, risk_of
 from .store import Row, Store, Tx
 from .stream import Hub
 from .types import AdapterEvent, Adapters, CannotSteer, Session, SessionGone
@@ -120,6 +129,25 @@ class Engine:
             if not open_turn(tx, chat_id):
                 chat_changed(tx, chat_id, state="idle")
         self.kick(chat_id)
+
+    def pass_on(self, chat_id: str) -> None:
+        """Give the agent the answers it does not have yet."""
+        self._spawn(self._pass_on(chat_id))
+
+    async def _pass_on(self, chat_id: str) -> None:
+        if not (live := self.live.get(chat_id)):
+            return  # when its process is found again, `_attach` comes here once more
+        unsent = "SELECT * FROM permissions WHERE run_id = ? AND state = 'answered' AND sent = 0 ORDER BY rowid"
+        for row in self.store.read.all(unsent, live.run["id"]):
+            try:
+                await live.session.answer(row["id"], bool(row["allow"]), row["note"])  # the host takes it only once
+            except SessionGone:
+                return
+            with self.store.write() as tx:
+                tx.run("UPDATE permissions SET sent = 1 WHERE id = ?", row["id"])
+
+    def in_background(self, work: Coroutine[Any, Any, None]) -> None:
+        self._spawn(work)
 
     # -- from the queue to the agent ---------------------------------------------------------
 
@@ -309,6 +337,7 @@ class Engine:
     def _attach(self, run: Row, session: Session) -> Live:
         live = Live(run, session, asyncio.create_task(self._read(run, session)))
         self.live[run["chat_id"]] = live
+        self.pass_on(run["chat_id"])
         return live
 
     async def _drop(self, chat_id: str, live: Live) -> None:
@@ -369,6 +398,8 @@ class Engine:
                    event.n, reread, session.native_id, run["id"])  # fmt: skip
         run["n"] = event.n
         fault("ingest.recorded")
+        if event.type == "permission.asked":
+            self.pass_on(chat_id)
         if finished:
             fault("finish.recorded")
             self._after_turn(chat_id)
@@ -377,10 +408,10 @@ class Engine:
         """One event into the journal. True if it has ended a turn."""
         chat_id, data = run["chat_id"], event.data
         if event.type == "limits.changed":
-            tx.run("INSERT INTO limits (agent, windows) VALUES (?, ?) "
-                   "ON CONFLICT (agent) DO UPDATE SET windows = excluded.windows",
-                   run["agent"], json.dumps(data.get("windows") or []))  # fmt: skip
-            tx.event(event.type, {**data, "agent": run["agent"]}, at=event.at)
+            keep_limits(tx, run["agent"], data, event.at)
+            return False
+        if event.type == "message.state":  # the host knows better now what became of a message
+            self._corrected(tx, chat_id, data)
             return False
         turn = open_turn(tx, chat_id)
         if event.type == "turn.started":
@@ -391,11 +422,55 @@ class Engine:
                 return False  # its end is in the journal already
             self._finish(tx, chat_id, turn, data, event.at)
             return True
+        if event.type == "permission.asked":
+            self._asked(tx, run, data, turn, event.at)
+            return False
+        if event.type == "permission.gone":
+            if row := tx.one("SELECT * FROM permissions WHERE id = ? AND state = 'open'", data["permission_id"]):
+                close_permission(tx, row, "no", "rule")
+                self._settle(tx, chat_id)
+            return False
+        if event.type == "file.changed" and defines_commands(str(data.get("path"))):
+            tx.run("INSERT OR IGNORE INTO redefined (chat_id, path) VALUES (?, ?)", chat_id, str(data["path"]))
         output = data.get("output")
         if isinstance(output, str) and len(output) > OUTPUT_LIMIT:
             data = {**data, "output": output[:OUTPUT_LIMIT], "cut": True}
         tx.event(event.type, data, chat_id=chat_id, turn_id=turn["id"] if turn else None, at=event.at)
         return False
+
+    def _asked(self, tx: Tx, run: Row, facts: Row, turn: Row | None, at: str) -> None:
+        """Harmless: answered here and not worth a line in the chat. Everything else is a question to the user."""
+        chat_id, permission_id = run["chat_id"], facts["permission_id"]
+        project = tx.one("SELECT p.* FROM projects p JOIN chats c ON c.project_id = p.id WHERE c.id = ?", chat_id)
+        assert project
+        facts = {**facts, "cwd": facts.get("cwd") or project["path"]}
+
+        def allowed(key: str) -> bool:
+            found = tx.value("SELECT 1 FROM grants WHERE project_id = ? AND key = ?", project["id"], key)
+            return bool(found)
+
+        changed = {row["path"] for row in tx.all("SELECT path FROM redefined WHERE chat_id = ?", chat_id)}
+        risk = risk_of(facts, Look(project["path"], allowed, changed))
+        turn_id = turn["id"] if turn else None
+        state, by = ("open", None) if risk else ("answered", "rule")
+        tx.run("INSERT OR IGNORE INTO permissions (id, chat_id, turn_id, run_id, facts, risk, state, allow, by) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", permission_id, chat_id, turn_id, run["id"],
+               json.dumps(facts, ensure_ascii=False), risk, state, int(not risk), by)  # fmt: skip
+        if risk:
+            tx.event("permission.asked", {**facts, "risk": risk}, chat_id=chat_id, turn_id=turn_id, at=at)
+            tx.event(
+                "turn.status", {"status": "permission", "text": "Ждёт вашего ответа"}, chat_id=chat_id, turn_id=turn_id
+            )
+            chat_changed(tx, chat_id, state="asking")
+
+    def _corrected(self, tx: Tx, chat_id: str, data: Row) -> None:
+        if message := tx.one("SELECT * FROM messages WHERE chat_id = ? AND id = ?", chat_id, data["message_id"]):
+            turn = open_turn(tx, chat_id)
+            if data["state"] == "delivered" and turn:
+                message["turn_id"] = turn["id"]
+                tx.run("UPDATE messages SET turn_id = ? WHERE id = ?", turn["id"], message["id"])
+            more = {name: value for name, value in data.items() if name not in ("message_id", "state")}
+            message_state(tx, message, data["state"], **more)
 
     def _started(self, tx: Tx, run: Row, event: AdapterEvent, turn: Row | None) -> Row:
         if not turn or turn["state"] == "running":
@@ -413,9 +488,13 @@ class Engine:
     def _finish(self, tx: Tx, chat_id: str, turn: Row, data: Row, at: str | None) -> None:
         for block_id, block in self.hub.take_blocks(chat_id).items():  # cut off in the middle: keep what there is
             tx.event("text.done", {"block_id": block_id, "text": block.text}, chat_id=chat_id, turn_id=turn["id"])
+        for row in tx.all("SELECT * FROM permissions WHERE chat_id = ? AND state = 'open'", chat_id):
+            close_permission(tx, row, "no", "rule")  # nobody waits for the answer any more
         outcome = data.get("outcome") if data.get("outcome") in OUTCOMES else "failed"
         tx.run("UPDATE turns SET state = 'finished', outcome = ? WHERE id = ?", outcome, turn["id"])
-        data = {"summary": "", "files": [], "checks": [], "unverified": [], **data, "outcome": outcome}
+        changed = "SELECT DISTINCT data ->> 'path' AS path FROM events WHERE chat_id = ? AND turn_id = ? AND type = 'file.changed'"
+        files = [row["path"] for row in tx.all(changed, chat_id, turn["id"])]
+        data = {"summary": "", "files": files, "checks": [], "unverified": [], **data, "outcome": outcome}
         tx.event("turn.finished", data, chat_id=chat_id, turn_id=turn["id"], at=at)
         if outcome in ("failed", "limit", "interrupted") or (outcome == "stopped" and turn["stop"]):
             _hold(tx, chat_id)  # the user decides whether the rest still makes sense
@@ -424,7 +503,7 @@ class Engine:
     def _settle(self, tx: Tx, chat_id: str) -> None:
         """The state of a chat after a turn has ended or a message has gone."""
         if open_turn(tx, chat_id):
-            chat_changed(tx, chat_id, state="working", waits_for=None)
+            chat_changed(tx, chat_id, state="asking" if open_permissions(tx, chat_id) else "working", waits_for=None)
             return
         last = tx.value("SELECT outcome FROM turns WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1", chat_id)
         chat_changed(tx, chat_id, state="limit" if last == "limit" else "idle", waits_for=None)

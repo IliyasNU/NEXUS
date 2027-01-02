@@ -39,7 +39,7 @@ Claude rate limit info object or Codex rate limits result. See `SAMPLES` in the 
 
 The probe sends a random correction while an approval is pending. Only the **answer** identifies
 `native`, `after_turn` or `none`. A replayed input or RPC receipt alone proves nothing. The baseline scripts
-intentionally differ. Tests exercise all three modes with both programs. This is a protocol experiment,
+both steer natively, as the real programs do (docs/nexus-2/probe-results.md). Tests exercise all three modes with both programs. This is a protocol experiment,
 not a production implementation of Session.send. Never try speculative steering in the actual chat.
 
 The child deliberately survives an interrupt and parent exit. The probe observes a Windows process handle,

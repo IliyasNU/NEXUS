@@ -283,6 +283,6 @@ def experiment(agent, scenario):
 
 if __name__ == "__main__":
     print(json.dumps({"source": "simulation", "agents": {
-        "claude": experiment("claude", "after_turn"),
+        "claude": experiment("claude", "native"),
         "codex": experiment("codex", "native"),
     }}, indent=2))

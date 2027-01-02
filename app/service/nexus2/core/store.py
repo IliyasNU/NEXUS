@@ -6,6 +6,7 @@ transaction, so a crash leaves both or none. `synchronous=FULL`: what the user w
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
@@ -15,7 +16,7 @@ from typing import Any
 
 from .util import AppError, now
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT, turn_id TEXT, at TEXT NOT NULL, type TEXT NOT NULL,
@@ -69,6 +70,25 @@ CREATE TRIGGER journal_is_not_shortened BEFORE DELETE ON events
   WHEN NOT EXISTS (SELECT 1 FROM chats WHERE id = OLD.chat_id AND purging = 1)
   BEGIN SELECT RAISE (ABORT, 'the journal is append-only'); END;
 """
+LATER = {
+    2: """
+CREATE TABLE permissions (
+  id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, turn_id TEXT, run_id TEXT NOT NULL, facts TEXT NOT NULL, risk TEXT,
+  state TEXT NOT NULL,                      -- open | answered | closed
+  allow INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', by TEXT,
+  sent INTEGER NOT NULL DEFAULT 0           -- the host has the answer
+);
+CREATE INDEX permissions_open ON permissions (chat_id) WHERE state = 'open';
+CREATE TABLE grants (                       -- «Всегда для этого проекта»
+  project_id TEXT NOT NULL REFERENCES projects (id), key TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, key)
+);
+CREATE TABLE redefined (                    -- files with commands that the agent of a chat has changed
+  chat_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (chat_id, path)
+);
+""",
+}
+"""What every version has added. An old database takes the same steps as a new one."""
 
 Row = dict[str, Any]
 Event = dict[str, Any]
@@ -118,8 +138,13 @@ class Store:
         found = self.connection.execute("PRAGMA user_version").fetchone()[0]
         if found > SCHEMA_VERSION:
             raise AppError(500, "database_newer", "Эти чаты сохранила более новая версия NEXUS. Обновите программу.")
+        if 0 < found < SCHEMA_VERSION:
+            with contextlib.closing(sqlite3.connect(path.with_name(f"{path.stem}.v{found}.bak"))) as copy:
+                self.connection.backup(copy)
         if found == 0:
-            self.connection.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
+            self.connection.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT;")
+        for version in range(max(found, 1) + 1, SCHEMA_VERSION + 1):
+            self.connection.executescript(f"BEGIN; {LATER[version]} PRAGMA user_version = {version}; COMMIT;")
 
     @contextmanager
     def write(self) -> Iterator[Tx]:

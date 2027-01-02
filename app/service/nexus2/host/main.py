@@ -166,7 +166,8 @@ class SessionHost:
         self.stopping = False
         self.turn_over = asyncio.Event()
         _stay_awake(True)
-        self.emit("turn.started", {"agent": self.spec["agent"], "model": self.spec.get("model")})
+        model = {"model": self.spec["model"]} if self.spec.get("model") else {}
+        self.emit("turn.started", {"agent": self.spec["agent"], **model})
         self.status("thinking", "Думает")
 
     async def _until_ready(self) -> None:

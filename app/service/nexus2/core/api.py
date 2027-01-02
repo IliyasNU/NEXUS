@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import asdict
 from pathlib import Path
@@ -23,6 +24,8 @@ from .store import Store
 from .stream import Hub
 from .types import AGENTS, Adapters, Probe
 from .util import AppError
+
+log = logging.getLogger("nexus2")
 
 
 class Body(BaseModel):
@@ -60,6 +63,11 @@ class NewMessage(Body):
     mode: Literal["now", "queue"]
 
 
+class Answer(Body):
+    answer: Literal["once", "project", "no"]
+    note: str = Field("", max_length=10_000)
+
+
 class Settings(Body):
     check_updates: bool | None = None
     theme: Literal["system", "light", "dark"] | None = None
@@ -86,6 +94,17 @@ class Service:
                 self.probes[agent] = Probe(installed=False, missing=["probe_failed"])
 
         await asyncio.gather(*map(check, AGENTS))
+
+    async def read_limits(self) -> None:
+        """Costs nothing and may take seconds, so nobody waits for it."""
+        for agent in AGENTS:
+            try:
+                windows = await self.adapters.limits(agent)
+            except Exception:
+                log.exception("the limits could not be read")
+                continue
+            if windows is not None:
+                self.commands.keep_limits(agent, [asdict(window) for window in windows])
 
     def agents(self) -> list[dict[str, Any]]:
         return [
@@ -184,9 +203,15 @@ def build(service: Service, web: Path | None) -> FastAPI:
         engine.go_on(chat_id)
         return {}
 
+    @app.post("/api/permissions/{permission_id}", dependencies=user)
+    async def answer(permission_id: str, body: Answer) -> Any:
+        engine.pass_on(commands.answer(permission_id, body.answer, body.note))
+        return {}
+
     @app.post("/api/agents/check")
     async def check_agents() -> Any:
         await service.check_agents()
+        engine.in_background(service.read_limits())
         return {"agents": service.agents()}
 
     @app.get("/api/settings")

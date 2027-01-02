@@ -220,7 +220,7 @@ class FakeSession:
 
 class FakeAdapters:
     def __init__(self, steer: dict[str, Steer] | None = None) -> None:
-        self.steer: dict[str, Steer] = {"claude": "after_turn", "codex": "native", **(steer or {})}
+        self.steer: dict[str, Steer] = {"claude": "native", "codex": "native", **(steer or {})}
 
     async def open(
         self, agent: str, cwd: Path, run_dir: Path, *, resume: str | None = None, model: str | None = None

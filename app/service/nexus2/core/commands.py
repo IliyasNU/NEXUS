@@ -13,6 +13,7 @@ from typing import Any
 
 from . import paths
 from .faults import fault
+from .rules import ONLY_ONCE, grant_key
 from .store import Event, Row, Store, Tx
 from .types import AGENTS
 from .util import AppError, new_id, now, stamp
@@ -62,6 +63,19 @@ def chat_changed(tx: Tx, chat_id: str, **values: Any) -> Row:
 
 def open_turn(tx: Tx, chat_id: str) -> Row | None:
     return tx.one("SELECT * FROM turns WHERE chat_id = ? AND state != 'finished' ORDER BY rowid LIMIT 1", chat_id)
+
+
+def open_permissions(tx: Tx, chat_id: str) -> int:
+    return int(tx.value("SELECT count(*) FROM permissions WHERE chat_id = ? AND state = 'open'", chat_id))
+
+
+def close_permission(tx: Tx, row: Row, answer: str, by: str, note: str = "") -> None:
+    """The one place where an open request gets its end, in the table and in the journal."""
+    state = "closed" if by == "rule" else "answered"
+    tx.run("UPDATE permissions SET state = ?, allow = ?, note = ?, by = ? WHERE id = ?",
+           state, int(answer != "no"), note, by, row["id"])  # fmt: skip
+    tx.event("permission.answered", {"permission_id": row["id"], "answer": answer, "by": by},
+             chat_id=row["chat_id"], turn_id=row["turn_id"])  # fmt: skip
 
 
 def message_state(tx: Tx, message: Row, state: str, **extra: Any) -> None:
@@ -184,6 +198,28 @@ class Commands:
         fault("message.recorded")
         return {"message_id": message_id, "state": "queued"}
 
+    def answer(self, permission_id: str, answer: str, note: str) -> str:
+        """What the user says to a request. Returns the chat. The engine passes the answer on."""
+        with self.store.write() as tx:
+            row = tx.one("SELECT * FROM permissions WHERE id = ?", permission_id)
+            if not row or (row["by"] == "rule" and row["state"] == "answered"):
+                raise AppError(404, "permission_not_found", "Такого запроса нет.")
+            if row["state"] != "open":
+                raise AppError(409, "permission_closed", "На этот запрос уже есть ответ, или агент закончил.")
+            chat = get_chat(tx, row["chat_id"])
+            facts = json.loads(row["facts"])
+            if answer == "project":
+                if row["risk"] in ONLY_ONCE:
+                    raise AppError(409, "only_once", "Такое действие разрешается только один раз.")
+                tx.run("INSERT OR IGNORE INTO grants (project_id, key, created_at) VALUES (?, ?, ?)",
+                       chat["project_id"], grant_key(facts), now())  # fmt: skip
+            if answer != "no":  # the user has seen the command: what it does now is agreed
+                tx.run("DELETE FROM redefined WHERE chat_id = ?", chat["id"])
+            close_permission(tx, row, answer, "user", note)
+            if open_turn(tx, chat["id"]) and not open_permissions(tx, chat["id"]):
+                chat_changed(tx, chat["id"], state="working")
+            return str(chat["id"])
+
     def unqueue(self, chat_id: str, message_id: str) -> Row:
         with self.store.write() as tx:
             get_chat(tx, chat_id)
@@ -201,13 +237,29 @@ class Commands:
         with self.store.write() as tx:
             for chat in tx.all("SELECT id FROM chats WHERE purge_at <= ?", now()):
                 tx.run("UPDATE chats SET purging = 1 WHERE id = ?", chat["id"])
-                for table in ("events", "messages", "turns", "runs"):
+                for table in ("events", "messages", "turns", "runs", "permissions", "redefined"):
                     tx.run(f"DELETE FROM {table} WHERE chat_id = ?", chat["id"])
                 tx.run("DELETE FROM chats WHERE id = ?", chat["id"])
         known = {row["id"] for row in self.store.read.all("SELECT id FROM runs")}
         for folder in runs.glob("run_*"):
             if folder.name not in known:
                 shutil.rmtree(folder, ignore_errors=True)
+
+    def keep_limits(self, agent: str, windows: list[Row]) -> None:
+        with self.store.write() as tx:
+            keep_limits(tx, agent, {"windows": windows})
+
+    def warn_about_keys(self, names: list[str]) -> None:
+        """Л2: a key in the environment of the user does not reach the agents. Said once for the same keys."""
+        with self.store.write() as tx:
+            said = tx.value("SELECT value FROM settings WHERE key = '_keys_said'")
+            if json.dumps(names) == (said or "[]"):
+                return
+            tx.run("INSERT INTO settings (key, value) VALUES ('_keys_said', ?) "
+                   "ON CONFLICT (key) DO UPDATE SET value = excluded.value", json.dumps(names))  # fmt: skip
+            if names:
+                text = f"В системе задано: {', '.join(names)}. С этим агенты работали бы за деньги. NEXUS им это не передаёт."
+                tx.event("notice", {"level": "warning", "code": "api_key", "text": text})
 
     def change_settings(self, values: dict[str, Any]) -> Row:
         with self.store.write() as tx:
@@ -220,7 +272,7 @@ class Commands:
 
     def settings(self) -> Row:
         rows = self.store.read.all("SELECT key, value FROM settings")
-        return {**SETTINGS, **{row["key"]: json.loads(row["value"]) for row in rows}}
+        return {**SETTINGS, **{row["key"]: json.loads(row["value"]) for row in rows if row["key"] in SETTINGS}}
 
     def overview(self) -> Row:
         tx = self.store.read
@@ -242,6 +294,18 @@ class Commands:
     def limits(self, agent: str) -> Any:
         found = self.store.read.value("SELECT windows FROM limits WHERE agent = ?", agent)
         return json.loads(found) if found else None
+
+
+def keep_limits(tx: Tx, agent: str, data: Row, at: str | None = None) -> None:
+    """Windows that are not mentioned keep what was known: a program may tell about one of them only."""
+    before = json.loads(tx.value("SELECT windows FROM limits WHERE agent = ?", agent) or "[]")
+    merged = {(w["group_id"], w["window"]): w for w in [*before, *(data.get("windows") or [])]}
+    windows = list(merged.values())
+    if windows == before:
+        return
+    tx.run("INSERT INTO limits (agent, windows) VALUES (?, ?) "
+           "ON CONFLICT (agent) DO UPDATE SET windows = excluded.windows", agent, json.dumps(windows))  # fmt: skip
+    tx.event("limits.changed", {"agent": agent, "windows": windows}, at=at)
 
 
 def known_agent(agent: str) -> None:

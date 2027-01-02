@@ -12,10 +12,12 @@ import socket
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import cast
 
 import uvicorn
 
 from .. import __version__
+from ..adapters.programs import billing_keys
 from .api import Service, build
 from .keys import AGENT_ASKS, KeyPipe, ask
 from .security import Gate
@@ -34,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--web", type=Path, default=Path(sys.executable).parent / "web", help="the built window")
     parser.add_argument("--fake", action="store_true", help="agents from a script instead of real ones")
     parser.add_argument("--fake-steer", choices=("native", "after_turn", "none"), help="how the script takes a message")
+    parser.add_argument("--programs", type=Path, help="for tests: a JSON file with programs in place of the real ones")
     parser.add_argument("--version", action="version", version=__version__)
     options = parser.parse_args(argv)
     try:
@@ -63,20 +66,20 @@ def _run(options: argparse.Namespace) -> int:
     else:
         raise AppError(500, "service_unreachable", "Служба NEXUS запущена, но не отвечает.")
     _log_to(data / "service.log")
-    asyncio.run(_serve(data, pipe, _adapters(options.fake, options.fake_steer), options.web))
+    asyncio.run(_serve(data, pipe, _adapters(options.fake, options.fake_steer, options.programs), options.web))
     return 0
 
 
-def _adapters(fake: bool, steer: Steer | None) -> Adapters:
+def _adapters(fake: bool, steer: Steer | None, programs: Path | None) -> Adapters:
     if fake:
         from .fake import FakeAdapters
 
         return FakeAdapters(dict.fromkeys(AGENTS, steer) if steer else None)
-    try:
-        from .. import adapters  # type: ignore[attr-defined, unused-ignore]
-    except ImportError as error:
-        raise AppError(500, "no_adapters", "В этой сборке ещё нет связи с программами агентов.") from error
-    return adapters  # type: ignore[no-any-return, unused-ignore]
+    from .. import adapters
+
+    if programs:
+        adapters.programs.use(programs)
+    return cast(Adapters, adapters)
 
 
 async def _serve(data: Path, pipe: KeyPipe, adapters: Adapters, web: Path) -> None:
@@ -96,11 +99,13 @@ async def _serve(data: Path, pipe: KeyPipe, adapters: Adapters, web: Path) -> No
     )  # fmt: skip
     service.commands.purge(service.runs)
     await service.check_agents()
+    service.commands.warn_about_keys(billing_keys())
     service.engine.start()
     line = json.dumps({"port": port, "key": key, "user_key": user_key, "version": __version__}).encode() + b"\n"
     serving = asyncio.create_task(server.serve(sockets=[listener]))
     while not server.started and not serving.done():
         await asyncio.sleep(0.01)
+    service.engine.in_background(service.read_limits())
     daily = asyncio.create_task(_daily(service))
     pipe.open(line)
     _say(line)

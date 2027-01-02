@@ -40,7 +40,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_full_experiments(self):
         for agent, scenario, method in [
-            ("claude", "after_turn", "can_use_tool"),
+            ("claude", "native", "can_use_tool"),
             ("codex", "native", "item/commandExecution/requestApproval"),
         ]:
             with self.subTest(agent=agent):

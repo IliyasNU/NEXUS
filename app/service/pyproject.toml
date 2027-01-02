@@ -38,6 +38,9 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["RUF001", "RUF002", "RUF003", "SIM905"]  # Russian texts for the user
 
+[tool.ruff.lint.pycodestyle]
+max-line-length = 128  # the formatter leaves long tables and docstrings alone
+
 [tool.mypy]
 python_version = "3.12"
 strict = true

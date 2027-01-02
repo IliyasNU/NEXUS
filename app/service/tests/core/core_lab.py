@@ -49,10 +49,12 @@ class Lab:
         self.http: httpx.Client | None = None
         self.hello: dict[str, Any] = {}
         self.deaths = 0
+        self.agents = ["--fake"]
+        """Or `--programs FILE`: the real adapters and hosts."""
 
     def start(self, *options: str, **env: str) -> bool:
         """False if the service died before it said anything, as a fault may want."""
-        self.process = spawn(self.data, "--fake", *options, **env)
+        self.process = spawn(self.data, *self.agents, *options, **env)
         assert self.process.stdout
         line = self.process.stdout.readline()
         if not line:

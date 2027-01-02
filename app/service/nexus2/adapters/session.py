@@ -95,7 +95,9 @@ class HostSession:
         await self._ask("stop")
 
     async def answer(self, permission_id: str, allow: bool, note: str = "") -> None:
-        await self._ask("answer", permission_id=permission_id, allow=allow, note=note)
+        answer = await self._ask("answer", permission_id=permission_id, allow=allow, note=note)
+        if "error" in answer:
+            raise SessionGone
 
     async def close(self) -> None:
         await self._ask("close")
