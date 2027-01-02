@@ -13,6 +13,7 @@ import pytest
 from cdp import Page
 from core_lab import Lab, end_all, until
 from scripted_lab import scripted, write
+from watch import Watch, connections
 
 APP = Path(__file__).resolve().parents[3]
 BUILT = os.environ.get("NEXUS2_BUILT")
@@ -30,7 +31,7 @@ def window(tmp_path):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
-        options = ["--data", str(lab.data), *lab.agents, "--debug-port", str(port), *more]
+        options = ["--data", str(lab.data), *lab.agents, "--debug-port", str(port), *(more or ("--quiet", "1"))]
         started.append(subprocess.Popen([str(PROGRAM), *options]))
         page = Page(port)
         page.until("!!document.querySelector('.shell')")
@@ -159,6 +160,34 @@ def titles(pid: int) -> list[str]:
     return found
 
 
+def test_nexus_itself_talks_to_nobody(window, tmp_path):
+    """Б7: every connection of every process of NEXUS during an ordinary conversation ends on this computer."""
+    lab, open_window = window
+    claude = scripted(tmp_path, "claude", steps=["edit", "tool", "limit"], files={"a.txt": "1"})
+    write(tmp_path, claude=claude, codex=scripted(tmp_path, "codex", steps=["echo"]))
+    page = open_window()
+    with Watch(open_window.started[0].pid, lab.data) as watch:
+        assert lab.start("--web", str(APP / "web" / "dist"))
+        lab.chat("Мои проекты/тест 1", "claude")
+        page.until("document.querySelector('.chat-nav-item')?.click() === undefined && !!document.querySelector('.composer-textarea')")
+        for text in ("Раз", "https://example.com и ![x](https://example.com/x.png)", "Три"):
+            page.say(text)
+            time.sleep(2)
+        page.click("Продолжить в Codex")
+        page.click_in("dialog.handoff", "Продолжить в Codex")
+        time.sleep(6)
+    assert watch.samples > 20 and len(watch.seen) >= 4, watch.seen  # window, WebView2, service, host
+    assert watch.local and watch.foreign == set(), watch.foreign
+
+
+def test_the_watch_would_see_it() -> None:
+    address = socket.gethostbyname(socket.gethostname())
+    if address.startswith("127."):
+        pytest.skip("this computer has no address of its own")
+    with socket.create_server((address, 0)) as server, socket.create_connection(server.getsockname()):
+        assert (os.getpid(), address) in connections()
+
+
 def press_the_cross(pid: int) -> None:
     import win32con
     import win32gui
@@ -176,7 +205,7 @@ def test_one_window_that_hides_and_comes_back(window, tmp_path):
     write(tmp_path, claude=scripted(tmp_path, "claude", steps=["hang"]))
     assert lab.start("--web", str(APP / "web" / "dist"))
     chat = lab.chat("Мои проекты/тест 1", "claude")
-    page = open_window()
+    page = open_window("--winget", "none")  # this one is seen for a moment
     [first] = open_window.started
     page.say("Долгая работа")
     until(lambda: lab.state(chat)["state"] == "working", "it works")
@@ -195,7 +224,7 @@ def test_what_is_missing_is_said_and_repaired_after_a_click(window, tmp_path):
     write(tmp_path)  # neither of the agents is there
     winget = tmp_path / "winget.cmd"
     winget.write_text(f"@echo %* >> \"{tmp_path / 'asked.txt'}\"\r\n", "cp866")
-    page = open_window("--winget", str(winget))
+    page = open_window("--winget", str(winget), "--quiet", "1")
     page.sees("Чего не хватает")
     page.sees("Издатель: Anthropic")
     time.sleep(0.5)

@@ -38,11 +38,14 @@ sealed class Options {
     public readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NEXUS2");
     public readonly string Service = "";
     public readonly int DebugPort;
+    public readonly bool Quiet;
+    /// Off the screen and without notifications, for tests on a computer somebody works at.
 
     public Options(string[] arguments) {  // only tests use them
         for (var i = 0; i + 1 < arguments.Length; i += 2) {
             var value = arguments[i + 1];
             if (arguments[i] == "--debug-port") DebugPort = int.Parse(value);
+            else if (arguments[i] == "--quiet") Quiet = true;
             else if (arguments[i] == "--winget") Repairs.Winget = value;
             else {
                 if (arguments[i] == "--data") Data = value;
@@ -83,7 +86,13 @@ sealed class Window : Form {
         Controls.Add(web);
         tray = new Tray(Icon, ShowAgain, Quit, chat => Send(new { type = "open_chat", chat_id = chat }));
         one.WhenCalled(() => BeginInvoke((Action)ShowAgain));
-        RestorePlace();
+        if (options.Quiet) {
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(-20000, -20000);
+            ShowInTaskbar = false;
+        } else {
+            RestorePlace();
+        }
         watch.Tick += async delegate { await LookAfterService(); };
         Shown += async delegate { await Open(); };
     }
@@ -129,7 +138,10 @@ sealed class Window : Form {
         base.Dispose(disposing);
     }
 
+    protected override bool ShowWithoutActivation { get { return options.Quiet; } }
+
     void KeepPlace() {
+        if (options.Quiet) return;
         var place = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         try {
             File.WriteAllText(placeFile, new JavaScriptSerializer().Serialize(new {
@@ -167,6 +179,7 @@ sealed class Window : Form {
         var core = web.CoreWebView2;
         core.Settings.AreDevToolsEnabled = options.DebugPort != 0;
         core.Settings.AreHostObjectsAllowed = false;
+        core.Settings.IsReputationCheckingRequired = false;  // asks a server of Microsoft about every page
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
         core.Settings.IsGeneralAutofillEnabled = false;
@@ -192,7 +205,11 @@ sealed class Window : Form {
     async Task<string> Prepare() {
         try {
             var settings = new CoreWebView2EnvironmentOptions();
-            if (options.DebugPort != 0) settings.AdditionalBrowserArguments = "--remote-debugging-port=" + options.DebugPort;
+            // The page needs nothing but our service. So WebView2 finds no other address, whatever it would like to report (Б7).
+            settings.AdditionalBrowserArguments = "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" " +
+                "--disable-background-networking --disable-component-update --no-proxy-server";
+            if (options.DebugPort != 0) settings.AdditionalBrowserArguments += " --remote-debugging-port=" + options.DebugPort;
+            settings.IsCustomCrashReportingEnabled = true;  // crash reports stay on this computer
             await web.EnsureCoreWebView2Async(
                 await CoreWebView2Environment.CreateAsync(null, Path.Combine(options.Data, "WebView2"), settings));
             return null;
@@ -248,7 +265,7 @@ sealed class Window : Form {
                 Send(new { type = "keys", key = service.Key, user_key = service.UserKey, version = service.Version });
                 break;
             case "notify":  // only if the user does not look at NEXUS anyway
-                if (ActiveForm == null || !Visible)
+                if (!options.Quiet && (ActiveForm == null || !Visible))
                     tray.Say(Word(message, "title"), Word(message, "body"), Word(message, "chat_id"));
                 break;
             case "repair":
