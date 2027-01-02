@@ -1,4 +1,4 @@
-# NEXUS 2
+# NEXUS 2 (shown to the user as NEXUS)
 
 One chat with Claude Code and Codex on Windows. What it has to do: [requirements](../docs/nexus-2/requirements.md), how the
 parts talk: [contract](../docs/nexus-2/contract.md), where the work stands: [progress](../docs/nexus-2/progress.md).

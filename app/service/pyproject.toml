@@ -13,6 +13,9 @@ dependencies = [
 nexus2-service = "nexus2.core.main:main"
 
 [dependency-groups]
+build = [
+    "pyinstaller>=6.11",
+]
 dev = ["pytest>=8", "pytest-timeout>=2.3", "httpx>=0.28", "ruff>=0.9", "mypy>=1.14", "types-pywin32"]
 
 [build-system]

@@ -10,8 +10,8 @@ import type {
 } from "../api/types";
 
 export const ru = {
-  appName: "NEXUS 2",
-  loading: "Подключение к службе NEXUS 2…",
+  appName: "NEXUS",
+  loading: "Подключение к службе NEXUS…",
   retry: "Повторить",
   close: "Закрыть",
   cancel: "Отмена",

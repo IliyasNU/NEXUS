@@ -29,6 +29,9 @@ def until(condition: Callable[[], Any], what: str, seconds: float = 20) -> Any:
 
 
 def spawn(data: Path, *options: str, **env: str) -> subprocess.Popen[bytes]:
+    if built := os.environ.get("NEXUS2_BUILT"):  # the folder of a finished build or installation
+        command = [str(Path(built) / "nexus2-service.exe"), "--parent-window", "--data", str(data), *options]
+        return subprocess.Popen(command, stdout=subprocess.PIPE, env={**os.environ, **env})
     # The base interpreter itself: python.exe of a venv is only a launcher, and killing it says nothing.
     base = getattr(sys, "_base_executable", sys.executable)
     return subprocess.Popen(

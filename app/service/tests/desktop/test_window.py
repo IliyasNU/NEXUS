@@ -15,7 +15,8 @@ from core_lab import Lab, end_all, until
 from scripted_lab import scripted, write
 
 APP = Path(__file__).resolve().parents[3]
-PROGRAM = APP / "desktop" / "bin" / "NEXUS2.exe"
+BUILT = os.environ.get("NEXUS2_BUILT")
+PROGRAM = Path(BUILT or APP / "desktop" / "bin") / "NEXUS2.exe"
 pytestmark = pytest.mark.skipif(not (PROGRAM.exists() and (APP / "web" / "dist").exists()), reason="the window is not built")
 
 
@@ -45,7 +46,7 @@ def window(tmp_path):
 
 
 def service_of(data: Path) -> int:
-    script = f"Get-CimInstance Win32_Process -Filter \"CommandLine like '%nexus2.core%'\" | ? {{ $_.CommandLine.Contains('{data}') }}"
+    script = f"Get-CimInstance Win32_Process -Filter \"CommandLine like '%nexus2%'\" | ? {{ $_.CommandLine.Contains('{data}') -and $_.CommandLine -match 'nexus2.core|nexus2-service' }}"
     found = subprocess.run(["powershell", "-NoProfile", "-Command", f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; ({script}"
                             " | Sort-Object CreationDate | Select-Object -Last 1).ProcessId"], capture_output=True, text=True)  # fmt: skip
     return int(found.stdout.strip() or 0)

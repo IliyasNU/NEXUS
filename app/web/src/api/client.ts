@@ -40,7 +40,7 @@ interface RequestOptions {
 async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const creds = getCredentials();
   if (!creds) {
-    throw new ApiError(0, "no_session", "Нет подключения к службе NEXUS 2");
+    throw new ApiError(0, "no_session", "Нет подключения к службе NEXUS");
   }
 
   const headers: Record<string, string> = {
@@ -66,7 +66,7 @@ async function apiRequest<T>(path: string, options: RequestOptions = {}): Promis
     if (err instanceof DOMException && err.name === "AbortError") {
       throw err;
     }
-    throw new ApiError(0, "network_error", "Нет связи со службой NEXUS 2");
+    throw new ApiError(0, "network_error", "Нет связи со службой NEXUS");
   }
 
   if (res.status === 204) {

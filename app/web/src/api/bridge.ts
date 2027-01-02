@@ -59,7 +59,7 @@ export function initBridge(): Promise<SessionCredentials> {
       const timer = window.setTimeout(() => {
         webview.removeEventListener("message", onMessage);
         initPromise = null;
-        reject(new Error("Не удалось получить ключи доступа от окна NEXUS 2"));
+        reject(new Error("Не удалось получить ключи доступа от окна NEXUS"));
       }, 15_000);
 
       const onMessage = (event: { data: unknown }) => {
