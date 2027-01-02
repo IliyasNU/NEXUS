@@ -15,7 +15,7 @@ $references = 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Web
     "$Output\Microsoft.Web.WebView2.Core.dll", "$Output\Microsoft.Web.WebView2.WinForms.dll" | ForEach-Object { "/reference:$_" }
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe /codepage:65001 /optimize+ `
     /warnaserror "/win32manifest:$PSScriptRoot\Nexus2.manifest" "/win32icon:$Output\NEXUS2.ico" "/out:$Output\NEXUS2.exe" `
-    $references "$PSScriptRoot\Window.cs" "$PSScriptRoot\Service.cs" "$PSScriptRoot\FolderDialog.cs"
+    $references (Get-ChildItem "$PSScriptRoot\*.cs").FullName
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
 if ($Development) {
     $app = Split-Path $PSScriptRoot

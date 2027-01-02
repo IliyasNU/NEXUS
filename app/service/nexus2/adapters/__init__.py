@@ -27,6 +27,7 @@ async def reattach(run_dir: Path) -> Session | None:
 
 
 async def probe(agent: str) -> Probe:
+    programs.refresh_path()
     missing = [] if shutil.which("git") else ["git"]
     if not (program := programs.find(agent)):
         return Probe(installed=False, missing=[agent, *missing])

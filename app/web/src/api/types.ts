@@ -13,7 +13,7 @@ export type PermissionRisk = "delete" | "outside" | "network" | "install" | "mon
 export type TurnOutcome = "completed" | "stopped" | "failed" | "limit" | "interrupted";
 export type PlanItemState = "pending" | "active" | "done";
 export type NoticeLevel = "info" | "warning" | "error";
-export type RepairCode = "git" | "claude" | "codex" | "webview2";
+export type RepairCode = "git" | "claude" | "claude_login" | "codex" | "codex_login";
 
 export interface Project {
   id: string;

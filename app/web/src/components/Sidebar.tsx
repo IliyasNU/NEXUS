@@ -17,6 +17,8 @@ interface SidebarProps {
   onAddProject: (path: string) => Promise<void>;
   onDeleteChat: (chatId: string) => Promise<void>;
   onRestoreChat: (chatId: string) => Promise<void>;
+  missingCount: number;
+  onShowMissing: () => void;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -31,6 +33,8 @@ export const Sidebar = memo(function Sidebar({
   onAddProject,
   onDeleteChat,
   onRestoreChat,
+  missingCount,
+  onShowMissing,
 }: SidebarProps) {
   const [addingProject, setAddingProject] = useState(false);
   const [folderPath, setFolderPath] = useState("");
@@ -252,6 +256,11 @@ export const Sidebar = memo(function Sidebar({
         </nav>
 
         <div className="sidebar-footer">
+          {missingCount > 0 && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onShowMissing}>
+              {ru.missing.button(missingCount)}
+            </button>
+          )}
           {(trashed.length > 0 || binOpen) && (
             <button
               type="button"

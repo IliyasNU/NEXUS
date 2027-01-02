@@ -25,16 +25,17 @@ def window(tmp_path):
     lab.agents = ["--programs", str(tmp_path / "programs.json")]
     started: list[subprocess.Popen] = []
 
-    def open_window() -> Page:
+    def open_window(*more: str) -> Page:
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
-        options = ["--data", str(lab.data), *lab.agents, "--debug-port", str(port)]
+        options = ["--data", str(lab.data), *lab.agents, "--debug-port", str(port), *more]
         started.append(subprocess.Popen([str(PROGRAM), *options]))
         page = Page(port)
         page.until("!!document.querySelector('.shell')")
         return page
 
+    open_window.started = started
     yield lab, open_window
     for process in started:
         process.kill()
@@ -140,6 +141,70 @@ def test_undo_another_agent_and_the_bin(window, tmp_path):
 def picture(page: Page, name: str) -> None:
     if target := os.environ.get("NEXUS2_PICTURES"):
         page.picture(str(Path(target) / f"{name}.png"))
+
+
+def titles(pid: int) -> list[str]:
+    """Titles of the visible windows of a process."""
+    import win32gui
+    import win32process
+
+    found: list[str] = []
+
+    def look(handle: int, _: object) -> None:
+        if win32gui.IsWindowVisible(handle) and win32process.GetWindowThreadProcessId(handle)[1] == pid:
+            found.append(win32gui.GetWindowText(handle))
+
+    win32gui.EnumWindows(look, None)
+    return found
+
+
+def press_the_cross(pid: int) -> None:
+    import win32con
+    import win32gui
+    import win32process
+
+    def close(handle: int, _: object) -> None:
+        if win32gui.GetWindowText(handle) == "NEXUS" and win32process.GetWindowThreadProcessId(handle)[1] == pid:
+            win32gui.PostMessage(handle, win32con.WM_SYSCOMMAND, win32con.SC_CLOSE, 0)
+
+    win32gui.EnumWindows(close, None)
+
+
+def test_one_window_that_hides_and_comes_back(window, tmp_path):
+    lab, open_window = window
+    write(tmp_path, claude=scripted(tmp_path, "claude", steps=["hang"]))
+    assert lab.start("--web", str(APP / "web" / "dist"))
+    chat = lab.chat("Мои проекты/тест 1", "claude")
+    page = open_window()
+    [first] = open_window.started
+    page.say("Долгая работа")
+    until(lambda: lab.state(chat)["state"] == "working", "it works")
+    press_the_cross(first.pid)
+    until(lambda: "NEXUS" not in titles(first.pid), "the window is hidden")
+    assert first.poll() is None and lab.state(chat)["state"] == "working"
+    again = subprocess.run([str(PROGRAM), "--data", str(lab.data)], timeout=20, check=False)
+    assert again.returncode == 0
+    until(lambda: "NEXUS" in titles(first.pid), "the same window is back")
+    page.sees("Долгая работа")
+    assert (lab.data / "window.json").exists()
+
+
+def test_what_is_missing_is_said_and_repaired_after_a_click(window, tmp_path):
+    lab, open_window = window
+    write(tmp_path)  # neither of the agents is there
+    winget = tmp_path / "winget.cmd"
+    winget.write_text(f"@echo %* >> \"{tmp_path / 'asked.txt'}\"\r\n", "cp866")
+    page = open_window("--winget", str(winget))
+    page.sees("Чего не хватает")
+    page.sees("Издатель: Anthropic")
+    time.sleep(0.5)
+    assert not (tmp_path / "asked.txt").exists()
+    picture(page, "missing")
+    page.click("Установить")
+    until(lambda: (tmp_path / "asked.txt").exists(), "winget was asked")
+    asked = (tmp_path / "asked.txt").read_text("cp866")
+    assert "install --id Anthropic.ClaudeCode -e --source winget" in asked and asked.count("install") == 1
+    page.until("![...document.querySelectorAll('button')].some(b => b.innerText === 'Устанавливаю…')")
 
 
 def test_the_window_starts_the_service_and_closing_it_stops_no_work(window, tmp_path):

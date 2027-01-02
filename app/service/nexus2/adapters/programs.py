@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import winreg
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,28 @@ def _npm_folders() -> list[Path]:
     return [folder / "node_modules" for folder in dict.fromkeys(folders)]
 
 
+def refresh_path() -> None:
+    """A program that was installed a minute ago is in the PATH of Windows, but not yet in ours."""
+    known = os.environ.get("PATH", "").split(os.pathsep)
+    seen = {os.path.normcase(part.rstrip("\\")) for part in known}
+    for root, place in (
+        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        (winreg.HKEY_CURRENT_USER, "Environment"),
+    ):
+        with contextlib.suppress(OSError), winreg.OpenKey(root, place) as key:
+            value = winreg.ExpandEnvironmentStrings(str(winreg.QueryValueEx(key, "Path")[0]))
+            for part in value.split(os.pathsep):
+                if part and os.path.normcase(part.rstrip("\\")) not in seen:
+                    known.append(part)
+                    seen.add(os.path.normcase(part.rstrip("\\")))
+    os.environ["PATH"] = os.pathsep.join(known)
+
+
+def _winget(name: str) -> list[Path]:
+    link = Path(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Links", name)
+    return [link] if link.is_file() else []
+
+
 def _claude() -> Path | None:
     usual = Path.home() / ".local" / "bin" / "claude.exe"
     if usual.is_file():
@@ -80,7 +103,7 @@ def _claude() -> Path | None:
     for modules in _npm_folders():
         if found := sorted((modules / "@anthropic-ai").glob("claude-code*/**/claude.exe")):
             return found[0]
-    return next(iter(_on_path("claude.exe")), None)
+    return next(iter([*_winget("claude.exe"), *_on_path("claude.exe")]), None)
 
 
 def _codex() -> Path | None:
@@ -88,7 +111,7 @@ def _codex() -> Path | None:
         package = modules / "@openai" / "codex"
         if found := sorted(package.glob("**/vendor/*windows*/**/codex.exe")):
             return found[0]
-    return next(iter(_on_path("codex.exe")), None)
+    return next(iter([*_winget("codex.exe"), *_on_path("codex.exe")]), None)
 
 
 def environment(program: Program, run_dir: Path | None = None) -> dict[str, str]:

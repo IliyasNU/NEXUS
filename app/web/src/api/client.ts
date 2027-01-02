@@ -1,5 +1,6 @@
 import { MOCK, getCredentials } from "./bridge";
 import type {
+  Agent,
   AutoContinue,
   ChangesResponse,
   Chat,
@@ -196,7 +197,7 @@ export const api = {
       userAction: true,
     }),
 
-  checkAgents: () => apiRequest<void>("/api/agents/check", { method: "POST" }),
+  checkAgents: () => apiRequest<{ agents: Agent[] }>("/api/agents/check", { method: "POST" }),
 
   getSettings: () => apiRequest<Settings>("/api/settings"),
 

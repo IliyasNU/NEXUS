@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { initBridge } from "./api/bridge";
+import { initBridge, notifyHost, onOpenChat } from "./api/bridge";
 import { ApiError, api, startEventStream, type StreamStatus } from "./api/client";
 import { buildTimeline, type OptimisticMessage } from "./api/journal";
 import type {
@@ -21,6 +21,7 @@ import { Composer, type CannotSteerPending } from "./components/Composer";
 import { IconDiff, IconMenu, IconMoon, IconSun } from "./components/Icons";
 import { HandoffDialog } from "./components/HandoffDialog";
 import { LimitsBar } from "./components/LimitsBar";
+import { Missing, missingCodes } from "./components/Missing";
 import { MessageList } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
 import { ru } from "./i18n/ru";
@@ -99,6 +100,9 @@ export function App() {
   const [handoff, setHandoff] = useState<{ to: string; card: HandoffCard | null; error: string | null } | null>(null);
   const [switching, setSwitching] = useState(false);
 
+  const [missingOpen, setMissingOpen] = useState(false);
+  const chatStateRef = useRef(new Map<string, Chat["state"]>());
+
   const activeChatIdRef = useRef<string | null>(null);
   activeChatIdRef.current = activeChatId;
 
@@ -137,6 +141,17 @@ export function App() {
     if (ev.type === "chat.changed") {
       const chat = d as unknown as Chat;
       if (chat && typeof chat.id === "string") {
+        const before = chatStateRef.current.get(chat.id);
+        chatStateRef.current.set(chat.id, chat.state);
+        const what =
+          chat.state === "asking" || chat.state === "limit"
+            ? ru.notify[chat.state]
+            : chat.state === "idle" && (before === "working" || before === "asking")
+              ? ru.notify.done
+              : null;
+        if (what && before !== undefined && before !== chat.state && !chat.deleted_at) {
+          notifyHost(what, chat.title || ru.chat.untitled, chat.id);
+        }
         setChats((prev) => {
           const idx = prev.findIndex((c) => c.id === chat.id);
           if (idx === -1) return [chat, ...prev];
@@ -231,6 +246,7 @@ export function App() {
       const state = await api.getState();
       setProjects(state.projects);
       setChats(state.chats);
+      chatStateRef.current = new Map(state.chats.map((c) => [c.id, c.state]));
       setAgents(state.agents.filter(isOffered));
       setSettings(state.settings);
 
@@ -258,6 +274,13 @@ export function App() {
       setBootError(err instanceof Error ? err.message : "Не удалось подключиться к службе");
     }
   }, [handleStreamEvent]);
+
+  useEffect(() => onOpenChat(setActiveChatId), []);
+
+  const handleCheckAgents = useCallback(async () => {
+    const found = await api.checkAgents();
+    setAgents(found.agents.filter(isOffered));
+  }, []);
 
   useEffect(() => {
     void boot();
@@ -683,6 +706,9 @@ export function App() {
     );
   }
 
+  const missing = missingCodes(agents);
+  const nobody = agents.length > 0 && !agents.some((a) => a.installed && a.signed_in);
+
   const waitingForChat =
     activeChat?.state === "waiting" && activeChat.waits_for
       ? chats.find((c) => c.id === activeChat.waits_for) ?? null
@@ -705,6 +731,8 @@ export function App() {
         onAddProject={handleAddProject}
         onDeleteChat={handleDeleteChat}
         onRestoreChat={handleRestoreChat}
+        missingCount={missing.length}
+        onShowMissing={() => setMissingOpen(true)}
       />
 
       <main className="main">
@@ -793,7 +821,13 @@ export function App() {
           </div>
         )}
 
-        {activeChat ? (
+        {missingOpen || nobody ? (
+          <Missing
+            codes={missing}
+            onChecked={handleCheckAgents}
+            onClose={nobody ? null : () => setMissingOpen(false)}
+          />
+        ) : activeChat ? (
           <>
             <MessageList
               chatId={activeChat.id}

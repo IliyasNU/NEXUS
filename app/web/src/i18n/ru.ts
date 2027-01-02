@@ -241,6 +241,57 @@ export const ru = {
       "Автопродолжение не сработает, если второй агент не сообщает лимиты.",
   },
 
+  missing: {
+    title: "Чего не хватает",
+    allGood: "Всё на месте",
+    button: (count: number) => `Чего не хватает (${count})`,
+    checkAgain: "Проверить ещё раз",
+    checking: "Проверяю…",
+    items: {
+      git: {
+        title: "Git",
+        why: "Запоминает файлы перед работой агента. Без него изменения нельзя отменить.",
+        source: "Издатель: The Git Development Community. Источник: каталог winget, файл с github.com. Windows может спросить разрешение.",
+        action: "Установить",
+        busy: "Устанавливаю…",
+      },
+      claude: {
+        title: "Claude Code",
+        why: "Официальная программа, через которую работает Claude.",
+        source: "Издатель: Anthropic. Источник: каталог winget, файл с downloads.claude.ai.",
+        action: "Установить",
+        busy: "Устанавливаю…",
+      },
+      claude_login: {
+        title: "Вход в Claude Code",
+        why: "Нужен вход с подпиской Claude. Ключ API для этого не подходит: он платный.",
+        source: "Откроется окно самой программы Claude Code. NEXUS не видит пароль и не хранит вход.",
+        action: "Войти",
+        busy: "Жду окончания входа…",
+      },
+      codex: {
+        title: "Codex",
+        why: "Официальная программа, через которую работает ChatGPT.",
+        source: "Издатель: OpenAI. Источник: каталог winget, файл с github.com/openai.",
+        action: "Установить",
+        busy: "Устанавливаю…",
+      },
+      codex_login: {
+        title: "Вход в Codex",
+        why: "Нужен вход с подпиской ChatGPT. Ключ API для этого не подходит: он платный.",
+        source: "Откроется окно самой программы Codex. NEXUS не видит пароль и не хранит вход.",
+        action: "Войти",
+        busy: "Жду окончания входа…",
+      },
+    },
+  },
+
+  notify: {
+    asking: "Агент ждёт вашего ответа",
+    done: "Агент закончил",
+    limit: "Закончился лимит",
+  },
+
   handoff: {
     title: (to: string) => `Продолжить в ${to}`,
     hint: (from: string, to: string) =>

@@ -138,13 +138,32 @@ export function pickFolderNative(): Promise<string | null> {
   });
 }
 
-/** Allowed fixed repair codes sent to C# host — never raw commands. */
-const ALLOWED_REPAIRS = new Set<RepairCode>(["git", "claude", "codex", "webview2"]);
-
-export function requestRepair(code: RepairCode): void {
+/** Asks the window for one repair from its own fixed list, never for a command. Resolves to a problem, or null. */
+export function requestRepair(code: RepairCode): Promise<string | null> {
   const webview = getWebView();
-  if (!webview || !ALLOWED_REPAIRS.has(code)) return;
-  webview.postMessage({ type: "repair", code });
+  if (!webview) return Promise.resolve("Это умеет только окно программы.");
+  return new Promise((resolve) => {
+    const onMessage = (event: { data: unknown }) => {
+      const msg = event.data as Record<string, unknown> | null;
+      if (!msg || msg.type !== "repair_done" || msg.code !== code) return;
+      webview.removeEventListener("message", onMessage);
+      resolve(typeof msg.problem === "string" ? msg.problem : null);
+    };
+    webview.addEventListener("message", onMessage);
+    webview.postMessage({ type: "repair", code });
+  });
+}
+
+/** The user has clicked a notification. */
+export function onOpenChat(open: (chatId: string) => void): () => void {
+  const webview = getWebView();
+  if (!webview) return () => undefined;
+  const onMessage = (event: { data: unknown }) => {
+    const msg = event.data as Record<string, unknown> | null;
+    if (msg?.type === "open_chat" && typeof msg.chat_id === "string") open(msg.chat_id);
+  };
+  webview.addEventListener("message", onMessage);
+  return () => webview.removeEventListener("message", onMessage);
 }
 
 export function notifyHost(title: string, body: string, chatId?: string): void {

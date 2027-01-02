@@ -1639,3 +1639,28 @@ dialog.handoff h2 {
   flex-wrap: wrap;
   min-width: 0;
 }
+
+/* Stage 3: what is missing */
+.missing {
+  flex: 1;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  width: min(680px, 100% - 48px);
+  margin: 32px auto;
+  overflow-y: auto;
+}
+
+.missing-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.missing-card p {
+  margin: 4px 0 0;
+}

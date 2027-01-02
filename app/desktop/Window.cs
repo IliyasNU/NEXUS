@@ -15,12 +15,40 @@ using Microsoft.Web.WebView2.WinForms;
 static class Program {
     [DllImport("shell32.dll")] static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);
 
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int process);
+
     [STAThread]
     static void Main(string[] arguments) {
         SetCurrentProcessExplicitAppUserModelID("IliyasNU.NEXUS2");
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new Window(arguments));
+        var options = new Options(arguments);
+        using (var one = new OneWindow(options.Data)) {
+            if (!one.First) {
+                AllowSetForegroundWindow(-1);  // this process was started by the user, the first one may come to the front
+                one.CallFirst();
+                return;
+            }
+            using (var window = new Window(options, one)) Application.Run(window);
+        }
+    }
+}
+
+sealed class Options {
+    public readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NEXUS2");
+    public readonly string Service = "";
+    public readonly int DebugPort;
+
+    public Options(string[] arguments) {  // only tests use them
+        for (var i = 0; i + 1 < arguments.Length; i += 2) {
+            var value = arguments[i + 1];
+            if (arguments[i] == "--debug-port") DebugPort = int.Parse(value);
+            else if (arguments[i] == "--winget") Repairs.Winget = value;
+            else {
+                if (arguments[i] == "--data") Data = value;
+                Service += arguments[i] + " \"" + value + "\" ";
+            }
+        }
     }
 }
 
@@ -28,24 +56,21 @@ sealed class Window : Form {
     const string OwnPage = "about:blank";
     readonly WebView2 web = new WebView2();
     readonly Timer watch = new Timer { Interval = 5000 };
-    readonly string serviceOptions;
-    readonly string data;
-    readonly int debugPort;
+    readonly Options options;
+    readonly Tray tray;
+    readonly string placeFile;
     Service service;
     int silent;
     bool connecting;
+    bool quitting;
+    bool toldAboutTray;
 
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
 
-    public Window(string[] arguments) {
-        data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NEXUS2");
-        var options = new List<string>();
-        for (var i = 0; i + 1 < arguments.Length; i += 2) {  // for tests: --data, --programs, --debug-port
-            if (arguments[i] == "--debug-port") { debugPort = int.Parse(arguments[i + 1]); continue; }
-            if (arguments[i] == "--data") data = arguments[i + 1];
-            options.Add(arguments[i] + " \"" + arguments[i + 1] + "\"");
-        }
-        serviceOptions = string.Join(" ", options);
+    public Window(Options options, OneWindow one) {
+        this.options = options;
+        placeFile = Path.Combine(options.Data, "window.json");
         Text = "NEXUS";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.FromArgb(20, 24, 27);
@@ -56,6 +81,9 @@ sealed class Window : Form {
         web.Dock = DockStyle.Fill;
         web.DefaultBackgroundColor = BackColor;
         Controls.Add(web);
+        tray = new Tray(Icon, ShowAgain, Quit, chat => Send(new { type = "open_chat", chat_id = chat }));
+        one.WhenCalled(() => BeginInvoke((Action)ShowAgain));
+        RestorePlace();
         watch.Tick += async delegate { await LookAfterService(); };
         Shown += async delegate { await Open(); };
     }
@@ -66,20 +94,78 @@ sealed class Window : Form {
         DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
     }
 
-    async Task Open() {
+    /// Closing hides the window. The agents do not notice either, but this way NEXUS can still call the user.
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        KeepPlace();
+        if (!quitting && e.CloseReason == CloseReason.UserClosing && web.CoreWebView2 != null) {
+            e.Cancel = true;
+            Hide();
+            web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            if (!toldAboutTray) tray.Say("NEXUS работает дальше", "Значок у часов: открыть окно или выйти.", null);
+            toldAboutTray = true;
+        }
+        base.OnFormClosing(e);
+    }
+
+    void ShowAgain() {
+        if (web.CoreWebView2 != null) web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        SetForegroundWindow(Handle);
+    }
+
+    /// The service stays while agents work and leaves by itself when nothing is left to do.
+    void Quit() {
+        quitting = true;
+        Close();
+    }
+
+    protected override void Dispose(bool disposing) {
+        if (disposing) {
+            tray.Dispose();
+            watch.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    void KeepPlace() {
+        var place = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         try {
-            var options = new CoreWebView2EnvironmentOptions();
-            if (debugPort != 0) options.AdditionalBrowserArguments = "--remote-debugging-port=" + debugPort;
-            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(data, "WebView2"), options);
-            await web.EnsureCoreWebView2Async(environment);
-        } catch (Exception e) {
-            MessageBox.Show(this, "Не удалось открыть окно NEXUS. Нужен компонент Microsoft Edge WebView2.\n\n" + e.Message,
-                "NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            Close();
-            return;
+            File.WriteAllText(placeFile, new JavaScriptSerializer().Serialize(new {
+                x = place.X, y = place.Y, width = place.Width, height = place.Height, maximized = WindowState == FormWindowState.Maximized
+            }));
+        } catch (IOException) {
+        } catch (UnauthorizedAccessException) { }
+    }
+
+    void RestorePlace() {
+        try {
+            var kept = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(File.ReadAllText(placeFile));
+            var place = new Rectangle((int)kept["x"], (int)kept["y"], (int)kept["width"], (int)kept["height"]);
+            var visible = false;  // the second screen may be gone
+            foreach (var screen in Screen.AllScreens) visible |= screen.WorkingArea.Contains(place.X + place.Width / 2, place.Y + 20);
+            if (!visible) return;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = place;
+            if ((bool)kept["maximized"]) WindowState = FormWindowState.Maximized;
+        } catch (Exception) { }  // no file yet, or not one of ours: the usual place
+    }
+
+    async Task Open() {
+        var failure = await Prepare();
+        if (failure != null) {
+            var wanted = MessageBox.Show(this, "Окну NEXUS нужен компонент Microsoft Edge WebView2.\n\nУстановить его? Компонент от Microsoft, " +
+                "из каталога winget.\n\n" + failure, "NEXUS", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            var problem = wanted == DialogResult.Yes ? await Repairs.Run("webview2") ?? await Prepare() : failure;
+            if (problem != null) {
+                if (wanted == DialogResult.Yes) MessageBox.Show(this, problem, "NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Quit();
+                return;
+            }
         }
         var core = web.CoreWebView2;
-        core.Settings.AreDevToolsEnabled = debugPort != 0;
+        core.Settings.AreDevToolsEnabled = options.DebugPort != 0;
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
@@ -103,11 +189,23 @@ sealed class Window : Form {
         watch.Start();
     }
 
+    async Task<string> Prepare() {
+        try {
+            var settings = new CoreWebView2EnvironmentOptions();
+            if (options.DebugPort != 0) settings.AdditionalBrowserArguments = "--remote-debugging-port=" + options.DebugPort;
+            await web.EnsureCoreWebView2Async(
+                await CoreWebView2Environment.CreateAsync(null, Path.Combine(options.Data, "WebView2"), settings));
+            return null;
+        } catch (Exception e) {
+            return e.Message;
+        }
+    }
+
     async Task Connect() {
         if (connecting) return;
         connecting = true;
         try {
-            service = await Service.Connect(serviceOptions);
+            service = await Service.Connect(options.Service);
             silent = 0;
             web.CoreWebView2.Navigate(service.Home);
         } catch (ServiceError e) {
@@ -149,12 +247,34 @@ sealed class Window : Form {
             case "ready":
                 Send(new { type = "keys", key = service.Key, user_key = service.UserKey, version = service.Version });
                 break;
+            case "notify":  // only if the user does not look at NEXUS anyway
+                if (ActiveForm == null || !Visible)
+                    tray.Say(Word(message, "title"), Word(message, "body"), Word(message, "chat_id"));
+                break;
+            case "repair":
+                BeginInvoke((Action)(async () => await Repair(Word(message, "code"))));
+                break;
             case "pick_folder":  // not inside of this event: the dialog would hold up the page
                 BeginInvoke((Action)(() => Send(new {
                     type = "folder_picked", path = FolderDialog.Ask(Handle, "Папка проекта") ?? ""
                 })));
                 break;
         }
+    }
+
+    async Task Repair(string code) {
+        string problem;
+        try {
+            problem = await Repairs.Run(code);
+        } catch (Exception e) {
+            problem = e.Message;
+        }
+        Send(new { type = "repair_done", code = code, problem = problem });
+    }
+
+    static string Word(Dictionary<string, object> message, string name) {
+        object value;
+        return message.TryGetValue(name, out value) ? value as string ?? "" : "";
     }
 
     void Send(object message) {
