@@ -46,8 +46,8 @@ jobs:
         working-directory: C:\Мои проекты\тест 1\app\service
         run: |
           uv sync --locked
-          uv run ruff check nexus2
-          uv run ruff format --check nexus2
+          uv run ruff check ..
+          uv run ruff format --check ..
           uv run mypy
       - name: The window against its mock
         working-directory: C:\Мои проекты\тест 1\app\web

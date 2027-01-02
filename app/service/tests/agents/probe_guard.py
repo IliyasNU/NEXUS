@@ -14,16 +14,20 @@ from uuid import uuid4
 
 SECONDS = 300
 MAX_MESSAGES = 4
-BILLING_ENV = frozenset("""
+BILLING_ENV = frozenset(
+    """
 ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
 OPENAI_API_KEY CODEX_API_KEY AZURE_OPENAI_API_KEY
 GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GENAI_USE_VERTEXAI GOOGLE_GENAI_USE_ENTERPRISE GOOGLE_APPLICATION_CREDENTIALS
 AGY_ADC_AUTH
-""".split())
-ALLOWED = set("""
+""".split()
+)
+ALLOWED = set(
+    """
 SYSTEMROOT WINDIR SYSTEMDRIVE COMSPEC PATH PATHEXT USERPROFILE HOMEDRIVE HOMEPATH
 APPDATA LOCALAPPDATA PROGRAMFILES PROGRAMFILES(X86) PROGRAMW6432 TEMP TMP
-""".split())
+""".split()
+)
 
 
 def clean():
@@ -84,10 +88,17 @@ def gated():
 
 class Limits(c.Structure):
     _fields_ = [
-        ("process_time", c.c_longlong), ("job_time", c.c_longlong), ("flags", w.DWORD),
-        ("min_working", c.c_size_t), ("max_working", c.c_size_t), ("active", w.DWORD),
-        ("affinity", c.c_size_t), ("priority", w.DWORD), ("scheduling", w.DWORD),
-        ("io", c.c_ulonglong * 6), ("memory", c.c_size_t * 4),
+        ("process_time", c.c_longlong),
+        ("job_time", c.c_longlong),
+        ("flags", w.DWORD),
+        ("min_working", c.c_size_t),
+        ("max_working", c.c_size_t),
+        ("active", w.DWORD),
+        ("affinity", c.c_size_t),
+        ("priority", w.DWORD),
+        ("scheduling", w.DWORD),
+        ("io", c.c_ulonglong * 6),
+        ("memory", c.c_size_t * 4),
     ]
 
 
@@ -98,7 +109,7 @@ class Pids(c.Structure):
 def members(job, worker):
     entry = Pids()
     require(query(job, 3, c.byref(entry), c.sizeof(entry), None), "job_query")
-    return set(entry.pids[:entry.count]) - {worker.pid}
+    return set(entry.pids[: entry.count]) - {worker.pid}
 
 
 def stop(job, worker):
@@ -118,8 +129,13 @@ def stop(job, worker):
         prior = alive
         sleep(0.01)
         alive = members(job, worker)
-    return dict(at_stop=len(before), immediately_after=remaining, still_alive=len(alive),
-                exit_seconds_upper_bounds=sorted(lifetimes), observed_seconds=round(elapsed, 4))
+    return dict(
+        at_stop=len(before),
+        immediately_after=remaining,
+        still_alive=len(alive),
+        exit_seconds_upper_bounds=sorted(lifetimes),
+        observed_seconds=round(elapsed, 4),
+    )
 
 
 def supervise(command, cwd, *, seconds=SECONDS, offline=False):
@@ -137,8 +153,14 @@ def supervise(command, cwd, *, seconds=SECONDS, offline=False):
         if offline:
             for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
                 env[key] = os.environ[key]
-        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              cwd=cwd, env=env, creationflags=subprocess.DETACHED_PROCESS) as worker:
+        with subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            cwd=cwd,
+            env=env,
+            creationflags=subprocess.DETACHED_PROCESS,
+        ) as worker:
             try:
                 require(assign(job, int(worker._handle)), "job_assign")
                 updates = Queue()

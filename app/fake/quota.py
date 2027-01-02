@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 
 def spent(raw):
     for key, scale, left in (
-        ("utilization", 1, False), ("usedPercent", 100, False),
-        ("remaining", 1, True), ("remainingPercent", 100, True),
+        ("utilization", 1, False),
+        ("usedPercent", 100, False),
+        ("remaining", 1, True),
+        ("remainingPercent", 100, True),
     ):
         value = raw.get(key)
         if type(value) in (int, float) and 0 <= value <= scale:
@@ -28,8 +30,9 @@ def windows(agent, data):
 
     def add(group_id, group, name, raw):
         if isinstance(raw, dict) and isinstance(name, str) and name:
-            found[group_id, name] = dict(group_id=group_id, group=group, window=name,
-                                         used=spent(raw), resets_at=utc(raw.get("resetsAt")))
+            found[group_id, name] = dict(
+                group_id=group_id, group=group, window=name, used=spent(raw), resets_at=utc(raw.get("resetsAt"))
+            )
 
     if agent == "claude":
         items = data.get("unifiedWindows") or {}

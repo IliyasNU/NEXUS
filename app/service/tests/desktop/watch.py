@@ -51,7 +51,10 @@ class Watch:
         self.local = 0
         self.samples = 0
         self.ended = threading.Event()
-        self.threads = [threading.Thread(target=self._families, daemon=True), threading.Thread(target=self._talks, daemon=True)]
+        self.threads = [
+            threading.Thread(target=self._families, daemon=True),
+            threading.Thread(target=self._talks, daemon=True),
+        ]
 
     def __enter__(self) -> Watch:
         for thread in self.threads:
@@ -66,7 +69,7 @@ class Watch:
     def memory(self) -> dict[str, float]:
         """Private working set in MB, as the task manager shows it."""
         ids = set(self.family)
-        script = ("Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | select IDProcess, WorkingSetPrivate | ConvertTo-Json -Compress")
+        script = "Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | select IDProcess, WorkingSetPrivate | ConvertTo-Json -Compress"
         rows = json.loads(subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, check=True,
                                          creationflags=subprocess.CREATE_NO_WINDOW).stdout)  # fmt: skip
         found: dict[str, float] = {}

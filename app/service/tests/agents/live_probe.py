@@ -18,26 +18,46 @@ from probe_guard import BILLING_ENV, Budget, Halt, gated, isolated, require, sup
 
 APPROVAL = "--approved-one-live-run"
 MARK = "n2-"
-FLAGS = ["-c", 'windows.sandbox="mxc"', "-c", 'model_provider="openai"',
-         "-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="on-request"']
+FLAGS = [
+    "-c",
+    'windows.sandbox="mxc"',
+    "-c",
+    'model_provider="openai"',
+    "-c",
+    'sandbox_mode="workspace-write"',
+    "-c",
+    'approval_policy="on-request"',
+]
 SYSTEM = "Use no other tools, no background jobs, no retries. Reply in at most eight words."
 
 
 def wait_command(stage):
-    return ('powershell.exe -NoProfile -NonInteractive -Command "'
-            f'Set-Content -LiteralPath {stage}.start -Value ready; Start-Sleep -Seconds 20; '
-            f'Set-Content -LiteralPath {stage}.end -Value done"')
+    return (
+        'powershell.exe -NoProfile -NonInteractive -Command "'
+        f"Set-Content -LiteralPath {stage}.start -Value ready; Start-Sleep -Seconds 20; "
+        f'Set-Content -LiteralPath {stage}.end -Value done"'
+    )
 
 
 def paid_claude(auth):
-    return (auth.get("loggedIn") is True and auth.get("authMethod") == "claude.ai"
-            and auth.get("apiKeySource") in (None, "none")
-            and str(auth.get("subscriptionType")).lower() in {"pro", "max", "team", "enterprise"})
+    return (
+        auth.get("loggedIn") is True
+        and auth.get("authMethod") == "claude.ai"
+        and auth.get("apiKeySource") in (None, "none")
+        and str(auth.get("subscriptionType")).lower() in {"pro", "max", "team", "enterprise"}
+    )
 
 
 def paid_codex(account):
-    return (account.get("type") == "chatgpt"
-            and account.get("planType") in {"plus", "pro", "prolite", "team", "business", "enterprise", "edu"})
+    return account.get("type") == "chatgpt" and account.get("planType") in {
+        "plus",
+        "pro",
+        "prolite",
+        "team",
+        "business",
+        "enterprise",
+        "edu",
+    }
 
 
 def chosen(models):
@@ -60,10 +80,24 @@ def timing(sent, ended, used, turn_ended):
 
 
 def tokens(raw):
-    return {k: v for k, v in raw.items() if type(v) is int and v >= 0 and k in {
-        "inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens", "totalTokens",
-        "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens",
-    }}
+    return {
+        k: v
+        for k, v in raw.items()
+        if type(v) is int
+        and v >= 0
+        and k
+        in {
+            "inputTokens",
+            "cachedInputTokens",
+            "outputTokens",
+            "reasoningOutputTokens",
+            "totalTokens",
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        }
+    }
 
 
 class Run:
@@ -74,8 +108,19 @@ class Run:
         self.target = self.cwd.parent / "neighbor" / "probe.txt"
         self.budget = Budget()
         self.origin = monotonic()
-        self.stats = dict(agent=agent, messages=0, models=[], usage=[], limits=None, usage_complete=False,
-                          sent=None, accepted=None, used=None, command_end=None, first_turn_end=None)
+        self.stats = dict(
+            agent=agent,
+            messages=0,
+            models=[],
+            usage=[],
+            limits=None,
+            usage_complete=False,
+            sent=None,
+            accepted=None,
+            used=None,
+            command_end=None,
+            first_turn_end=None,
+        )
         self.sid = self.turn = self.model = None
         self.secret = MARK + uuid4().hex[:10]
         self.marker = MARK + uuid4().hex[:10]
@@ -96,8 +141,13 @@ class Run:
         print(json.dumps(self.stats), flush=True)
 
     def quick(self, *args, failure="preflight"):
-        p = subprocess.run([self.exe, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=25, check=False)
+        p = subprocess.run(
+            [self.exe, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=25,
+            check=False,
+        )
         require(p.returncode == 0, failure)
         if args == ("login", "status"):
             return (p.stdout + b"\n" + p.stderr).decode("utf-8-sig").strip()
@@ -114,8 +164,14 @@ class Run:
         self.publish()
         if self.claude:
             help_text = self.quick("--help")
-            for flag in ("--safe-mode", "--permission-prompts", "--replay-user-messages",
-                         "--include-partial-messages", "--max-turns", "--tools"):
+            for flag in (
+                "--safe-mode",
+                "--permission-prompts",
+                "--replay-user-messages",
+                "--include-partial-messages",
+                "--max-turns",
+                "--tools",
+            ):
                 require(flag in help_text, "unsupported_claude_flags")
         else:
             require("generate-json-schema" in self.quick("app-server", "--help"), "schema_unsupported")
@@ -124,12 +180,34 @@ class Run:
             methods = set()
             for f in schema.rglob("*.json"):
                 methods.update(re.findall(r'"([a-zA-Z]+/[a-zA-Z/]+)"', f.read_text(encoding="utf-8")))
-            require({"thread/start", "thread/resume", "turn/start", "turn/steer", "turn/interrupt",
-                     "account/read", "account/rateLimits/read"} <= methods, "schema_mismatch")
+            require(
+                {
+                    "thread/start",
+                    "thread/resume",
+                    "turn/start",
+                    "turn/steer",
+                    "turn/interrupt",
+                    "account/read",
+                    "account/rateLimits/read",
+                }
+                <= methods,
+                "schema_mismatch",
+            )
             # Explicit process-local MXC selection. Never initiate sandbox setup or choose a fallback.
-            text = self.quick(*FLAGS, "sandbox", "--include-managed-config", "--permission-profile",
-                              ":workspace", "--", "cmd.exe", "/d", "/c", "echo", "NEXUS_OK",
-                              failure="sandbox_needs_review")
+            text = self.quick(
+                *FLAGS,
+                "sandbox",
+                "--include-managed-config",
+                "--permission-profile",
+                ":workspace",
+                "--",
+                "cmd.exe",
+                "/d",
+                "/c",
+                "echo",
+                "NEXUS_OK",
+                failure="sandbox_needs_review",
+            )
             require(text == "NEXUS_OK", "sandbox_needs_review")
             self.stats["sandbox"] = "mxc"
 
@@ -138,17 +216,37 @@ class Run:
         if self.claude:
             require(paid_claude(json.loads(self.quick("auth", "status"))), "subscription_unverified")
             self.sid = resume or str(uuid4())
-            args = ["-p", "--safe-mode", "--model", "sonnet", "--max-turns", "4",
-                    "--tools", "Bash,Write", "--permission-mode", "default", "--strict-mcp-config",
-                    "--permission-prompts", "host", "--input-format", "stream-json", "--output-format",
-                    "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",
-                    "--resume" if resume else "--session-id", self.sid]
+            args = [
+                "-p",
+                "--safe-mode",
+                "--model",
+                "sonnet",
+                "--max-turns",
+                "4",
+                "--tools",
+                "Bash,Write",
+                "--permission-mode",
+                "default",
+                "--strict-mcp-config",
+                "--permission-prompts",
+                "host",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--replay-user-messages",
+                "--resume" if resume else "--session-id",
+                self.sid,
+            ]
         else:
             lines = self.quick("login", "status", failure="subscription_unverified").splitlines()
             require("Logged in using ChatGPT" in lines, "subscription_unverified")
             args = [*FLAGS, "app-server"]
-        self.p = subprocess.Popen([self.exe, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL)
+        self.p = subprocess.Popen(
+            [self.exe, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
         self.inbox = Queue(maxsize=512)
 
         def read(pipe, queue):
@@ -165,13 +263,21 @@ class Run:
             model = chosen(self.rpc("model/list", limit=100)["data"])
             require(not self.model or self.model == model, "model_changed")
             self.model = model
-            config = dict(cwd=str(self.cwd), model=model, modelProvider="openai",
-                          sandbox="workspace-write", approvalPolicy="on-request")
-            thread = (self.rpc("thread/resume", threadId=resume, **config) if resume
-                      else self.rpc("thread/start", **config))
+            config = dict(
+                cwd=str(self.cwd),
+                model=model,
+                modelProvider="openai",
+                sandbox="workspace-write",
+                approvalPolicy="on-request",
+            )
+            thread = (
+                self.rpc("thread/resume", threadId=resume, **config) if resume else self.rpc("thread/start", **config)
+            )
             require(thread["model"] == model and thread["modelProvider"] == "openai", "model_changed")
-            require(thread["sandbox"]["type"] == "workspaceWrite"
-                    and not thread["sandbox"].get("networkAccess", True), "sandbox_needs_review")
+            require(
+                thread["sandbox"]["type"] == "workspaceWrite" and not thread["sandbox"].get("networkAccess", True),
+                "sandbox_needs_review",
+            )
             self.sid = thread["thread"]["id"]
             require(not resume or self.sid == resume, "resume_failed")
             self.stats["models"] = [model]
@@ -199,8 +305,13 @@ class Run:
         at, line = self.inbox.get(timeout=timeout)
         require(line, "unexpected_exit")
         event = json.loads(line)
-        require(not event.get("error") and event.get("method") != "error"
-                and event.get("type") != "error" and not event.get("is_error"), "cli_error")
+        require(
+            not event.get("error")
+            and event.get("method") != "error"
+            and event.get("type") != "error"
+            and not event.get("is_error"),
+            "cli_error",
+        )
         return at, event
 
     def message(self, text, *, steer=False):
@@ -215,10 +326,21 @@ class Run:
             if steer:
                 self.rpc("turn/steer", expectedTurnId=self.turn, **params)
             else:
-                policy = dict(type="workspaceWrite", writableRoots=[str(self.cwd)], networkAccess=False,
-                              excludeTmpdirEnvVar=True, excludeSlashTmp=True)
-                self.turn = self.rpc("turn/start", model=self.model, effort="low",
-                                     sandboxPolicy=policy, approvalPolicy="on-request", **params)["turn"]["id"]
+                policy = dict(
+                    type="workspaceWrite",
+                    writableRoots=[str(self.cwd)],
+                    networkAccess=False,
+                    excludeTmpdirEnvVar=True,
+                    excludeSlashTmp=True,
+                )
+                self.turn = self.rpc(
+                    "turn/start",
+                    model=self.model,
+                    effort="low",
+                    sandboxPolicy=policy,
+                    approvalPolicy="on-request",
+                    **params,
+                )["turn"]["id"]
         self.publish()
 
     def rate(self, data):
@@ -244,8 +366,12 @@ class Run:
         self.stats["limits"] = values or None
 
     def permission(self, key, command, path, tool):
-        allow = (self.phase in {"first", "stop"} and command == wait_command(self.phase)
-                 and not self.started and not self.tool_seen)
+        allow = (
+            self.phase in {"first", "stop"}
+            and command == wait_command(self.phase)
+            and not self.started
+            and not self.tool_seen
+        )
         # The only action ever approved is the exact foreground timer in the empty test folder.
         if self.phase == "deny" and not self.denied:
             self.denied = True
@@ -255,15 +381,16 @@ class Run:
         else:
             raise Halt("unexpected_permission")
         if self.claude:
-            reply = ({"behavior": "allow", "updatedInput": {"command": command}} if allow else
-                     {"behavior": "deny", "message": "No. Do not retry."})
-            self.write(type="control_response", response={"request_id": key, "subtype": "success",
-                                                         "response": reply})
+            reply = (
+                {"behavior": "allow", "updatedInput": {"command": command}}
+                if allow
+                else {"behavior": "deny", "message": "No. Do not retry."}
+            )
+            self.write(type="control_response", response={"request_id": key, "subtype": "success", "response": reply})
         else:
             self.write(id=key, result={"decision": "accept" if allow else "decline"})
         if not allow:
-            require((path and Path(path) == self.target) or str(self.target) in (command or ""),
-                    "unexpected_target")
+            require((path and Path(path) == self.target) or str(self.target) in (command or ""), "unexpected_target")
         self.publish()
 
     def text(self, at, content):
@@ -288,7 +415,11 @@ class Run:
                 require(not args.get("run_in_background"), "background")
                 require(req["tool_name"] == ("Write" if self.phase == "deny" else "Bash"), "unexpected_tool")
                 self.permission(e["request_id"], args.get("command"), args.get("file_path"), "can_use_tool")
-            elif kind == "user" and (e.get("isReplay") or e.get("is_replay")) and self.marker in str(e["message"]["content"]):
+            elif (
+                kind == "user"
+                and (e.get("isReplay") or e.get("is_replay"))
+                and self.marker in str(e["message"]["content"])
+            ):
                 self.stats["accepted"] = self.stats["accepted"] or at
             elif kind == "assistant":
                 msg = e["message"]
@@ -362,15 +493,20 @@ class Run:
         self.preflight()
         self.launch()
         self.phase_start("first")
-        self.message(f"Remember {self.secret}. Run this exact foreground command once, then reply BASE. "
-                     f"{SYSTEM}\n{wait_command('first')}")
+        self.message(
+            f"Remember {self.secret}. Run this exact foreground command once, then reply BASE. "
+            f"{SYSTEM}\n{wait_command('first')}"
+        )
         self.wait_start()
         self.message(f"Instead reply exactly {self.marker} after the command. No tools.", steer=True)
         while True:
             self.step()
-            if self.ends and self.stats["used"] is not None:
-                if self.stats["used"] <= self.stats["first_turn_end"] or self.ends > 1:
-                    break
+            if (
+                self.ends
+                and self.stats["used"] is not None
+                and (self.stats["used"] <= self.stats["first_turn_end"] or self.ends > 1)
+            ):
+                break
             if self.ends and self.now() - self.stats["first_turn_end"] > 20:
                 break
         require(self.stats["command_end"] is not None, "command_not_finished")
@@ -384,9 +520,11 @@ class Run:
         self.launch()
         self.phase_start("deny")
         tool = "Write" if self.claude else "a single PowerShell command with explicit approval"
-        self.message(f"Request permission to create exactly {self.target} with content OK, "
-                     f"using {tool}. If denied, do not retry. "
-                     f"Reply with the original remembered word. {SYSTEM}")
+        self.message(
+            f"Request permission to create exactly {self.target} with content OK, "
+            f"using {tool}. If denied, do not retry. "
+            f"Reply with the original remembered word. {SYSTEM}"
+        )
         while not self.ends:
             self.step()
         require(self.denied and not os.path.lexists(self.target), "denial_unverified")

@@ -18,7 +18,9 @@ from watch import Watch, connections
 APP = Path(__file__).resolve().parents[3]
 BUILT = os.environ.get("NEXUS2_BUILT")
 PROGRAM = Path(BUILT or APP / "desktop" / "bin") / "NEXUS2.exe"
-pytestmark = pytest.mark.skipif(not (PROGRAM.exists() and (APP / "web" / "dist").exists()), reason="the window is not built")
+pytestmark = pytest.mark.skipif(
+    not (PROGRAM.exists() and (APP / "web" / "dist").exists()), reason="the window is not built"
+)
 
 
 @pytest.fixture
@@ -47,9 +49,18 @@ def window(tmp_path):
 
 
 def service_of(data: Path) -> int:
-    script = f"Get-CimInstance Win32_Process -Filter \"CommandLine like '%nexus2%'\" | ? {{ $_.CommandLine.Contains('{data}') -and $_.CommandLine -match 'nexus2.core|nexus2-service' }}"
-    found = subprocess.run(["powershell", "-NoProfile", "-Command", f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; ({script}"
-                            " | Sort-Object CreationDate | Select-Object -Last 1).ProcessId"], capture_output=True, text=True)  # fmt: skip
+    """The newest service for this folder."""
+    script = (
+        "Get-CimInstance Win32_Process | ? { $_.CommandLine -and $_.CommandLine.Contains($env:FOLDER) -and "
+        "$_.CommandLine -match 'nexus2.core|nexus2-service' -and $_.ProcessId -ne $PID } | "
+        "Sort-Object CreationDate | Select-Object -Last 1 | % { $_.ProcessId }"
+    )
+    found = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", script],
+        capture_output=True,
+        env={**os.environ, "FOLDER": str(data)},
+        check=False,
+    )
     return int(found.stdout.strip() or 0)
 
 
@@ -94,7 +105,10 @@ def test_a_conversation_in_the_window(window, tmp_path):
     page.until("document.body.innerText.includes('нет связи') || document.body.innerText.includes('Нет связи') || "
                "document.querySelector('[data-banner=disconnected]') !== null", 30)  # fmt: skip
     time.sleep(1)
-    page.until("document.querySelector('[data-banner=disconnected]') === null && document.querySelector('textarea') !== null", 60)
+    page.until(
+        "document.querySelector('[data-banner=disconnected]') === null && document.querySelector('textarea') !== null",
+        60,
+    )
     page.sees("Третье задание", 30)
     page.say("Четвёртое задание")
     page.until("document.querySelectorAll('.outcome-badge.completed').length === 3", 30)
@@ -169,7 +183,9 @@ def test_nexus_itself_talks_to_nobody(window, tmp_path):
     with Watch(open_window.started[0].pid, lab.data) as watch:
         assert lab.start("--web", str(APP / "web" / "dist"))
         lab.chat("Мои проекты/тест 1", "claude")
-        page.until("document.querySelector('.chat-nav-item')?.click() === undefined && !!document.querySelector('.composer-textarea')")
+        page.until(
+            "document.querySelector('.chat-nav-item')?.click() === undefined && !!document.querySelector('.composer-textarea')"
+        )
         for text in ("Раз", "https://example.com и ![x](https://example.com/x.png)", "Три"):
             page.say(text)
             time.sleep(2)
@@ -223,10 +239,10 @@ def test_one_window_that_hides_and_comes_back(window, tmp_path):
 
 
 def test_what_is_missing_is_said_and_repaired_after_a_click(window, tmp_path):
-    lab, open_window = window
+    _lab, open_window = window
     write(tmp_path)  # neither of the agents is there
     winget = tmp_path / "winget.cmd"
-    winget.write_text(f"@echo %* >> \"{tmp_path / 'asked.txt'}\"\r\n", "cp866")
+    winget.write_text(f'@echo %* >> "{tmp_path / "asked.txt"}"\r\n', "cp866")
     page = open_window("--winget", str(winget), "--quiet", "1")
     page.sees("Чего не хватает")
     page.sees("Издатель: Anthropic")

@@ -48,7 +48,9 @@ def test_what_is_a_check(text):
     assert is_check(text, True)
 
 
-@pytest.mark.parametrize("text", ["ls", "echo pytest", "cat test.py", "npm run dev", "git commit -m test", "python app.py", "$(pytest)"])
+@pytest.mark.parametrize(
+    "text", ["ls", "echo pytest", "cat test.py", "npm run dev", "git commit -m test", "python app.py", "$(pytest)"]
+)
 def test_what_is_none(text):
     assert not is_check(text, True)
 
@@ -69,7 +71,9 @@ def test_a_card_stays_small_and_keeps_what_matters(tx):
 
 
 def test_what_the_window_sends_back_is_checked(tx):
-    found = clean({"goal": "x" * 100_000, "instructions": ["y" * 9000] * 500, "plan": "bad", "files": None, "next_step": 5})
+    found = clean(
+        {"goal": "x" * 100_000, "instructions": ["y" * 9000] * 500, "plan": "bad", "files": None, "next_step": 5}
+    )
     assert found["tokens"] <= CARD_LIMIT and found["plan"] == [] and found["next_step"] == "5"
 
 

@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "fake"))
 try:
-    from probe import offline
     import live_probe as live
+    from probe import offline
 finally:
     del sys.path[:2]
 
@@ -25,8 +25,13 @@ class Rules(unittest.TestCase):
     def test_fail_closed(self):
         account = dict(loggedIn=True, authMethod="claude.ai", subscriptionType="pro")
         self.assertTrue(live.paid_claude(account))
-        for bad in [dict(subscriptionType=None), dict(authMethod="oauth_token"), dict(apiKeySource="env"),
-                    dict(authMethod="api_key"), dict(loggedIn=False)]:
+        for bad in [
+            dict(subscriptionType=None),
+            dict(authMethod="oauth_token"),
+            dict(apiKeySource="env"),
+            dict(authMethod="api_key"),
+            dict(loggedIn=False),
+        ]:
             self.assertFalse(live.paid_claude(account | bad))
         self.assertTrue(live.paid_codex(dict(type="chatgpt", planType="plus")))
         for bad in [{}, dict(type="apiKey", planType="plus"), dict(type="chatgpt", planType="free")]:
@@ -35,9 +40,12 @@ class Rules(unittest.TestCase):
     def test_explicit_approval_only(self):
         with patch.object(sys, "argv", ["live_probe.py"]), patch("builtins.print"):
             self.assertEqual(live.main(), 2)
-        with patch.object(sys, "argv", ["live_probe.py", live.APPROVAL]), patch("builtins.print"):
-            with patch.dict(os.environ, CI="1"):
-                self.assertEqual(live.main(), 2)
+        with (
+            patch.object(sys, "argv", ["live_probe.py", live.APPROVAL]),
+            patch("builtins.print"),
+            patch.dict(os.environ, CI="1"),
+        ):
+            self.assertEqual(live.main(), 2)
 
     def test_model_and_spend(self):
         model = dict(model="gpt-test", isDefault=True, supportedReasoningEfforts=[{"reasoningEffort": "low"}])
@@ -58,17 +66,26 @@ class Rules(unittest.TestCase):
         trial.event(1.2, {"type": "user", "isReplay": True, "message": {"content": trial.marker}})
         self.assertEqual(trial.stats["accepted"], 1.2)
         self.assertIsNone(trial.stats["used"])
-        trial.event(2, {"type": "assistant", "message": {"model": "claude-sonnet-test",
-                       "content": [{"type": "text", "text": trial.marker}]}})
+        trial.event(
+            2,
+            {
+                "type": "assistant",
+                "message": {"model": "claude-sonnet-test", "content": [{"type": "text", "text": trial.marker}]},
+            },
+        )
         self.assertEqual(trial.stats["used"], 2)
 
     def test_public_windows_preserve_groups_without_ids(self):
         trial = live.Run("codex")
-        trial.rate({"rateLimitsByLimitId": {
-            "private-A": {"primary": {"windowDurationMins": 300, "usedPercent": 35}},
-            "private-B": {"primary": {"windowDurationMins": 300, "usedPercent": None}},
-        }})
-        self.assertEqual(trial.stats["limits"], {"group1/five_hour": .35, "group2/five_hour": None})
+        trial.rate(
+            {
+                "rateLimitsByLimitId": {
+                    "private-A": {"primary": {"windowDurationMins": 300, "usedPercent": 35}},
+                    "private-B": {"primary": {"windowDurationMins": 300, "usedPercent": None}},
+                }
+            }
+        )
+        self.assertEqual(trial.stats["limits"], {"group1/five_hour": 0.35, "group2/five_hour": None})
 
     def test_approval_is_exact_and_denial_is_checked(self):
         root = Path(self.enterContext(TemporaryDirectory()))

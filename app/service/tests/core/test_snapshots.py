@@ -66,7 +66,9 @@ def test_everything_comes_back_without_git_in_the_project(place, tmp_path):
 
 def test_the_repository_of_the_user_is_not_touched(place, tmp_path):
     def git(*arguments: str) -> str:
-        return subprocess.run(["git", *arguments], cwd=place, check=True, capture_output=True, text=True, encoding="utf-8").stdout
+        return subprocess.run(
+            ["git", *arguments], cwd=place, check=True, capture_output=True, text=True, encoding="utf-8"
+        ).stdout
 
     git("init", "-q")
     git("config", "user.email", "a@example.com")
@@ -107,7 +109,12 @@ def test_later_work_of_the_user_is_kept(place, tmp_path):
     conflicts, restore = undo(snapshots, place, before, after, {"a.txt", "c.txt", "new.txt"})
     assert sorted(conflicts) == ["a.txt", "c.txt", "new.txt"]
     assert restore() == (["b.txt"], ["a.txt", "c.txt", "new.txt"])
-    assert {k: v.decode() for k, v in content(place).items()} == {"a.txt": "user", "b.txt": "old", "c.txt": "user", "new.txt": "user"}
+    assert {k: v.decode() for k, v in content(place).items()} == {
+        "a.txt": "user",
+        "b.txt": "old",
+        "c.txt": "user",
+        "new.txt": "user",
+    }
 
 
 def test_no_way_out_through_a_link(place, tmp_path):
@@ -118,7 +125,9 @@ def test_no_way_out_through_a_link(place, tmp_path):
     before = snapshots.take("p", place, "t/before")
     (place / "src" / "важно.txt").unlink()
     (place / "src").rmdir()
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(place / "src"), str(place.parent / "чужое")], check=True, capture_output=True)
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(place / "src"), str(place.parent / "чужое")], check=True, capture_output=True
+    )
     after = snapshots.take("p", place, "t/after")
     conflicts, _ = undo(snapshots, place, before, after)
     assert conflicts == ["src/важно.txt"]
@@ -140,7 +149,9 @@ def test_what_is_left_out(place, tmp_path):
 def test_only_this_user_can_open_the_store(place, tmp_path):
     snapshots = Snapshots(tmp_path / "undo")
     snapshots.take("p", place, "t/before")
-    rights = subprocess.run(["icacls", str(tmp_path / "undo" / "p.git")], capture_output=True, check=True).stdout.decode("cp866")
+    rights = subprocess.run(
+        ["icacls", str(tmp_path / "undo" / "p.git")], capture_output=True, check=True
+    ).stdout.decode("cp866")
     assert rights.count("(F)") == 2 and "BUILTIN" not in rights
 
 
@@ -150,7 +161,9 @@ def test_a_locked_file_does_not_stop_the_snapshot_and_old_ones_go(place, tmp_pat
 
     (place / "a.txt").write_text("1")
     (place / "locked.txt").write_text("1")
-    handle = win32file.CreateFile(str(place / "locked.txt"), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
+    handle = win32file.CreateFile(
+        str(place / "locked.txt"), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None
+    )
     snapshots = Snapshots(tmp_path / "undo")
     tree = snapshots.take("p", place, "old/before")
     win32file.CloseHandle(handle)

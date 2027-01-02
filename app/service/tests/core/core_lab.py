@@ -48,7 +48,9 @@ def end_all(folder: Path) -> None:
         "Get-CimInstance Win32_Process | ? { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:FOLDER) }"
         " | % { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
-    subprocess.run(["powershell", "-NoProfile", "-Command", script], env={**os.environ, "FOLDER": str(folder)}, check=False)
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command", script], env={**os.environ, "FOLDER": str(folder)}, check=False
+    )
 
 
 class Lab:

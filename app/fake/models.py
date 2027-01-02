@@ -96,7 +96,8 @@ class FakeModels:
 
 def anthropic_events(step: dict[str, Any], body: dict[str, Any]) -> list[dict[str, Any]]:
     message = {
-        "id": f"msg_{next(numbers)}", "type": "message", "role": "assistant", "model": body.get("model", "fake"), "content": [],
+        "id": f"msg_{next(numbers)}", "type": "message", "role": "assistant", "model": body.get("model", "fake"),
+        "content": [],
         "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 100, "output_tokens": 1},
     }  # fmt: skip
     if "tool" in step:
@@ -132,7 +133,13 @@ def openai_events(step: dict[str, Any], body: dict[str, Any]) -> list[dict[str, 
         }  # fmt: skip
     else:
         text = {"type": "output_text", "text": step["text"], "annotations": []}
-        item = {"type": "message", "id": f"msg_{next(numbers)}", "role": "assistant", "status": "completed", "content": [text]}
+        item = {
+            "type": "message",
+            "id": f"msg_{next(numbers)}",
+            "role": "assistant",
+            "status": "completed",
+            "content": [text],
+        }
     usage = {
         "input_tokens": 100, "input_tokens_details": {"cached_tokens": 40}, "output_tokens": 20,
         "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 120,

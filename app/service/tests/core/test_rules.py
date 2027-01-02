@@ -20,7 +20,9 @@ def project(tmp_path_factory) -> Path:
     (project / "node_modules" / ".bin").mkdir(parents=True)
     (project / "node_modules" / ".bin" / "vitest").write_text("")
     (base / "чужое").mkdir()
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(project / "link"), str(base / "чужое")], check=True, capture_output=True)
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(project / "link"), str(base / "чужое")], check=True, capture_output=True
+    )
     return project
 
 
@@ -132,7 +134,9 @@ def test_build_commands_are_new_after_the_agent_has_changed_what_they_do(project
     ],
 )  # fmt: skip
 def test_files_are_edited_only_inside_by_their_final_path(project, path, risk):
-    forms = {path} if path[:1] in ("\\", "") or ":" in path else {path, str(project / path), f"\\\\?\\{project}\\{path}"}
+    forms = (
+        {path} if path[:1] in ("\\", "") or ":" in path else {path, str(project / path), f"\\\\?\\{project}\\{path}"}
+    )
     if path.startswith("..") or ".." in path:
         forms.discard(f"\\\\?\\{project}\\{path}")
     for given in forms:

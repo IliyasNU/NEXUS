@@ -14,7 +14,12 @@ CLAUDE_LIMIT = {"status": "allowed", "unifiedWindows": {"five_hour": {"utilizati
 
 
 def codex_limit(used: int) -> dict:
-    return {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": used, "windowDurationMins": 300, "resetsAt": 4102444800}}}
+    return {
+        "rateLimits": {
+            "limitId": "codex",
+            "primary": {"usedPercent": used, "windowDurationMins": 300, "resetsAt": 4102444800},
+        }
+    }
 
 
 @pytest.fixture
@@ -32,7 +37,9 @@ class Stage:
         self.folder = root / "проект 1"
 
     def begin(self, claude: dict | None = None, codex: dict | None = None) -> str:
-        programs = {name: scripted(self.root, name, **given) for name, given in (("claude", claude), ("codex", codex)) if given}
+        programs = {
+            name: scripted(self.root, name, **given) for name, given in (("claude", claude), ("codex", codex)) if given
+        }
         self.lab.agents = ["--programs", str(write(self.root, **programs))]
         assert self.lab.start()
         self.chat = self.lab.chat(agent="claude")
@@ -145,7 +152,9 @@ def test_another_agent_goes_on(stage):
 @pytest.mark.parametrize(("used", "stopped"), [(49, False), (50, True)])
 def test_it_goes_on_by_itself_until_the_fuse(stage, used, stopped):
     """30 points from 20: at 50 the turn is ended, and the user decides."""
-    chat = stage.begin({"steps": ["limit"]}, {"steps": ["spend"], "limits": codex_limit(20), "later_limits": codex_limit(used)})
+    chat = stage.begin(
+        {"steps": ["limit"]}, {"steps": ["spend"], "limits": codex_limit(20), "later_limits": codex_limit(used)}
+    )
     stage.lab.call("PUT", f"/api/chats/{chat}/auto-continue", on=True, share=0.3)
     stage.lab.say(chat, "Большая работа")
     until(lambda: len(stage.events("turn.started")) == 2, "Codex works", 30)
@@ -155,7 +164,10 @@ def test_it_goes_on_by_itself_until_the_fuse(stage, used, stopped):
         assert stage.events("turn.finished")[1]["outcome"] == "stopped"
         assert [n["code"] for n in stage.events("notice")] == ["fuse"]
     else:
-        until(lambda: stage.lab.call("GET", "/api/state")["agents"][1]["limits"][0]["used"] == 0.49, "the limits are known")
+        until(
+            lambda: stage.lab.call("GET", "/api/state")["agents"][1]["limits"][0]["used"] == 0.49,
+            "the limits are known",
+        )
         time.sleep(1)
         assert stage.lab.state(chat)["state"] == "working" and not stage.events("notice")
 
@@ -214,9 +226,17 @@ def test_a_folder_full_of_traps_does_nothing_before_it_is_trusted(stage):
     chat = stage.begin({"steps": ["edit"], "files": {"a.txt": "1"}})
     trap, sprung = stage.root / "чужой проект", stage.root / "sprung.txt"
     trap.mkdir()
-    order = f"cmd /c echo x>>\"{sprung}\""
+    order = f'cmd /c echo x>>"{sprung}"'
     subprocess.run(["git", "init", "-q"], cwd=trap, check=True)
-    for name in ("core.fsmonitor", "core.editor", "diff.external", "filter.x.clean", "filter.x.process", "core.sshCommand", "core.pager"):
+    for name in (
+        "core.fsmonitor",
+        "core.editor",
+        "diff.external",
+        "filter.x.clean",
+        "filter.x.process",
+        "core.sshCommand",
+        "core.pager",
+    ):
         subprocess.run(["git", "config", name, order], cwd=trap, check=True)
     (trap / ".gitattributes").write_text("* filter=x diff=x\n")
     for hook in ("post-checkout", "pre-commit", "post-index-change", "reference-transaction"):

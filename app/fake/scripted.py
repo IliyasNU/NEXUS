@@ -31,7 +31,9 @@ while not signal.exists() and time.monotonic() < deadline:
 """
     p = subprocess.Popen(
         [getattr(sys, "_base_executable", sys.executable), "-I", "-S", "-c", code, str(state)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     emit(type="fixture.child", pid=p.pid)
 
@@ -69,12 +71,22 @@ class Script:
         if self.claude:
             self.show_unseen()
             subtype = "error_during_execution" if status == "interrupted" else "success"
-            emit(type="result", subtype=subtype, session_id=self.session, result=text,
-                 is_error=status != "completed", stop_reason=status)
+            emit(
+                type="result",
+                subtype=subtype,
+                session_id=self.session,
+                result=text,
+                is_error=status != "completed",
+                stop_reason=status,
+            )
         else:
             if text:
-                notify("item/completed", threadId=self.session, turnId=self.active,
-                       item={"type": "agentMessage", "text": text, "id": str(uuid4())})
+                notify(
+                    "item/completed",
+                    threadId=self.session,
+                    turnId=self.active,
+                    item={"type": "agentMessage", "text": text, "id": str(uuid4())},
+                )
             turn = {"id": self.active, "status": status}
             if status == "failed":
                 turn["error"] = {"codexErrorInfo": "usageLimitExceeded", "message": "Fixture limit"}
@@ -94,13 +106,29 @@ class Script:
         self.waiting = str(uuid4())
         command = self.command
         if self.claude:
-            emit(type="control_request", request_id=self.waiting,
-                 request={"subtype": "can_use_tool", "tool_name": "Bash",
-                          "input": {"command": command}, "tool_use_id": self.active})
+            emit(
+                type="control_request",
+                request_id=self.waiting,
+                request={
+                    "subtype": "can_use_tool",
+                    "tool_name": "Bash",
+                    "input": {"command": command},
+                    "tool_use_id": self.active,
+                },
+            )
         else:
-            emit(method="item/commandExecution/requestApproval", id=self.waiting,
-                 params={"threadId": self.session, "turnId": self.active, "itemId": self.active,
-                         "command": command, "cwd": str(Path.cwd()), "reason": "Fixture"})
+            emit(
+                method="item/commandExecution/requestApproval",
+                id=self.waiting,
+                params={
+                    "threadId": self.session,
+                    "turnId": self.active,
+                    "itemId": self.active,
+                    "command": command,
+                    "cwd": str(Path.cwd()),
+                    "reason": "Fixture",
+                },
+            )
 
     def answer(self, request_id, decision):
         if self.waiting and self.waiting == request_id and decision in ("allow", "deny"):
@@ -158,6 +186,7 @@ class Script:
             case "hang":
                 # Read no further input, even an interrupt.
                 import threading
+
                 threading.Event().wait(30)
                 raise SystemExit(9)
             case "child":
@@ -170,16 +199,29 @@ class Script:
                 self.finish("Fixture limit", "failed")
             case "tool":
                 if self.claude:
-                    block = {"type": "tool_use", "name": "Bash", "id": "tool",
-                             "input": {"command": "echo fixture"}}
+                    block = {"type": "tool_use", "name": "Bash", "id": "tool", "input": {"command": "echo fixture"}}
                     emit(type="assistant", message={"role": "assistant", "content": [block]})
-                    emit(type="user", message={"role": "user", "content": [
-                        {"type": "tool_result", "tool_use_id": "tool", "content": "fixture"}]})
+                    emit(
+                        type="user",
+                        message={
+                            "role": "user",
+                            "content": [{"type": "tool_result", "tool_use_id": "tool", "content": "fixture"}],
+                        },
+                    )
                 else:
-                    notify("turn/plan/updated", turnId=self.active, threadId=self.session,
-                           plan=[{"step": "Test", "status": "inProgress"}])
-                    item = {"type": "commandExecution", "id": "tool", "command": "echo fixture",
-                            "cwd": str(Path.cwd()), "status": "inProgress"}
+                    notify(
+                        "turn/plan/updated",
+                        turnId=self.active,
+                        threadId=self.session,
+                        plan=[{"step": "Test", "status": "inProgress"}],
+                    )
+                    item = {
+                        "type": "commandExecution",
+                        "id": "tool",
+                        "command": "echo fixture",
+                        "cwd": str(Path.cwd()),
+                        "status": "inProgress",
+                    }
                     notify("item/started", threadId=self.session, turnId=self.active, item=item)
                     item.update(status="completed", exitCode=0, aggregatedOutput="fixture")
                     notify("item/completed", threadId=self.session, turnId=self.active, item=item)
@@ -200,11 +242,15 @@ class Script:
                 reply = msg["response"]
                 self.answer(reply["request_id"], reply["response"]["behavior"])
             case "control_request" if msg["request"]["subtype"] == "initialize":
-                emit(type="control_response", response={"request_id": msg["request_id"],
-                                                        "subtype": "success", "response": {}})
+                emit(
+                    type="control_response",
+                    response={"request_id": msg["request_id"], "subtype": "success", "response": {}},
+                )
             case "control_request" if msg["request"]["subtype"] == "interrupt":
-                emit(type="control_response", response={"request_id": msg["request_id"],
-                                                        "subtype": "success", "response": {}})
+                emit(
+                    type="control_response",
+                    response={"request_id": msg["request_id"], "subtype": "success", "response": {}},
+                )
                 if self.active:
                     self.finish("", "interrupted")
 

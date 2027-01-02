@@ -57,8 +57,9 @@ class ProbeTests(unittest.TestCase):
                 self.assertTrue(result["windows"])
                 if agent == "codex":
                     values = {(w["group_id"], w["window"]): w["used"] for w in result["windows"]}
-                    self.assertEqual(values, {("alpha", "five_hour"): .24, ("alpha", "seven_day"): .5,
-                                              ("beta", "five_hour"): .87})
+                    self.assertEqual(
+                        values, {("alpha", "five_hour"): 0.24, ("alpha", "seven_day"): 0.5, ("beta", "five_hour"): 0.87}
+                    )
                 else:
                     self.assertEqual(result["windows"][0]["resets_at"], "2027-01-15T08:00:00Z")
                     self.assertIsNone(result["windows"][1]["used"])
@@ -66,18 +67,18 @@ class ProbeTests(unittest.TestCase):
     def test_steering_depends_on_turn_boundaries_not_program_name_or_replay(self):
         for agent in probe.PROGRAMS:
             for scenario in ("native", "after_turn", "none"):
-                with self.subTest(agent=agent, scenario=scenario):
-                    with probe.launch(self.root, agent, ["permission"], steer=scenario) as cli:
-                        result = probe.steering(cli)
-                        self.assertEqual(result["steer"], scenario)
-                        self.assertTrue(result["continued_after_no"])
-                        self.assertIsNone(cli.quota())
+                with (
+                    self.subTest(agent=agent, scenario=scenario),
+                    probe.launch(self.root, agent, ["permission"], steer=scenario) as cli,
+                ):
+                    result = probe.steering(cli)
+                    self.assertEqual(result["steer"], scenario)
+                    self.assertTrue(result["continued_after_no"])
+                    self.assertIsNone(cli.quota())
 
     def test_wrong_permission_id_does_not_unlock_action(self):
         for agent in probe.PROGRAMS:
-            with self.subTest(agent=agent), probe.launch(
-                self.root, agent, ["permission"], steer="native"
-            ) as cli:
+            with self.subTest(agent=agent), probe.launch(self.root, agent, ["permission"], steer="native") as cli:
                 cli.user("before")
                 key, _, _ = cli.permission()
                 cli.deny("unrelated")
@@ -122,9 +123,11 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(cli.finish(), ("completed", text))
                 if agent == "codex":
                     self.assertIn("turn/plan/updated", [e.get("method") for e in cli.observed])
-                    exits = [e["params"]["item"]["exitCode"] for e in cli.observed
-                             if e.get("method") == "item/completed"
-                             and e["params"]["item"]["type"] == "commandExecution"]
+                    exits = [
+                        e["params"]["item"]["exitCode"]
+                        for e in cli.observed
+                        if e.get("method") == "item/completed" and e["params"]["item"]["type"] == "commandExecution"
+                    ]
                     self.assertEqual(exits, [0])
                 cli.user("limit")
                 self.assertEqual(cli.finish()[0], "failed")
@@ -136,8 +139,16 @@ class ProbeTests(unittest.TestCase):
                     self.assertEqual(error["codexErrorInfo"], "usageLimitExceeded")
 
     def test_no_billing_or_user_key_environment(self):
-        names = {"ANTHROPIC_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY", "NEXUS2_USER_KEY",
-                 "PYTHONPATH", "PATH", "GOOGLE_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+        names = {
+            "ANTHROPIC_API_KEY",
+            "CODEX_API_KEY",
+            "OPENAI_API_KEY",
+            "NEXUS2_USER_KEY",
+            "PYTHONPATH",
+            "PATH",
+            "GOOGLE_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+        }
         with patch.dict(os.environ, dict.fromkeys(names, "dummy")):
             self.assertFalse(names.intersection(probe.environment()))
             self.assertLessEqual(probe.environment().keys(), {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"})
@@ -145,12 +156,13 @@ class ProbeTests(unittest.TestCase):
     def test_unknown_is_distinct_from_zero(self):
         for bad in (None, True, "0", -1, 101, float("nan"), float("inf")):
             self.assertIsNone(spent({"usedPercent": bad}))
-        self.assertEqual(spent({"remaining": .75}), .25)
+        self.assertEqual(spent({"remaining": 0.75}), 0.25)
         self.assertEqual(spent({"remainingPercent": 100}), 0)
         self.assertEqual(spent({"usedPercent": 100}), 1)
         single = windows("codex", {"rateLimits": {"primary": {"resetsAt": 10**32}}})
-        self.assertEqual(single, [{"group_id": "default", "group": None, "window": "primary",
-                                   "used": None, "resets_at": None}])
+        self.assertEqual(
+            single, [{"group_id": "default", "group": None, "window": "primary", "used": None, "resets_at": None}]
+        )
         self.assertIsNone(windows("claude", {}))
 
 

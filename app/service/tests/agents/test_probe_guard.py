@@ -28,9 +28,8 @@ class GuardTests(unittest.TestCase):
             budget.charge()
         with patch.object(guard, "monotonic", return_value=0):
             budget = guard.Budget()
-        with patch.object(guard, "monotonic", return_value=300):
-            with self.assertRaisesRegex(guard.Halt, "timeout"):
-                budget.charge()
+        with patch.object(guard, "monotonic", return_value=300), self.assertRaisesRegex(guard.Halt, "timeout"):
+            budget.charge()
 
     def test_billing_excluded(self):
         self.assertFalse(guard.BILLING_ENV & guard.ALLOWED)
@@ -39,7 +38,8 @@ class GuardTests(unittest.TestCase):
     def test_watchdog_kills_worker_and_descendant(self):
         with TemporaryDirectory(prefix="проба 1 ") as folder:
             path = Path(folder) / "dummy.py"
-            path.write_text("""
+            path.write_text(
+                """
 import os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 from probe_guard import gated
@@ -50,7 +50,9 @@ child = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-I"
                          stderr=subprocess.DEVNULL, creationflags=subprocess.DETACHED_PROCESS)
 print('{"status":"running","ready":true}', flush=True)
 time.sleep(10)
-""", encoding="utf-8")
+""",
+                encoding="utf-8",
+            )
             command = guard.isolated(path, str(Path(guard.__file__).parent))
             result = guard.supervise(command, folder, seconds=2, offline=True)
             self.assertEqual(result["status"], "timeout")

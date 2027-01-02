@@ -16,7 +16,9 @@ from core_lab import Lab, end_all, until
 from scripted_lab import scripted, write
 
 SETUPS = [Path(p) for p in os.environ.get("NEXUS2_SETUPS", "").split(";") if p]
-pytestmark = pytest.mark.skipif(len(SETUPS) != 2 or not os.environ.get("CI"), reason="only on a computer that nobody uses")
+pytestmark = pytest.mark.skipif(
+    len(SETUPS) != 2 or not os.environ.get("CI"), reason="only on a computer that nobody uses"
+)
 
 LOCAL = Path(os.environ.get("LOCALAPPDATA", ""))
 PLACE = LOCAL / "Programs" / "NEXUS2"
@@ -25,7 +27,11 @@ MENU = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Me
 
 
 def run_setup(setup: Path) -> None:
-    subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", f"/LOG={setup}.log"], check=True, timeout=300)
+    subprocess.run(
+        [str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", f"/LOG={setup}.log"],
+        check=True,
+        timeout=300,
+    )
 
 
 def folder(number: int) -> Path:
@@ -39,7 +45,9 @@ def test_install_update_and_remove(tmp_path, monkeypatch):
     other.write_bytes(b"not ours")
     run_setup(SETUPS[0])
     first = folder(1)
-    assert (first / "NEXUS2.exe").exists() and (MENU / "NEXUS (новый).lnk").exists() and other.read_bytes() == b"not ours"
+    assert (
+        (first / "NEXUS2.exe").exists() and (MENU / "NEXUS (новый).lnk").exists() and other.read_bytes() == b"not ours"
+    )
 
     lab = Lab(tmp_path)
     lab.data = DATA  # the everyday place
@@ -69,7 +77,9 @@ def test_install_update_and_remove(tmp_path, monkeypatch):
     run_setup(SETUPS[1])  # NEXUS 1 has gone: the plain name is free, and the old build too
     assert other.exists() and not (MENU / "NEXUS (новый).lnk").exists() and not first.exists()
 
-    subprocess.run([str(PLACE / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=120)
+    subprocess.run(
+        [str(PLACE / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=120
+    )
     until(lambda: not PLACE.exists(), "the program is gone", 60)
     assert not other.exists() and (DATA / "nexus2.db").exists()
     monkeypatch.delenv("NEXUS2_BUILT")

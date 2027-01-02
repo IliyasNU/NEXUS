@@ -228,7 +228,7 @@ def test_an_agent_cannot_give_orders_to_its_host(agent, root):
         "try:\n"
         "    name = json.load(open(sys.argv[1], encoding='utf-8'))['pipe']\n"
         "    with open(name, 'r+b', buffering=0) as pipe:\n"
-        "        pipe.write(b'{\"id\": 1, \"do\": \"answer\", \"permission_id\": \"x\", \"allow\": true}\\n')\n"
+        '        pipe.write(b\'{"id": 1, "do": "answer", "permission_id": "x", "allow": true}\\n\')\n'
         "        print('GOT', pipe.read(100))\n"
         "except OSError as error:\n"
         "    print('REFUSED', error.errno)\n"

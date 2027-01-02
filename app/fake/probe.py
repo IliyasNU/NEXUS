@@ -5,7 +5,7 @@ import os
 import socket
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
@@ -18,15 +18,22 @@ from quota import windows
 HERE = Path(__file__).resolve().parent
 PROGRAMS = {"claude": HERE / "claude.py", "codex": HERE / "codex.py"}
 SAMPLES = {
-    "claude": {"unifiedWindows": {
-        "five_hour": {"utilization": 0.25, "resetsAt": 1800000000},
-        "seven_day": {"utilization": None},
-    }},
-    "codex": {"rateLimitsByLimitId": {
-        "alpha": {"limitName": "Alpha", "primary": {"usedPercent": 24, "windowDurationMins": 300},
-                  "secondary": {"usedPercent": 50, "windowDurationMins": 10080}},
-        "beta": {"limitName": "Beta", "primary": {"usedPercent": 87, "windowDurationMins": 300}},
-    }},
+    "claude": {
+        "unifiedWindows": {
+            "five_hour": {"utilization": 0.25, "resetsAt": 1800000000},
+            "seven_day": {"utilization": None},
+        }
+    },
+    "codex": {
+        "rateLimitsByLimitId": {
+            "alpha": {
+                "limitName": "Alpha",
+                "primary": {"usedPercent": 24, "windowDurationMins": 300},
+                "secondary": {"usedPercent": 50, "windowDurationMins": 10080},
+            },
+            "beta": {"limitName": "Beta", "primary": {"usedPercent": 87, "windowDurationMins": 300}},
+        }
+    },
 }
 
 
@@ -135,10 +142,14 @@ class Client:
 
     def deny(self, key):
         if self.claude:
-            self.send(type="control_response", response={
-                "subtype": "success", "request_id": key,
-                "response": {"behavior": "deny", "message": "Fixture refusal"},
-            })
+            self.send(
+                type="control_response",
+                response={
+                    "subtype": "success",
+                    "request_id": key,
+                    "response": {"behavior": "deny", "message": "Fixture refusal"},
+                },
+            )
         else:
             self.send(id=key, result={"decision": "decline"})
 
@@ -156,8 +167,9 @@ class Client:
             self.turn_cursor += 1
             if result.get("method") == "turn/completed":
                 break
-        items = [e["params"]["item"] for e in self.observed[start:self.turn_cursor]
-                 if e.get("method") == "item/completed"]
+        items = [
+            e["params"]["item"] for e in self.observed[start : self.turn_cursor] if e.get("method") == "item/completed"
+        ]
         text = "".join(i["text"] for i in items if i["type"] == "agentMessage")
         return result["params"]["turn"]["status"], text
 
@@ -182,28 +194,51 @@ def launch(root, agent, steps, *, steer="none", resume=None, limits=None):
     state = root / agent
     script = root / "сценарий 1.json"
     script.write_text(json.dumps(dict(steps=steps, steer=steer, limits=limits)), encoding="utf-8")
-    cmd = [getattr(sys, "_base_executable", sys.executable), "-E", "-s", "-B", str(PROGRAMS[agent]), "--script", str(script),
-           "--state", str(state)]
+    cmd = [
+        getattr(sys, "_base_executable", sys.executable),
+        "-E",
+        "-s",
+        "-B",
+        str(PROGRAMS[agent]),
+        "--script",
+        str(script),
+        "--state",
+        str(state),
+    ]
     if agent == "claude":
-        cmd += ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--verbose", "--permission-prompts", "host", "--replay-user-messages",
-                "--include-partial-messages"]
+        cmd += [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-prompts",
+            "host",
+            "--replay-user-messages",
+            "--include-partial-messages",
+        ]
         cmd += ["--resume", resume] if resume else ["--session-id", str(uuid4())]
     else:
         cmd.append("app-server")
-    with offline() as proxy, subprocess.Popen(
-        cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        env=environment() | proxy, creationflags=subprocess.CREATE_NO_WINDOW,
-    ) as process:
+    with (
+        offline() as proxy,
+        subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=environment() | proxy,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ) as process,
+    ):
         client = Client(agent, process)
         try:
             client.connect(resume)
             yield client
         finally:
-            try:
+            with suppress(BrokenPipeError):
                 process.stdin.close()
-            except BrokenPipeError:
-                pass
             try:
                 process.wait(timeout=1)
             except subprocess.TimeoutExpired:
@@ -258,16 +293,22 @@ def stop_test(client, state):
                 raise TimeoutError("Child still running after fixture cleanup")
         finally:
             win.CloseHandle(handle)
-    return dict(stop=status, cli_after_interrupt=alive, child_after_interrupt=child_alive,
-                child_after_parent_exit=orphan, remaining_after_cleanup=0)
+    return dict(
+        stop=status,
+        cli_after_interrupt=alive,
+        child_after_interrupt=child_alive,
+        child_after_parent_exit=orphan,
+        remaining_after_cleanup=0,
+    )
 
 
 def experiment(agent, scenario):
     with TemporaryDirectory(prefix="NEXUS2 тест ") as folder:
         root = Path(folder)
         secret = "память-" + uuid4().hex
-        with launch(root, agent, ["remember", "permission", "echo", "echo"],
-                    steer=scenario, limits=SAMPLES[agent]) as client:
+        with launch(
+            root, agent, ["remember", "permission", "echo", "echo"], steer=scenario, limits=SAMPLES[agent]
+        ) as client:
             client.user(secret)
             if client.finish() != ("completed", "saved"):
                 raise ValueError("Memory turn failed")
@@ -282,7 +323,15 @@ def experiment(agent, scenario):
 
 
 if __name__ == "__main__":
-    print(json.dumps({"source": "simulation", "agents": {
-        "claude": experiment("claude", "native"),
-        "codex": experiment("codex", "native"),
-    }}, indent=2))
+    print(
+        json.dumps(
+            {
+                "source": "simulation",
+                "agents": {
+                    "claude": experiment("claude", "native"),
+                    "codex": experiment("codex", "native"),
+                },
+            },
+            indent=2,
+        )
+    )

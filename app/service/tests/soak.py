@@ -31,7 +31,8 @@ def main(built: Path, hours: float, report: Path) -> int:
     root = Path(os.path.realpath(tempfile.mkdtemp(prefix="nexus2-soak-")))
     lab = Lab(root)
     programs = {
-        name: scripted(root, name, steps=STEPS * 20_000, files={f"{name}.txt": "строка\n" * 50}) for name in ("claude", "codex")
+        name: scripted(root, name, steps=STEPS * 20_000, files={f"{name}.txt": "строка\n" * 50})
+        for name in ("claude", "codex")
     }
     lab.agents = ["--programs", str(write(root, **programs))]
     assert lab.start()
@@ -39,7 +40,9 @@ def main(built: Path, hours: float, report: Path) -> int:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
-    window = subprocess.Popen([str(built / "NEXUS2.exe"), "--data", str(lab.data), *lab.agents, "--debug-port", str(port), "--quiet", "1"])
+    window = subprocess.Popen(
+        [str(built / "NEXUS2.exe"), "--data", str(lab.data), *lab.agents, "--debug-port", str(port), "--quiet", "1"]
+    )
     page = Page(port)
     begin, sent, failures = time.monotonic(), 0, 0
     with Watch(window.pid, lab.data) as watch, report.open("w", newline="", encoding="utf-8") as file:
@@ -62,7 +65,10 @@ def main(built: Path, hours: float, report: Path) -> int:
             table.writerow([minute, round(sum(columns), 1), *columns, sent, len(watch.foreign)])
             file.flush()
         finished = [sum(e["type"] == "turn.finished" for e in lab.events(chat)) for chat in chats]
-    print(f"sent {sent}, finished {finished}, failures {failures}, connections to others: {sorted(watch.foreign)}", flush=True)
+    print(
+        f"sent {sent}, finished {finished}, failures {failures}, connections to others: {sorted(watch.foreign)}",
+        flush=True,
+    )
     window.kill()
     lab.kill()
     end_all(root)

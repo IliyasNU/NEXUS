@@ -30,7 +30,9 @@ class Scene:
     def begin(self, *script: dict) -> str:
         self.models.__enter__()
         file = self.root / "programs.json"
-        file.write_text(json.dumps({self.agent: asdict(stand_in(self.agent, self.models.url, self.root / "home"))}), "utf-8")
+        file.write_text(
+            json.dumps({self.agent: asdict(stand_in(self.agent, self.models.url, self.root / "home"))}), "utf-8"
+        )
         self.lab.agents = ["--programs", str(file)]
         assert self.lab.start()
         self.chat = self.lab.chat("Мои проекты/тест 1", self.agent)
@@ -119,8 +121,15 @@ def test_the_service_dies_while_the_agent_works_and_asks(scene):
     scene.lab.call("POST", f"/api/permissions/{asked['permission_id']}", answer="once")
     scene.wait("turn.finished")
     assert not (scene.project / "src").exists() or scene.agent == "codex"  # its sandbox here may not write
-    kinds = [e["type"] for e in scene.lab.events(chat) if e["type"] not in ("turn.status", "chat.changed", "limits.changed")]
-    assert [kinds.count(k) for k in ("turn.started", "tool.started", "tool.finished", "permission.asked")] == [1, 2, 2, 1]
+    kinds = [
+        e["type"] for e in scene.lab.events(chat) if e["type"] not in ("turn.status", "chat.changed", "limits.changed")
+    ]
+    assert [kinds.count(k) for k in ("turn.started", "tool.started", "tool.finished", "permission.asked")] == [
+        1,
+        2,
+        2,
+        1,
+    ]
     scene.script({"text": "Ещё тут"})
     scene.lab.say(chat, "Ты тут?")
     scene.wait("turn.finished", 2)
